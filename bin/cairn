@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# cairn —— 语义层命令行。需要 Java 21。
+#
+# 首次运行会构建 classpath 到 target/cp.txt。之后复用。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+# 优先用 JAVA_HOME,否则用 PATH 上的 java。要求 >= 21。
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  JAVA="$JAVA_HOME/bin/java"
+  MVN_JAVA_HOME="$JAVA_HOME"
+else
+  JAVA="$(command -v java)"
+  MVN_JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$JAVA" 2>/dev/null || echo "$JAVA")")")"
+fi
+
+CP_FILE="cairn-spec/target/cp.txt"
+CLASSES="cairn-spec/target/classes"
+
+if [[ ! -f "$CP_FILE" || ! -d "$CLASSES" ]]; then
+  echo "首次运行,编译中…" >&2
+  JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-spec compile dependency:build-classpath \
+    -Dmdep.outputFile=target/cp.txt >&2
+fi
+
+exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.cairn.spec.cli.CairnCli "$@"

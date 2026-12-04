@@ -115,11 +115,19 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 
 ## 状态
 
-设计阶段。没有可运行代码。
+**M0 完成**:Ossie 文档能加载、校验、体检。
+
+```bash
+./bin/cairn load examples/tpcds.yaml   # 打印结构摘要
+./bin/cairn lint examples/tpcds.yaml   # 找出会让查询被拒的配置缺失
+```
+
+需要 Java 21。首次运行会自动编译。
 
 - [设计稿](docs/design.md) —— 完整架构与取舍
 - [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
+- [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
 
 ## 许可
 

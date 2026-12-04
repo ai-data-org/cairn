@@ -1,0 +1,333 @@
+package com.cairn.spec.ossie;
+
+import com.cairn.spec.model.Cardinality;
+import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.Field;
+import com.cairn.spec.model.Metric;
+import com.cairn.spec.model.Relationship;
+import com.cairn.spec.model.SemanticModel;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 把 Ossie 文档加载成可编译的 {@link SemanticModel}。
+ *
+ * <h2>这个类是整个项目里唯一同时理解两套类型的地方</h2>
+ *
+ * <p>左边是 Ossie 的交换格式(宽松、有默认值),右边是内部编译模型(严格、缺信息就拒绝)。
+ * 分歧都在这里显式处理,而不是散落在下游。
+ *
+ * <h2>三处刻意的「比规范更严格」</h2>
+ *
+ * <ol>
+ *   <li><b>缺 cardinality 记为 UNKNOWN,而不是默认 ManyToOne。</b>
+ *       见 ADR-0003。规范说它是 informational、默认多对一;
+ *       我们要把它当正确性前提,而「没写」不能证明「不会放大」。</li>
+ *   <li><b>不认识的 cardinality 取值记为 UNKNOWN,而不是加载失败。</b>
+ *       一条边看不懂,不该让整个模型不可用 —— 只让依赖它的查询失败。</li>
+ *   <li><b>数据集类型按「有没有指标」推断。</b>Ossie 没有 FACT/DIMENSION 之分;
+ *       我们在加载时推一次并记下,后续规划不必反复推。</li>
+ * </ol>
+ */
+public final class OssieLoader {
+
+    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory())
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
+
+    private OssieLoader() {
+    }
+
+    /** 从类路径资源加载。 */
+    public static SemanticModel loadResource(String resource) throws IOException {
+        try (InputStream in = OssieLoader.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IOException("找不到资源:" + resource);
+            }
+            return load(in, resource);
+        }
+    }
+
+    /**
+     * 从文件加载。按扩展名选解析器:`.json` 走 JSON,其余走 YAML。
+     *
+     * <p>不靠「先试 YAML 再试 JSON」—— YAML 解析器会接受大部分 JSON,
+     * 于是 JSON 语法错误会被包装成 YAML 的怪异报错,极难排查。
+     */
+    public static SemanticModel load(Path file) throws IOException {
+        String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        ObjectMapper mapper = name.endsWith(".json") ? JSON : YAML;
+        try (InputStream in = Files.newInputStream(file)) {
+            return load(in, mapper, file.toString());
+        }
+    }
+
+    /** 从输入流加载,自动识别 YAML / JSON。 */
+    public static SemanticModel load(InputStream in, String origin) throws IOException {
+        // 先解析成 OssieDocument,不猜格式:两种 mapper 都接受 YAML 与 JSON 的超集,
+        // 但报错信息不同。这里按 origin 选,保证报错指向正确的语法。
+        ObjectMapper mapper = origin != null && origin.toLowerCase(Locale.ROOT).endsWith(".json")
+                ? JSON : YAML;
+        return load(in, mapper, origin);
+    }
+
+    private static SemanticModel load(InputStream in, ObjectMapper mapper, String origin)
+            throws IOException {
+        OssieDocument doc;
+        try {
+            doc = mapper.readValue(in, OssieDocument.class);
+        } catch (IOException e) {
+            throw new OssieLoadException("解析失败 [" + origin + "]: " + e.getMessage(), e);
+        }
+        return toModel(doc, origin);
+    }
+
+    /** 纯函数形式:文档 → 模型。便于测试,不必碰文件系统。 */
+    public static SemanticModel toModel(OssieDocument doc, String origin) {
+        String where = origin == null ? "<memory>" : origin;
+
+        if (doc.version() == null) {
+            throw new OssieLoadException("[" + where + "] 缺少 version");
+        }
+        if (!doc.versionSupported()) {
+            // 版本不符时**拒绝**,而不是尽力解释 —— 字段语义可能已经变了
+            throw new OssieLoadException(
+                    "[" + where + "] 不支持的 Ossie 版本:" + doc.version()
+                            + "(本实现支持 " + OssieDocument.SUPPORTED_VERSION_PREFIX + "x)");
+        }
+        if (doc.datasets() == null || doc.datasets().isEmpty()) {
+            throw new OssieLoadException("[" + where + "] datasets 不能为空");
+        }
+
+        List<Dataset> datasets = new ArrayList<>();
+        List<Metric> metrics = new ArrayList<>();
+
+        for (OssieDocument.OssieDataset d : doc.datasets()) {
+            List<Field> fields = new ArrayList<>();
+            for (OssieDocument.OssieField f : nullSafe(d.fields())) {
+                fields.add(toField(f, d.name(), where));
+            }
+
+            List<OssieDocument.OssieMetric> dsMetrics = nullSafe(d.metrics());
+            Dataset.DatasetKind kind = inferKind(d.name(), dsMetrics, nullSafe(doc.metrics()));
+
+            datasets.add(new Dataset(
+                    d.name(), d.source(), fields,
+                    d.primaryKey() == null ? List.of() : d.primaryKey(),
+                    kind));
+
+            // dataset-scoped 指标:owner 指向自己
+            for (OssieDocument.OssieMetric m : dsMetrics) {
+                metrics.add(toMetric(m, d.name(), where));
+            }
+        }
+
+        // model-scoped 指标:owner 为 null,表达式可跨 dataset
+        for (OssieDocument.OssieMetric m : nullSafe(doc.metrics())) {
+            metrics.add(toMetric(m, null, where));
+        }
+
+        List<Relationship> relationships = new ArrayList<>();
+        for (OssieDocument.OssieRelationship r : nullSafe(doc.relationships())) {
+            relationships.add(toRelationship(r, where));
+        }
+
+        try {
+            return new SemanticModel(doc.name(), datasets, metrics, relationships);
+        } catch (IllegalArgumentException e) {
+            // SemanticModel 的构造校验负责引用完整性。把它的异常包成带来源的加载异常,
+            // 否则用户只看到「dataset 重名:orders」却不知道是哪个文件出的问题。
+            throw new OssieLoadException("[" + where + "] " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 推断数据集角色。
+     *
+     * <h2>为什么只看「聚合函数里的引用」</h2>
+     *
+     * <p>model-scoped 指标的表达式同时会引用事实表和维度表。例如
+     * {@code SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)}
+     * 里,{@code store_sales} 是被聚合的来源,{@code customer} 只是参与去重计数。
+     * 两者都是「事实表」显然不对。
+     *
+     * <p>判断标准:{@code dataset.field} 是否出现在一个聚合函数的括号内。
+     * 是 → 这个 dataset 提供了被聚合的 measure → 事实表。
+     *
+     * <p>这是文本启发式,不是语义分析。选它的理由是误判方向可控:
+     * 认错一个事实表只会让分治聚合更保守(多走一次 CTE),不会产出错数字。
+     * 真实的角色应当由模型作者通过 {@code nonportable_extensions} 显式声明,
+     * 那是 M1 之后的事。
+     */
+    private static Dataset.DatasetKind inferKind(
+            String datasetName,
+            List<OssieDocument.OssieMetric> ownMetrics,
+            List<OssieDocument.OssieMetric> modelMetrics) {
+        if (!ownMetrics.isEmpty()) {
+            return Dataset.DatasetKind.FACT;
+        }
+        String qualifiedPrefix = datasetName + ".";
+        for (OssieDocument.OssieMetric m : modelMetrics) {
+            String sql = m.expression() == null ? null : m.expression().sql();
+            if (sql != null && appearsInsideAggregate(sql, qualifiedPrefix)) {
+                return Dataset.DatasetKind.FACT;
+            }
+        }
+        return Dataset.DatasetKind.DIMENSION;
+    }
+
+    /** 聚合函数名。只需要覆盖 Ossie 表达式语言里「返回单个值」的那几个。 */
+    private static final java.util.regex.Pattern AGGREGATE_CALL = java.util.regex.Pattern.compile(
+            "\\b(SUM|COUNT|AVG|MIN|MAX|MEDIAN|STDDEV|STDDEV_POP|STDDEV_SAMP|"
+                    + "VARIANCE|VAR_POP|VAR_SAMP|PERCENTILE_CONT|PERCENTILE_DISC|"
+                    + "APPROX_COUNT_DISTINCT|APPROX_PERCENTILE)\\s*\\(",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * {@code reference} 是否出现在某个聚合函数的实参里。
+     *
+     * <p>做法:找到每个聚合调用,从它的左括号开始扫到配对右括号,
+     * 看区间内有没有这个引用。嵌套括号要正确配对,否则
+     * {@code SUM(a) / COUNT(b)} 里的 {@code b} 会被误判为在 {@code SUM} 里。
+     */
+    static boolean appearsInsideAggregate(String sql, String reference) {
+        var m = AGGREGATE_CALL.matcher(sql);
+        while (m.find()) {
+            int open = sql.indexOf('(', m.start());
+            if (open < 0) {
+                continue;
+            }
+            int close = matchingParen(sql, open);
+            if (close < 0) {
+                continue;
+            }
+            if (sql.substring(open + 1, close).contains(reference)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 从 {@code open} 处的 '(' 找到配对的 ')' 位置。找不到返回 -1。 */
+    private static int matchingParen(String s, int open) {
+        int depth = 0;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static Field toField(OssieDocument.OssieField f, String datasetName, String where) {        if (f.name() == null || f.name().isBlank()) {
+            throw new OssieLoadException("[" + where + "] dataset「" + datasetName + "」有字段缺 name");
+        }
+        if (f.expression() == null || f.expression().sql() == null) {
+            // Ossie 要求字段必须有 expression。缺了就无法渲染,不能靠 name 兜底 ——
+            // name 是逻辑名,物理列名可能在 expression 里。
+            throw new OssieLoadException(
+                    "[" + where + "] 字段「" + datasetName + "." + f.name() + "」缺 expression.sql");
+        }
+        boolean isTime = f.dimension() != null && Boolean.TRUE.equals(f.dimension().isTime());
+        return new Field(
+                f.name(),
+                f.expression().sql(),
+                isTime,
+                toLogicalType(f.datatype()),
+                f.description());
+    }
+
+    private static Metric toMetric(OssieDocument.OssieMetric m, String owner, String where) {
+        if (m.name() == null || m.name().isBlank()) {
+            throw new OssieLoadException("[" + where + "] 有指标缺 name");
+        }
+        if (m.expression() == null || m.expression().sql() == null) {
+            throw new OssieLoadException("[" + where + "] 指标「" + m.name() + "」缺 expression.sql");
+        }
+        // Ossie 没有「可加性」概念。这里用保守的默认值 true,
+        // 但分治聚合时还会再校验一次(见 RejectionReason.NON_ADDITIVE_MEASURE)。
+        // 默认 true 的理由:绝大多数指标是 SUM/COUNT,真正的不可加指标
+        // (COUNT DISTINCT / MEDIAN)在语法上可识别,后续版本可以升级为自动判定。
+        return new Metric(
+                m.name(), owner, m.expression().sql(),
+                toLogicalType(m.datatype()), true, m.description());
+    }
+
+    private static Relationship toRelationship(OssieDocument.OssieRelationship r, String where) {
+        return new Relationship(
+                r.name(), r.from(), r.to(),
+                nullSafe(r.fromColumns()), nullSafe(r.toColumns()),
+                toCardinality(r.cardinality(), r.name(), where));
+    }
+
+    /**
+     * Ossie cardinality 字符串 → 内部枚举。
+     *
+     * <p>三处刻意的处理:
+     * <ul>
+     *   <li>{@code null}(文档没写)→ {@link Cardinality#UNKNOWN},不是 ManyToOne</li>
+     *   <li>不认识的取值 → UNKNOWN,而不是抛异常</li>
+     *   <li>大小写不敏感匹配,因为规范里的枚举值是 PascalCase,而 YAML 作者可能写 camelCase</li>
+     * </ul>
+     */
+    static Cardinality toCardinality(String raw, String relationshipName, String where) {
+        if (raw == null || raw.isBlank()) {
+            return Cardinality.UNKNOWN;
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "manytoone", "many_to_one" -> Cardinality.MANY_TO_ONE;
+            case "onetomany", "one_to_many" -> Cardinality.ONE_TO_MANY;
+            case "onetoone", "one_to_one" -> Cardinality.ONE_TO_ONE;
+            default -> Cardinality.UNKNOWN;
+        };
+    }
+
+    private static Field.LogicalType toLogicalType(String datatype) {
+        if (datatype == null || datatype.isBlank()) {
+            return Field.LogicalType.UNKNOWN;
+        }
+        return switch (datatype.trim().toLowerCase(Locale.ROOT)) {
+            case "integer" -> Field.LogicalType.INTEGER;
+            case "decimal" -> Field.LogicalType.DECIMAL;
+            case "float" -> Field.LogicalType.FLOAT;
+            case "boolean" -> Field.LogicalType.BOOLEAN;
+            case "string" -> Field.LogicalType.STRING;
+            case "date" -> Field.LogicalType.DATE;
+            // Ossie 有三种时间类型,内部都归为 TIMESTAMP:
+            // 编译时只需要知道「能不能做时间截断」,不需要区分时区语义
+            case "datetime", "datetimetz", "time" -> Field.LogicalType.TIMESTAMP;
+            default -> Field.LogicalType.UNKNOWN;
+        };
+    }
+
+    private static <T> List<T> nullSafe(List<T> list) {
+        return list == null ? List.of() : list;
+    }
+
+    /** 加载失败。与 {@link com.cairn.spec.plan.RejectionReason} 不同:那是「查询被拒」,这是「模型读不进来」。 */
+    public static final class OssieLoadException extends RuntimeException {
+        public OssieLoadException(String message) {
+            super(message);
+        }
+
+        public OssieLoadException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+}

@@ -5,3 +5,4 @@ target/
 .vscode/
 .DS_Store
 *.log
+cairn-spec/target/cp.txt
