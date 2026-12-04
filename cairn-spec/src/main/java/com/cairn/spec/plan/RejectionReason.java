@@ -1,0 +1,161 @@
+package com.cairn.spec.plan;
+
+import java.util.List;
+
+/**
+ * 为什么拒绝编译一个查询。
+ *
+ * <h2>拒绝不是异常</h2>
+ *
+ * <p>「证明不了正确」是这个项目里**正常且预期的结果**，不是一个错误路径。
+ * 它必须能被程序化地判断、能有结构化的说明、能一次报告多个。
+ * 所以它是枚举 + 返回值，不是 exception。
+ *
+ * <h2>每个原因都要给人能行动的下一步</h2>
+ *
+ * <p>「查询不支持」是没用的提示。用户需要知道：错在哪、为什么、以及怎么改。
+ * 所以每个原因都带一个 {@link #suggestion()} 模板 ——
+ * 编译器在构造 {@link com.cairn.spec.plan.CompileResult.Rejected} 时填入具体信息。
+ */
+public enum RejectionReason {
+
+    /**
+     * 引用了模型里不存在的指标或字段。
+     *
+     * <p>提示里会附上最相近的名字 —— 拼写错误是这种情况的绝大多数成因，
+     * 而「没有这个指标」本身不告诉用户他打错了一个字母。
+     */
+    UNKNOWN_REFERENCE(true),
+
+    /**
+     * 同一个名字在多处有定义，无法确定指哪一个。
+     *
+     * <p><strong>不能任选一个。</strong>猜错的后果是聚合打到错误的数据上，
+     * 返回一个合理但错误的数字。必须由模型配置或调用方用全名消歧。
+     */
+    AMBIGUOUS_FIELD(true),
+
+    /**
+     * 为了聚合必须走一条会放大行数的 join，聚合结果会重复计算。
+     *
+     * <p>这是 fan trap。触发条件：聚合发生在一次一对多 join 之后，
+     * 且被聚合的 measure 属于被展开的那一侧。
+     *
+     * <p>提示里会给出重复倍数（若能算出来），以及分开查的替代方案。
+     */
+    UNSAFE_FANOUT(true),
+
+    /**
+     * 需要把两个独立的事实表在同一个查询里聚合，而它们之间没有安全的共享粒度。
+     *
+     * <p>这是 chasm trap。与 {@link #UNSAFE_FANOUT} 的区别：
+     * fan-out 是「一条路径上聚合位置错了」，chasm 是「两条路径根本不该在行级相遇」。
+     *
+     * <p>正常情况这个场景会走分治聚合（各自 CTE 预聚合后合并），
+     * 只有在无法构造共享粒度时才会拒绝。
+     */
+    CHASM_TRAP(true),
+
+    /**
+     * measure 声明为不可加，却被要求跨粒度合并。
+     *
+     * <p>例如 {@code COUNT(DISTINCT user_id)} 不能先按天聚合再求和。
+     * 这种指标只能在其原生粒度上回答。
+     */
+    NON_ADDITIVE_MEASURE(true),
+
+    /**
+     * 本体约束与查询条件冲突。
+     *
+     * <p>例如本体声明 {@code Amount > 0}，而查询筛选 {@code amount < 0}。
+     * 这种查询本身没有意义，执行它只会返回空集或错误数据。
+     */
+    CONSTRAINT_VIOLATED(true),
+
+    /**
+     * 关系边没有声明基数，无法证明聚合正确。
+     *
+     * <p>这是**模型配置问题**，不是查询问题。提示会指向具体是哪条关系缺基数。
+     */
+    MISSING_CARDINALITY(true),
+
+    /**
+     * 关系图里连不到目标 dataset。
+     *
+     * <p>没有路径，就没有正确性可谈。
+     */
+    UNREACHABLE(true),
+
+    /**
+     * 无权访问请求的指标或字段。
+     *
+     * <p>权限在编译期生效。注意这个原因对外要**不泄漏存在性**：
+     * 对无权限的资源返回 FORBIDDEN，与资源不存在返回的 UNKNOWN_REFERENCE
+     * 在措辞上要区分开，但都不能透露具体内容。
+     */
+    FORBIDDEN(false),
+
+    /**
+     * 查询本身在语义上无意义 —— 例如没有任何指标。
+     *
+     * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
+     */
+    INVALID_QUERY(false);
+
+    private final boolean recoverable;
+
+    RejectionReason(boolean recoverable) {
+        this.recoverable = recoverable;
+    }
+
+    /**
+     * 用户能否通过改变查询或模型配置绕过这个拒绝。
+     *
+     * <p>{@code false} 的原因应当被视为调用方错误，而不是用户体验问题。
+     * 区分这个是为了让客户端决定：是展示「请换个问法」，还是报一个内部错误。
+     */
+    public boolean isRecoverable() {
+        return recoverable;
+    }
+
+    /**
+     * 面向用户的一句话说明。具体细节由编译器补充。
+     *
+     * <p>刻意写成陈述句而不是祈使句 —— 用户需要先理解原因，才知道要改什么。
+     */
+    public String explain() {
+        return switch (this) {
+            case UNKNOWN_REFERENCE -> "查询引用了模型里不存在的指标或字段";
+            case AMBIGUOUS_FIELD -> "同一个名字在多个地方有定义，无法确定指哪一个";
+            case UNSAFE_FANOUT -> "这个组合需要把会放大行数的表连起来，聚合结果会重复计算";
+            case CHASM_TRAP -> "这两组指标来自不同的事实表，无法在行级安全地合并";
+            case NON_ADDITIVE_MEASURE -> "这个指标不能跨粒度合并";
+            case CONSTRAINT_VIOLATED -> "查询条件与模型声明的约束冲突";
+            case MISSING_CARDINALITY -> "模型里缺少关系基数声明，无法证明聚合正确";
+            case UNREACHABLE -> "这几张表之间没有可用的关联路径";
+            case FORBIDDEN -> "无权访问请求的资源";
+            case INVALID_QUERY -> "查询本身不成立";
+        };
+    }
+
+    /** 给调用方的修复建议模板，具体信息由编译器填入。 */
+    public String suggestionTemplate() {
+        return switch (this) {
+            case UNKNOWN_REFERENCE -> "检查名字拼写，或用 list_metrics 查看可用指标";
+            case AMBIGUOUS_FIELD -> "用「dataset.field」全名指定";
+            case UNSAFE_FANOUT -> "分开查询，或为这些表配置安全的汇总粒度";
+            case CHASM_TRAP -> "分开查询，或配置一个共享的汇总表";
+            case NON_ADDITIVE_MEASURE -> "去掉与之并存的跨粒度指标，或在原生粒度上查询";
+            case CONSTRAINT_VIOLATED -> "去掉与约束冲突的筛选条件";
+            case MISSING_CARDINALITY -> "在模型的关系定义里补上基数";
+            case UNREACHABLE -> "为这些表配置关联关系";
+            case FORBIDDEN -> "联系管理员申请权限";
+            case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
+        };
+    }
+
+    /** 一次编译可能同时命中多个原因。 */
+    public static List<RejectionReason> all() {
+        return List.of(values());
+    }
+}

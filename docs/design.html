@@ -1,0 +1,918 @@
+<title>Cairn 语义层设计</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,300..600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+/* ───────────────────────────────────────────────
+   设计计划
+   色彩：岩石灰底 + 一条高度的实线（岩层），强调色取登山绳索的赭黄
+   字体：Newsreader（叙述）/ Inter（界面）/ JetBrains Mono（代码与数字）
+   布局：单栏 68ch 正文，关键论据用满宽对比块打断节奏
+   ─────────────────────────────────────────────── */
+
+:root {
+  --paper:      #f6f4f0;
+  --surface:    #fffefc;
+  --sunk:       #edeae4;
+  --ink:        #1a1815;
+  --ink-2:      #55504a;
+  --ink-3:      #8b847b;
+  --line:       #dcd6cc;
+  --line-2:     #c4bcb0;
+
+  --stone:      #2b2825;
+  --code-bg:    #262320;
+  --code-fg:    #e9e3d8;
+  --code-comment: #8f877c;
+  --code-keyword: #e3a75c;
+  --code-string: #9ec49e;
+  --rope:       #a8641b;
+  --rope-soft:  #f5e9dc;
+
+  --bad:        #a8321f;
+  --bad-soft:   #f8e6e2;
+  --good:       #2f6b45;
+  --good-soft:  #e4efe7;
+
+  --font-text: "Newsreader", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  --font-ui:   "Inter", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+
+  --measure: 68ch;
+  --gutter: max(20px, env(safe-area-inset-left, 0px));
+  --gutter-r: max(20px, env(safe-area-inset-right, 0px));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper:     #14120f;
+    --surface:   #1c1916;
+    --sunk:      #23201b;
+    --ink:       #f2eee7;
+    --ink-2:     #b5ada2;
+    --ink-3:     #7d7469;
+    --line:      #322d27;
+    --line-2:    #453e36;
+
+    --stone:     #e8e2d8;
+  --code-bg:    #100e0c;
+  --code-fg:    #ded7cb;
+  --code-comment: #7b7368;
+  --code-keyword: #e3a75c;
+  --code-string: #9ec49e;
+    --code-bg:    #100e0c;
+    --code-fg:    #ded7cb;
+    --code-comment: #7b7368;
+    --code-keyword: #e3a75c;
+    --code-string: #9ec49e;
+    --rope:      #d99a4e;
+    --rope-soft: #2a2118;
+
+    --bad:       #e08a76;
+    --bad-soft:  #2b1a16;
+    --good:      #7fc39a;
+    --good-soft: #16261c;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper:     #14120f;
+  --surface:   #1c1916;
+  --sunk:      #23201b;
+  --ink:       #f2eee7;
+  --ink-2:     #b5ada2;
+  --ink-3:     #7d7469;
+  --line:      #322d27;
+  --line-2:    #453e36;
+
+  --stone:     #e8e2d8;
+  --rope:      #d99a4e;
+  --rope-soft: #2a2118;
+
+  --bad:       #e08a76;
+  --bad-soft:  #2b1a16;
+  --good:      #7fc39a;
+  --good-soft: #16261c;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html { overflow-x: hidden; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  padding-left: var(--gutter);
+  padding-right: var(--gutter-r);
+  padding-block: 0 max(4rem, env(safe-area-inset-bottom, 0px));
+}
+
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+/* ── 页头 ── */
+.masthead {
+  padding-block: 3.5rem 2.5rem;
+  border-bottom: 2px solid var(--stone);
+}
+
+.eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6em;
+  align-items: baseline;
+  margin: 0 0 1.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.eyebrow .sep { color: var(--line-2); }
+
+h1 {
+  margin: 0;
+  font-family: var(--font-text);
+  font-size: clamp(2rem, 1.4rem + 3.2vw, 3.9rem);
+  font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+h1 em {
+  font-style: italic;
+  color: var(--rope);
+}
+
+.thesis {
+  max-width: 56ch;
+  margin: 1.5rem 0 0;
+  font-family: var(--font-text);
+  font-size: clamp(1.1rem, 1rem + 0.5vw, 1.3rem);
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.thesis strong { color: var(--ink); font-weight: 600; }
+
+/* ── 正文 ── */
+main { padding-block: 3rem 0; }
+
+section { margin-block: 0 3.5rem; }
+
+h2 {
+  margin: 0 0 1.2rem;
+  font-family: var(--font-text);
+  font-size: clamp(1.5rem, 1.25rem + 1vw, 1.95rem);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+h2 .num {
+  display: inline-block;
+  margin-right: 0.7rem;
+  font-family: var(--font-mono);
+  font-size: 0.62em;
+  font-weight: 500;
+  color: var(--rope);
+  vertical-align: 0.18em;
+  letter-spacing: 0.04em;
+}
+
+h3 {
+  margin: 2rem 0 0.6rem;
+  font-family: var(--font-ui);
+  font-size: 0.9375rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+p {
+  max-width: var(--measure);
+  margin: 0 0 1rem;
+  color: var(--ink-2);
+}
+
+p.lede { color: var(--ink); font-size: 1.0625rem; }
+
+strong { color: var(--ink); font-weight: 600; }
+
+em.term {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  color: var(--ink);
+  background: var(--sunk);
+  padding: 0.1em 0.35em;
+  border-radius: 3px;
+}
+
+/* ── 引文块：打断节奏的满宽陈述 ── */
+.pull {
+  max-width: none;
+  margin: 2.5rem 0;
+  padding: 1.75rem 2rem;
+  border-left: 4px solid var(--rope);
+  background: var(--surface);
+}
+
+.pull p {
+  max-width: 44ch;
+  margin: 0;
+  font-family: var(--font-text);
+  font-size: clamp(1.15rem, 1rem + 0.7vw, 1.5rem);
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+/* ── 表格 ── */
+.table-scroll {
+  overflow-x: auto;
+  margin: 1.5rem 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+table {
+  width: 100%;
+  min-width: 540px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+th, td {
+  padding: 0.7rem 0.9rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  background: var(--sunk);
+  white-space: nowrap;
+}
+
+tbody tr:last-child td { border-bottom: none; }
+
+td code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--ink);
+}
+
+/* ── 代码 ── */
+.code {
+  overflow-x: auto;
+  margin: 1.2rem 0;
+  font-family: var(--font-mono);
+  white-space: pre;
+  padding: 1.1rem 1.25rem;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  white-space: pre;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  tab-size: 2;
+}
+
+.code .c { color: var(--code-comment); }
+.code .k { color: var(--code-keyword); }
+.code .s { color: var(--code-string); }
+.code .bad { color: var(--bad); }
+
+/* ── 三态失败对比 ── */
+.failgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 1px;
+  margin: 1.75rem 0;
+  background: var(--line);
+  border: 1px solid var(--line);
+}
+
+.fail {
+  padding: 1.25rem 1.15rem;
+  background: var(--surface);
+}
+
+.fail h4 {
+  margin: 0 0 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.fail p { margin: 0; font-size: 0.875rem; max-width: none; }
+
+.fail .verdict {
+  display: inline-block;
+  margin-top: 0.8rem;
+  padding: 0.15em 0.55em;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.fail.is-good h4 { color: var(--good); }
+.fail.is-good .verdict { background: var(--good-soft); color: var(--good); }
+.fail.is-bad h4 { color: var(--bad); }
+.fail.is-bad .verdict { background: var(--bad-soft); color: var(--bad); }
+
+/* ── 管线图 ── */
+.pipeline {
+  margin: 1.75rem 0;
+  padding: 1.5rem;
+  background: var(--sunk);
+  overflow-x: auto;
+}
+
+.pipeline ol {
+  display: flex;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 620px;
+}
+
+.pipeline li {
+  position: relative;
+  flex: 1;
+  padding: 0 0.9rem 0 0;
+  font-size: 0.8125rem;
+}
+
+.pipeline li::before {
+  content: "";
+  display: block;
+  height: 3px;
+  margin-bottom: 0.7rem;
+  background: var(--rope);
+}
+
+.pipeline li::after {
+  content: "→";
+  position: absolute;
+  right: 0.55rem;
+  top: -0.15rem;
+  color: var(--line-2);
+  font-family: var(--font-mono);
+}
+
+.pipeline li:last-child::after { content: none; }
+
+.pipeline b {
+  display: block;
+  margin-bottom: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pipeline span { color: var(--ink-3); font-size: 0.75rem; line-height: 1.45; }
+
+/* ── 卡组 ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0;
+}
+
+.card {
+  padding: 1.15rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--stone);
+}
+
+.card h3 {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.card p { margin: 0; font-size: 0.8125rem; max-width: none; line-height: 1.6; }
+
+/* ── 里程碑 ── */
+.milestones { margin: 1.5rem 0; border-top: 1px solid var(--line); }
+
+.milestone {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr;
+  gap: 1.25rem;
+  padding: 0.9rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+
+.milestone .tag {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--rope);
+  letter-spacing: 0.05em;
+}
+
+.milestone b { font-weight: 650; color: var(--ink); }
+
+.milestone span {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.milestone.star { background: var(--rope-soft); }
+
+.milestone.star .tag::after {
+  content: " ★";
+  font-size: 0.9em;
+}
+
+/* ── 风险 ── */
+.risks { margin: 1.5rem 0; }
+
+.risk {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.5rem 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+
+.risk:first-child { border-top: 1px solid var(--line); }
+
+.risk p { margin: 0; font-size: 0.875rem; max-width: none; }
+
+.risk .lvl {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 0.15em 0.5em;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.lvl.hi { background: var(--bad-soft); color: var(--bad); }
+.lvl.mid { background: var(--rope-soft); color: var(--rope); }
+.lvl.lo { background: var(--sunk); color: var(--ink-3); }
+
+.risk .fix {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+/* ── 页脚 ── */
+footer {
+  margin-top: 3rem;
+  padding-block: 1.5rem;
+  border-top: 2px solid var(--stone);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6em;
+}
+
+footer .sep { color: var(--line-2); }
+
+a { color: var(--rope); text-underline-offset: 0.2em; }
+
+@media (max-width: 640px) {
+  body { font-size: 15.5px; }
+  .masthead { padding-block: 2.25rem 1.75rem; }
+  .pull { padding: 1.25rem 1.15rem; }
+  .milestone { grid-template-columns: 4.25rem 1fr; gap: 0.85rem; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .masthead h1, .thesis { animation: rise 0.6s cubic-bezier(0.16, 1, 0.3, 1) both; }
+  .thesis { animation-delay: 0.08s; }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: none; }
+  }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <p class="eyebrow">
+      <span>Cairn</span><span class="sep">/</span>
+      <span>语义层</span><span class="sep">/</span>
+      <span>设计草案 v0.1</span>
+    </p>
+    <h1>只输出<em>可证明正确</em>的数字</h1>
+    <p class="thesis">
+      语义层已经很多了。这个项目不复刻它们,只解决一件它们普遍回避的事:
+      <strong>当引擎证明不了查询正确时,它该怎么办。</strong>
+    </p>
+  </header>
+
+  <main>
+
+    <section>
+      <h2><span class="num">01</span>为什么还要再做一个</h2>
+      <p class="lede">
+        2026 年,语义层不是空白。MetricFlow 和 Cube Core 都开源了,Apache Ossie
+        (原 OSI) 进了 Apache 孵化器,由 Snowflake、dbt、AtScale、Databricks 共同维护。
+        <strong>再发明一套模型 DSL 没有任何价值。</strong>
+      </p>
+      <p>
+        但开源生态里有个位置是空的:多数语义层在<strong>做不到的时候,会给一个看起来合理的数字</strong>。
+        这不是实现质量问题,是设计取向问题。
+      </p>
+
+      <h3>fan trap:合法 SQL,错误数字,零报错</h3>
+
+      <pre class="code"><span class="c">-- orders 一单一行,order_items 一行一明细</span>
+<span class="k">SELECT</span> c.name, <span class="k">SUM</span>(o.amount)
+<span class="k">FROM</span> customers c
+<span class="k">JOIN</span> orders      o <span class="k">ON</span> o.customer_id = c.id
+<span class="k">JOIN</span> order_items i <span class="k">ON</span> i.order_id    = o.id   <span class="c">-- ← 这里</span>
+<span class="k">GROUP BY</span> 1
+</pre>
+
+      <p>
+        <code style="font-family:var(--font-mono);font-size:0.9em">orders</code> 的一行对应
+        <code style="font-family:var(--font-mono);font-size:0.9em">order_items</code> 的多行。
+        join 之后 <em class="term">SUM(o.amount)</em> 把同一张订单的金额加了 N 次。
+        SQL 引擎完全接受,查询正常返回,数字大一倍。Snowflake 工程团队专门写了博客解释这个机制,
+        因为它是 BI 与 Text-to-SQL 出错的头号原因。
+      </p>
+
+      <div class="pull">
+        <p>三种失败里,只有一种永远没人发现。</p>
+      </div>
+
+      <div class="failgrid">
+        <div class="fail is-good">
+          <h4>报错</h4>
+          <p>字段不存在,或语法不通。</p>
+          <span class="verdict">立刻被发现</span>
+        </div>
+        <div class="fail is-good">
+          <h4>拒绝</h4>
+          <p>证明不了正确,返回原因。</p>
+          <span class="verdict">用户知道要改什么</span>
+        </div>
+        <div class="fail is-bad">
+          <h4>静默错误</h4>
+          <p>查询成功,数字合理,大了一倍。</p>
+          <span class="verdict">没人知道</span>
+        </div>
+      </div>
+
+      <p><strong>Cairn 只做前两种。</strong>这是整个项目存在的理由。</p>
+    </section>
+
+    <section>
+      <h2><span class="num">02</span>为什么现在必须认真对待</h2>
+      <p class="lede">
+        你提到的数仓演进:1.0 是 ODS→DWD→DWS→ADS 加维度层,2.0 是 ODS→DWD 加语义层,
+        3.0 是 AI-native。这个演进里,语义层的<strong>消费者变了</strong>,而这改变了一切。
+      </p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>阶段</th><th>语义层的角色</th><th>谁在问数</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1.0</td><td>没有。口径写死在汇总表里</td><td>分析师看固定报表</td></tr>
+            <tr><td>2.0</td><td>口径集中,替代 DWS/ADS 的一部分</td><td>分析师自助查</td></tr>
+            <tr><td>3.0</td><td>agent 与数据之间的<strong>主接口</strong></td><td>agent 自主推理</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        分析师看到可疑数字会怀疑、会追问。agent 不会。它把数字写进结论,接着往下推理,
+        甚至基于错误数字做决策。
+      </p>
+      <p>
+        Snowflake、PwC、Bain 在 2026 年的文章里都指向同一个结论:语义层的价值
+        从「方便」变成了<strong>「AI 可靠性的前提」</strong>。PwC 说得更直白:
+        当一个术语模糊时,「agent 不会报错,它只是猜,然后自信地给出一个错误答案」。
+      </p>
+    </section>
+
+    <section>
+      <h2><span class="num">03</span>三个硬约束</h2>
+
+      <h3>一、每条关系必须声明基数</h3>
+      <p>
+        你现有项目里表关联只记 <em class="term">LEFT JOIN</em> / <em class="term">INNER JOIN</em>,
+        <strong>不记一对多还是多对一</strong>。BFS 找最短路径把表接起来就聚合 —— 这正是 fan trap 的成因。
+      </p>
+      <p>
+        Cairn 的每条边都带基数。这个信息不是可选元数据,是编译正确性的<strong>必要输入</strong>:
+        缺失即拒绝,而不是回落成某个安全的默认值。
+      </p>
+
+      <pre class="code"><span class="c"># Ossie 的 from 是「多」侧、to 是「一」侧</span>
+relationships:
+- name: item_to_order
+<span class="k">from</span>: order_items        <span class="c"># 多</span>
+<span class="k">to</span>:   orders             <span class="c"># 一</span>
+from_columns: [order_id]
+to_columns:   [id]
+<span class="c"># Cairn 把它显式化为 MANY_TO_ONE,用于规划</span>
+</pre>
+
+      <h3>二、跨事实表的指标,各自聚合后再合并</h3>
+      <p>
+        两个事实表共享一个维度(chasm trap)时,先 join 再聚合会让两边互相乘。
+        Cairn 识别出这种情况后,为每个事实<strong>在自己的粒度上预聚合,最后再 join 结果</strong>。
+        这条规则不写在文档里靠人记得,而是编码进 IR:每个 measure 记住自己属于哪张表,
+        规划阶段强制检查。
+      </p>
+
+      <h3>三、本体层用来推理,不只用来描述</h3>
+      <p>
+        Ossie 的第四层规范就是本体,有 <em class="term">extends</em>(子类型)、
+        <em class="term">requires</em>(约束)、<em class="term">derived_by</em>(含递归)。
+        <strong>Ossie 定义了本体格式,但没有参考实现引擎</strong> —— 这是真实存在的真空,
+        也是 Cairn 的立足点。
+      </p>
+
+      <div class="cards">
+        <div class="card">
+          <h3>维度继承</h3>
+          <p>研发部 extends 技术体系。按「技术体系」筛选时,闭包自动包含研发部,在编译期算好。</p>
+        </div>
+        <div class="card">
+          <h3>约束前移</h3>
+          <p>requires: Amount &gt; 0 在生成 SQL 时就变成 WHERE。不合法数据根本不出库。</p>
+        </div>
+        <div class="card">
+          <h3>归因路径</h3>
+          <p>递归的 ancestor_of 直接回答「张三属于哪些上层组织」,编译成 WITH RECURSIVE。</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="num">04</span>编译管线</h2>
+      <p>
+        核心是一个<strong>纯函数库</strong>,不依赖 Spring,可以嵌进任何 JVM 服务,
+        也可以单独拿去做 CI 里的模型校验。
+      </p>
+
+      <div class="pipeline">
+        <ol>
+          <li><b>Ossie 文档</b><span>YAML / JSON,schema 校验</span></li>
+          <li><b>语义图</b><span>预建索引,解析基数</span></li>
+          <li><b>绑定查询</b><span>名字 → dataset + 字段</span></li>
+          <li><b>规划</b><span>基数判定 / 分治聚合</span></li>
+          <li><b>方言 SQL</b><span>MySQL / PG / Doris</span></li>
+        </ol>
+      </div>
+
+      <p>
+        结果是一个 sealed 类型:<strong>拒绝是正常返回值,不是异常</strong>。
+        一个没有原因的拒绝是不可调试的,所以拒绝必须带结构化诊断和可执行的替代方案。
+      </p>
+
+      <pre class="code"><span class="k">sealed interface</span> CompileResult
+<span class="k">permits</span> Compiled, Rejected {
+
+<span class="k">record</span> Compiled(String sql, QueryPlan plan,
+List&lt;Diagnostic&gt; notes) {}
+
+<span class="k">record</span> Rejected(List&lt;Diagnostic&gt; diagnostics,
+List&lt;Alternative&gt; alternatives) {}
+}
+</pre>
+
+      <h3>拒绝的五种原因</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>原因</th><th>触发</th><th>给用户的下一步</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>UNKNOWN_REFERENCE</code></td>
+              <td>指标名不存在</td>
+              <td>附上最相近的名字</td>
+            </tr>
+            <tr>
+              <td><code>AMBIGUOUS_FIELD</code></td>
+              <td>同名多处定义</td>
+              <td>用 full name 指定</td>
+            </tr>
+            <tr>
+              <td><code>UNSAFE_FANOUT</code></td>
+              <td>必须走一对多 join 才能聚合</td>
+              <td>给出重复倍数 + 分开查的方案</td>
+            </tr>
+            <tr>
+              <td><code>CHASM_TRAP</code></td>
+              <td>两事实表无共享粒度</td>
+              <td>分开查,或配置汇总表</td>
+            </tr>
+            <tr>
+              <td><code>MISSING_CARDINALITY</code></td>
+              <td>关系边缺基数</td>
+              <td>指出是哪条关系</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <strong>UNSAFE_FANOUT 的判定是精确的,不是启发式的。</strong>
+        对每条路径做基数乘法。任何一条边是一对多或未声明,路径即可能放大。这是纯算术,可以穷举测试。
+      </p>
+    </section>
+
+    <section>
+      <h2><span class="num">05</span>给 Agent 的接口</h2>
+      <p>
+        MCP 已经是 agent 接语义层的事实标准。dbt 和 Cube 都提供了
+        <em class="term">list_metrics</em> / <em class="term">query_metrics</em>。
+        Cairn 用同一套工具名,但有<strong>一个关键差异</strong>。
+      </p>
+
+      <div class="pull">
+        <p>
+          <em class="term">get_dimensions</em> 只返回与该指标组合<strong>不会 fan-out</strong>
+          的维度。agent 根本看不到会出错的组合。
+        </p>
+      </div>
+
+      <p>
+        把不确定性挡在 agent 的决策之前,比让它查错了再报错好得多。
+        另外 Cairn 独有一个 <em class="term">explain_rejection</em> 工具,
+        拒绝里带 <em class="term">alternatives</em>,让 agent 能自我修复而不是把问题抛给用户。
+      </p>
+    </section>
+
+    <section>
+      <h2><span class="num">06</span>正确性怎么验证</h2>
+      <p>
+        没有测试策略的「正确性优先」是口号。三层测试里,<strong>负向测试比正向更重要</strong> ——
+        它的存在保证「拒绝」不会被后来的重构悄悄取消。
+      </p>
+
+      <div class="cards">
+        <div class="card">
+          <h3>① 差分测试</h3>
+          <p>手写一份正确的 SQL,让 Cairn 编译同一个查询,比较结果集。用公开数据集(TPC-DS)做基准。</p>
+        </div>
+        <div class="card">
+          <h3>② 负向测试</h3>
+          <p>每个「应该拒绝」的场景一条用例,断言确实拒绝了。fan-out、歧义、约束冲突、递归超深。</p>
+        </div>
+        <div class="card">
+          <h3>③ Ossie 兼容</h3>
+          <p>CI 里跑 Ossie 官方 compliance 夹具。通过说明实现没跑偏。</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="num">07</span>分阶段实施</h2>
+      <p>
+        M0–M3 是「值得发布」的最小集合。<strong>没有它,后面的都是空中楼阁。</strong>
+      </p>
+
+      <div class="milestones">
+        <div class="milestone star">
+          <span class="tag">M0</span>
+          <div><b>Ossie 加载与校验</b><span>官方 TPC-DS 示例能加载;非法文档被拒</span></div>
+        </div>
+        <div class="milestone star">
+          <span class="tag">M1</span>
+          <div><b>单事实编译 + 方言渲染</b><span>MySQL / PG / Doris;差分测试通过</span></div>
+        </div>
+        <div class="milestone star">
+          <span class="tag">M2</span>
+          <div><b>基数感知 join + fan/chasm 判定</b><span>负向测试全绿</span></div>
+        </div>
+        <div class="milestone star">
+          <span class="tag">M3</span>
+          <div><b>分治聚合</b><span>chasm 场景返回正确结果</span></div>
+        </div>
+        <div class="milestone">
+          <span class="tag">M4</span>
+          <div><b>服务层</b><span>REST + 行列级权限(编译期生效)+ 审计</span></div>
+        </div>
+        <div class="milestone">
+          <span class="tag">M5</span>
+          <div><b>MCP server</b><span>Claude 能通过 MCP 问答</span></div>
+        </div>
+        <div class="milestone">
+          <span class="tag">M6</span>
+          <div><b>本体:子类型闭包 + 约束前移</b><span>维度继承场景正确</span></div>
+        </div>
+        <div class="milestone">
+          <span class="tag">M7</span>
+          <div><b>本体:递归派生关系</b><span>有深度限制的递归查询</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="num">08</span>已知风险</h2>
+      <p>诚实列出,不掩盖。</p>
+
+      <div class="risks">
+        <div class="risk">
+          <p><strong>Ossie 还是 draft</strong>,0.3.0.dev0,schema 会变</p>
+          <span class="lvl hi">高</span>
+          <p class="fix">只在 stable 字段上建依赖;CI 跑 compliance 夹具跟演进</p>
+        </div>
+        <div class="risk">
+          <p><strong>Java 侧没有官方 SDK</strong>,Ossie SDK 是 Python</p>
+          <span class="lvl mid">中</span>
+          <p class="fix">JSON Schema 校验 + 自己维护 Jackson 映射</p>
+        </div>
+        <div class="risk">
+          <p><strong>拒绝率高会让用户不愿用</strong></p>
+          <span class="lvl mid">中</span>
+          <p class="fix">拒绝带替代方案;get_dimensions 提前过滤坏组合</p>
+        </div>
+        <div class="risk">
+          <p><strong>本体递归表达力有限</strong></p>
+          <span class="lvl mid">中</span>
+          <p class="fix">第一版限制深度与无环,明确说不支持什么</p>
+        </div>
+        <div class="risk">
+          <p><strong>开源自立项目需要社区</strong></p>
+          <span class="lvl hi">高</span>
+          <p class="fix">差异点必须足够尖锐(正确性 + 本体参考实现),否则淹没</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="num">09</span>目前状态</h2>
+      <p>
+        项目建在 <em class="term">~/selfProjects/cairn</em>,四模块 Maven 骨架,
+        <strong>核心类型已可编译,14 个测试全绿</strong>:
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>已有</th><th>内容</th></tr></thead>
+          <tbody>
+            <tr><td><code>Cardinality</code></td><td>基数枚举,含 <code>UNKNOWN</code> 一律视为危险</td></tr>
+            <tr><td><code>PathCardinality</code></td><td>路径基数累积与判定,fan trap 的全部数学</td></tr>
+            <tr><td><code>CompileResult</code></td><td>sealed:Compiled / Rejected,拒绝带替代方案</td></tr>
+            <tr><td><code>RejectionReason</code></td><td>10 种原因,每种带可行动的建议模板</td></tr>
+            <tr><td><code>SemanticModel</code></td><td>构造即校验,不存在「半残模型」</td></tr>
+            <tr><td><code>JoinGraph</code></td><td>双向往图,枚举所有简单路径</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        下一步是 M0:把 Ossie 文档真正装进来。之后 M1 单事实编译,
+        M2 才轮到把基数判定接进真实规划器 —— <strong>那里才是这个项目真正的价值所在</strong>。
+      </p>
+    </section>
+
+  </main>
+
+  <footer>
+    <span>Cairn</span><span class="sep">·</span>
+    <span>Apache 2.0</span><span class="sep">·</span>
+    <span>Java 21</span><span class="sep">·</span>
+    <span>设计草案 2026-12</span>
+  </footer>
+
+</div>

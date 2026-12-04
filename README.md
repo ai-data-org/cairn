@@ -1,0 +1,126 @@
+# Cairn
+
+**一个只输出可证明正确的数字的语义层。**
+
+Cairn（石堆路标）是登山者在没有路的地方堆起来的方向标记。每一堆都是一个人放上去的，
+后来的人靠它判断哪条路走得通。它的反面是：另一条看起来一模一样的岔路，尽头是悬崖。
+
+这个项目处理的就是语义层里那条「看起来一样、尽头是错数字」的岔路。
+
+---
+
+## 为什么再做一个语义层
+
+2026 年，语义层已经不是新概念。MetricFlow 开源（Apache 2.0）、Cube Core 开源、
+Apache Ossie（原 OSI）进入 Apache 孵化并被 Snowflake / dbt / AtScale / Databricks 共同维护。
+**重新发明一套 DSL 格式没有任何价值。**
+
+但开源生态里有一个位置是空的：
+
+> 大多数语义层在**做不到**的时候，会给一个看起来合理的数字。
+
+这不是实现质量问题，是设计取向问题。fan trap 的经典例子：
+
+```sql
+-- 合法 SQL，错误数字，没有任何报错
+SELECT c.name, SUM(o.amount)
+FROM customers c
+JOIN orders o      ON o.customer_id = c.id
+JOIN order_items i ON i.order_id = o.id   -- 这里让 o.amount 按明细行数复制
+GROUP BY 1
+```
+
+`orders` 一行对应 `order_items` 多行，join 之后 `SUM(o.amount)` 把同一张订单的金额
+加了 N 次。SQL 引擎完全接受，查询正常返回，数字大一倍。Snowflake 工程团队专门写了
+博客解释这个机制，因为它是 BI 与 Text-to-SQL 出错的头号原因。
+
+Cairn 的立场只有一句话：
+
+> **证明不了正确的查询，返回错误，不返回一个猜的数字。**
+
+---
+
+## 它和已有项目的关系
+
+| | Cairn 做什么 | 为什么不重做 |
+|---|---|---|
+| **模型格式** | 直接读写 **Apache Ossie** 文档 | 已是行业标准，自造格式等于自绝于生态 |
+| **指标语义** | 遵循 Ossie 的 model / dataset / metric / field 抽象 | 与 MetricFlow、Cube、AtScale 的字段可互转 |
+| **本体层** | 实现 Ossie 第四层（ontology）的**可执行**部分 | Ossie 定义了本体格式但**没有参考引擎**，这是真空 |
+| **Agent 接入** | MCP server（`list_metrics` / `get_dimensions` / `query_metrics`） | MCP 已是 agent 接语义层的事实标准 |
+| **正确性** | 基数感知的 join 规划 + fan/chasm trap 判定 | **这是 Cairn 的核心差异，也是唯一值得重写的部分** |
+
+Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要一个能对数字负责的
+执行引擎时，有一个用 Java 写、可以嵌进 JVM 服务、且默认拒绝不确定性的选择。**
+
+---
+
+## 设计上的三个硬约束
+
+### 1. 每个关系必须声明基数
+
+现有实现（包括作者之前的项目）里，表关联只记 `LEFT JOIN` / `INNER JOIN`，
+**不记一对多还是多对一**。BFS 找最短路径把表接起来，然后就聚合 —— 这正是 fan trap 的成因。
+
+Cairn 的 join 边必须带基数：
+
+```yaml
+relationships:
+  - name: order_to_items
+    from: order_items   # 多
+    to: orders          # 一
+    from_columns: [order_id]
+    to_columns: [id]
+```
+
+Ossie 的 `relationships` 里 `from` 是「多」的一侧、`to` 是「一」的一侧，这个方向本身就是基数信息。
+Cairn 把它显式化并用于规划。
+
+### 2. 跨事实表的指标，各自聚合后再合并
+
+两个事实表共享一个维度（chasm trap）时，先 join 再聚合会让两边互相乘。
+Cairn 的规划器识别出这种情况后，**为每个事实分别在自己的粒度上预聚合，最后再 join 结果**。
+
+这条规则不写在文档里靠人记得，而是编码在 IR 里 —— 每个 measure 记住它属于哪个 dataset，
+规划阶段检查：一个查询里出现的 measure 如果来自多个 dataset，就必须走 aggregate-locality 路径。
+
+### 3. 本体层用来**推理**，不只用来描述
+
+Ossie 的本体层有 `extends`（子类型）、`identify_by`（标识）、`requires`（约束）、
+`derived_by`（派生，支持递归）。
+
+Cairn 用它做三件实际的事：
+
+- **维度继承**：`研发部 extends 技术体系`，按「技术体系」筛选时自动包含研发部
+- **约束前移**：`requires: [0 < Amount]` 在生成 SQL 时就变成 WHERE 条件，而不是查出来再校验
+- **归因路径**：`Person.ancestor_of` 的递归定义可以直接回答「张三属于哪些上层组织」
+
+---
+
+## 项目结构
+
+```
+cairn/
+├── cairn-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
+│                      （纯库，无 Spring，可嵌入任何 JVM 服务）
+├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
+├── cairn-ontology/    本体推理：子类型闭包、约束求值、派生关系
+└── cairn-mcp/         MCP server，把语义层暴露给 AI agent
+```
+
+第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
+runtime/mcp 先做到可用，本体先做子类型与约束两件事。
+
+---
+
+## 状态
+
+设计阶段。没有可运行代码。
+
+- [设计稿](docs/design.md) —— 完整架构与取舍
+- [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
+- [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
+
+## 许可
+
+Apache License 2.0
