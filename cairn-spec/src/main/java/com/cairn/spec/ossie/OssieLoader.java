@@ -2,6 +2,7 @@ package com.cairn.spec.ossie;
 
 import com.cairn.spec.model.Cardinality;
 import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.ExpressionInspector;
 import com.cairn.spec.model.Field;
 import com.cairn.spec.model.Metric;
 import com.cairn.spec.model.Relationship;
@@ -179,60 +180,11 @@ public final class OssieLoader {
         String qualifiedPrefix = datasetName + ".";
         for (OssieDocument.OssieMetric m : modelMetrics) {
             String sql = m.expression() == null ? null : m.expression().sql();
-            if (sql != null && appearsInsideAggregate(sql, qualifiedPrefix)) {
+            if (ExpressionInspector.appearsInsideAggregate(sql, qualifiedPrefix)) {
                 return Dataset.DatasetKind.FACT;
             }
         }
         return Dataset.DatasetKind.DIMENSION;
-    }
-
-    /** 聚合函数名。只需要覆盖 Ossie 表达式语言里「返回单个值」的那几个。 */
-    private static final java.util.regex.Pattern AGGREGATE_CALL = java.util.regex.Pattern.compile(
-            "\\b(SUM|COUNT|AVG|MIN|MAX|MEDIAN|STDDEV|STDDEV_POP|STDDEV_SAMP|"
-                    + "VARIANCE|VAR_POP|VAR_SAMP|PERCENTILE_CONT|PERCENTILE_DISC|"
-                    + "APPROX_COUNT_DISTINCT|APPROX_PERCENTILE)\\s*\\(",
-            java.util.regex.Pattern.CASE_INSENSITIVE);
-
-    /**
-     * {@code reference} 是否出现在某个聚合函数的实参里。
-     *
-     * <p>做法:找到每个聚合调用,从它的左括号开始扫到配对右括号,
-     * 看区间内有没有这个引用。嵌套括号要正确配对,否则
-     * {@code SUM(a) / COUNT(b)} 里的 {@code b} 会被误判为在 {@code SUM} 里。
-     */
-    static boolean appearsInsideAggregate(String sql, String reference) {
-        var m = AGGREGATE_CALL.matcher(sql);
-        while (m.find()) {
-            int open = sql.indexOf('(', m.start());
-            if (open < 0) {
-                continue;
-            }
-            int close = matchingParen(sql, open);
-            if (close < 0) {
-                continue;
-            }
-            if (sql.substring(open + 1, close).contains(reference)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 从 {@code open} 处的 '(' 找到配对的 ')' 位置。找不到返回 -1。 */
-    private static int matchingParen(String s, int open) {
-        int depth = 0;
-        for (int i = open; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-                if (depth == 0) {
-                    return i;
-                }
-            }
-        }
-        return -1;
     }
 
     private static Field toField(OssieDocument.OssieField f, String datasetName, String where) {        if (f.name() == null || f.name().isBlank()) {

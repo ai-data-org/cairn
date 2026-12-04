@@ -310,52 +310,6 @@ class OssieLoaderTest {
         }
     }
 
-    @Nested
-    @DisplayName("聚合内引用检测 —— 角色推断的依据")
-    class AggregateDetection {
-
-        @Test
-        @DisplayName("引用在聚合函数里才算被聚合")
-        void insideAggregate() {
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "SUM(store_sales.amount)", "store_sales.")).isTrue();
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "COUNT(DISTINCT customer.id)", "customer.")).isTrue();
-        }
-
-        @Test
-        @DisplayName("只是参与分组或分母的引用不算")
-        void outsideAggregate() {
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "SUM(a.x) / COUNT(b.y)", "a.")).isTrue();
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "SUM(a.x) / COUNT(b.y)", "b.")).isTrue();
-            // 只在窗口函数的 PARTITION BY 里出现,不是被聚合的
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "RANK() OVER (PARTITION BY store.id ORDER BY SUM(sales.x))", "store."))
-                    .as("PARTITION BY 里的引用不是聚合来源")
-                    .isFalse();
-        }
-
-        @Test
-        @DisplayName("嵌套括号要正确配对,别把邻居算进来")
-        void nestedParens() {
-            // SUM(COALESCE(a.x, 0)) 里 a.x 在聚合内
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "SUM(COALESCE(a.x, 0))", "a.")).isTrue();
-            // SUM(b.y) 之后的 a. 在聚合外
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "SUM(b.y) + a.z", "a.")).isFalse();
-        }
-
-        @Test
-        @DisplayName("大小写不敏感")
-        void caseInsensitive() {
-            assertThat(OssieLoader.appearsInsideAggregate(
-                    "sum(sales.amount)", "sales.")).isTrue();
-        }
-    }
-
     private SemanticModel loadString(String yaml) {
         try {
             return OssieLoader.load(new java.io.ByteArrayInputStream(

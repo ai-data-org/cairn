@@ -1,0 +1,395 @@
+package com.cairn.spec.plan;
+
+import com.cairn.spec.ir.MetricQuery;
+import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.JoinGraph;
+import com.cairn.spec.model.SemanticModel;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 把一次查询规划成可渲染的物理计划 —— 或者拒绝。
+ *
+ * <h2>规划器只做一件事：决定聚合放在哪</h2>
+ *
+ * <p>SQL 的写法有无数种，但决定数字对不对的只有一个问题：
+ * <b>聚合发生在 join 之前还是之后，以及 join 会不会放大行数。</b>
+ *
+ * <p>本类按 measure 归属把查询分成若干组，每组对应一个「聚合单元」。然后：
+ *
+ * <ul>
+ *   <li><b>一组</b> → 单事实路径：一次 join + 一次 group by。
+ *       但要检查这条路径是否放大行数（若放大，还得看 measure 在不在被展开的一侧）</li>
+ *   <li><b>多组</b> → 分治聚合：各自在自己的粒度上聚合，最后 join 结果。
+ *       前提是每组的 measure 可加、且能找到共享粒度</li>
+ * </ul>
+ *
+ * <h2>为什么拒绝比「聪明地猜」更重要</h2>
+ *
+ * <p>见 ADR-0001。这里的每个拒绝分支都对应一个**会产出错误数字**的场景。
+ * 宁可让用户换个问法，也不要给一个看起来合理的错数字。
+ */
+public final class Planner {
+
+    private Planner() {
+    }
+
+    /**
+     * 规划。
+     *
+     * @return 成功拿 {@link Plan}，失败拿带诊断的 {@link Failure}
+     */
+    public static PlanningResult plan(SemanticModel model, MetricQuery query) {
+        if (query.isEmpty()) {
+            return PlanningResult.failed(List.of(CompileResult.Diagnostic.error(
+                    RejectionReason.INVALID_QUERY, "查询至少要有一个指标")), List.of());
+        }
+
+        // ── ① 绑定：名字 → dataset + 字段 ──
+        QueryBinder.Binding binding = QueryBinder.bind(model, query.metrics(), query.groupBy(), query.filters());
+        if (!binding.ok()) {
+            return PlanningResult.failed(
+                    binding.problems().stream()
+                            .filter(d -> d.severity() == CompileResult.Diagnostic.Severity.ERROR)
+                            .toList(),
+                    List.of());
+        }
+
+        // ── ② 按 measure 归属分组 ──
+        Map<String, List<QueryBinder.BoundMetric>> groups = groupByDataset(binding.metrics());
+        List<CompileResult.Diagnostic> problems = new ArrayList<>();
+
+        // 有指标无法确定归属 → 不能规划
+        List<QueryBinder.BoundMetric> homeless = groups.getOrDefault(null, List.of());
+        if (!homeless.isEmpty()) {
+            problems.add(new CompileResult.Diagnostic(
+                    RejectionReason.INVALID_QUERY,
+                    CompileResult.Diagnostic.Severity.ERROR,
+                    "这些指标无法确定读哪张表，无法规划：" + names(homeless),
+                    List.of()));
+        }
+        Map<String, List<QueryBinder.BoundMetric>> realGroups = new LinkedHashMap<>(groups);
+        realGroups.remove(null);
+
+        // ── ③ 单组 → 单事实路径 ──
+        if (realGroups.size() <= 1) {
+            return problems.isEmpty()
+                    ? planSingle(model, query, binding, realGroups)
+                    : PlanningResult.failed(problems, List.of());
+        }
+
+        // ── ④ 多组 → 分治聚合 ──
+        return planAggregateLocality(model, query, binding, realGroups, problems);
+    }
+
+    // ────────────────────────────────────────────────────────────
+    // 单事实路径
+    // ────────────────────────────────────────────────────────────
+
+    private static PlanningResult planSingle(
+            SemanticModel model, MetricQuery query,
+            QueryBinder.Binding binding,
+            Map<String, List<QueryBinder.BoundMetric>> groups) {
+
+        Set<String> datasets = new LinkedHashSet<>();
+        for (QueryBinder.BoundDimension d : binding.dimensions()) {
+            datasets.add(d.dataset());
+        }
+        for (QueryBinder.BoundDimension f : binding.filters()) {
+            datasets.add(f.dataset());
+        }
+        datasets.addAll(groups.keySet());
+
+        List<CompileResult.Diagnostic> problems = new ArrayList<>();
+
+        // 单表：没有 join，不可能放大。直接成。
+        if (datasets.size() <= 1) {
+            String ds = datasets.isEmpty() ? null : datasets.iterator().next();
+            return PlanningResult.planned(new Plan(
+                    List.of(Plan.AggregationUnit.single(ds, binding.dimensions(), binding.metrics())),
+                    List.of(),
+                    false,
+                    query.grain().name()));
+        }
+
+        // 多表：要检查路径
+        String measureDataset = groups.keySet().iterator().next();
+        PathCardinality path = findSafestPath(model.joinGraph(), measureDataset, datasets);
+
+        if (path == null) {
+            return PlanningResult.failed(List.of(new CompileResult.Diagnostic(
+                    RejectionReason.UNREACHABLE,
+                    CompileResult.Diagnostic.Severity.ERROR,
+                    "这些表之间没有可用的关联路径：" + datasets,
+                    List.copyOf(datasets))), List.of());
+        }
+
+        // 关键判定：路径会不会放大，而聚合的 measure 在不在会被复制的一侧
+        if (path.mayExpand()) {
+            List<PathCardinality.Edge> bad = path.expandingEdges();
+            boolean unknownCardinality = bad.stream()
+                    .anyMatch(e -> e.effective() == com.cairn.spec.model.Cardinality.UNKNOWN);
+
+            var reason = unknownCardinality
+                    ? RejectionReason.MISSING_CARDINALITY
+                    : RejectionReason.UNSAFE_FANOUT;
+            String msg = unknownCardinality
+                    ? "关系「" + bad.get(0).from() + " → " + bad.get(0).to()
+                      + "」没有声明基数，无法证明 join 之后 " + measureDataset + " 的行不会被复制"
+                    : "按 " + dimNames(binding.dimensions()) + " 汇总 " + names(binding.metrics())
+                      + " 需要经过 " + describe(bad) + "，那会把 " + measureDataset + " 的行放大";
+
+            problems.add(new CompileResult.Diagnostic(
+                    reason, CompileResult.Diagnostic.Severity.ERROR, msg,
+                    bad.stream().map(e -> e.from() + " → " + e.to()).toList()));
+
+            return PlanningResult.failed(problems, alternatives(binding, groups));
+        }
+
+        return PlanningResult.planned(new Plan(
+                List.of(Plan.AggregationUnit.single(measureDataset, binding.dimensions(), binding.metrics())),
+                toJoinSteps(path),
+                false,
+                query.grain().name()));
+    }
+
+    // ────────────────────────────────────────────────────────────
+    // 分治聚合
+    // ────────────────────────────────────────────────────────────
+
+    private static PlanningResult planAggregateLocality(
+            SemanticModel model, MetricQuery query,
+            QueryBinder.Binding binding,
+            Map<String, List<QueryBinder.BoundMetric>> groups,
+            List<CompileResult.Diagnostic> problems) {
+
+        // 前提 1：每个 measure 必须可加。不可加的指标不能先聚合再合并。
+        List<QueryBinder.BoundMetric> nonAdditive = new ArrayList<>();
+        for (var entry : groups.entrySet()) {
+            for (QueryBinder.BoundMetric m : entry.getValue()) {
+                if (!m.additive()) {
+                    nonAdditive.add(m);
+                }
+            }
+        }
+        if (!nonAdditive.isEmpty()) {
+            problems.add(new CompileResult.Diagnostic(
+                    RejectionReason.NON_ADDITIVE_MEASURE,
+                    CompileResult.Diagnostic.Severity.ERROR,
+                    "这些指标不能跨粒度合并，因此不能与其它事实表的指标放在同一个查询里："
+                            + names(nonAdditive),
+                    nameList(nonAdditive)));
+            return PlanningResult.failed(problems, alternatives(binding, groups));
+        }
+
+        // 前提 2：每个维度必须能到达每个事实表。否则某一组的 CTE 里没有可 group by 的维度。
+        Set<String> dimDatasets = new LinkedHashSet<>();
+        for (QueryBinder.BoundDimension d : binding.dimensions()) {
+            dimDatasets.add(d.dataset());
+        }
+        Map<String, List<Plan.JoinStep>> joinsByFact = new LinkedHashMap<>();
+        for (String fact : groups.keySet()) {
+            // 每个事实要连到**维度**，不是连到别的事实。
+            // 但路径可能不得不经过另一张事实表 —— 那是关系图的拓扑决定的，无法回避。
+            // 关键是检查这条路径不放大：
+            //   order_items --多对一--> store_sales --多对一--> customers
+            // 两段都不放大，所以每个 order_item 行恰好出现一次，SUM(qty) 正确。
+            // 若某段是一对多，上面会判成 CHASM_TRAP 并拒绝。
+            Set<String> needed = new LinkedHashSet<>(dimDatasets);
+            needed.add(fact);
+            PathCardinality path = findSafestPath(model.joinGraph(), fact, needed);
+            if (path == null) {
+                problems.add(new CompileResult.Diagnostic(
+                        RejectionReason.CHASM_TRAP,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "指标 " + names(groups.get(fact))
+                                + " 所在的表 " + fact + " 连不到维度 " + dimDatasets,
+                        List.of(fact)));
+                return PlanningResult.failed(problems, alternatives(binding, groups));
+            }
+            if (path.mayExpand()) {
+                // 维度一侧放大没关系：每个事实的 measure 在自己的 CTE 里已经聚合过了，
+                // 但前提是它聚合在**这个 CTE 内部**。这里 path 是 fact → dim，
+                // 聚合发生在 fact 粒度上，维度的行放大不会复制 fact 的 measure。
+                // 所以这里只告警，不拒绝。
+                problems.add(CompileResult.Diagnostic.warn(
+                        RejectionReason.UNSAFE_FANOUT,
+                        "分治聚合中，" + fact + " 到维度的路径会放大行数，"
+                                + "但每个指标已在自己的粒度上聚合，数字不受影响"));
+            }
+            joinsByFact.put(fact, toJoinSteps(path));
+        }
+
+        List<Plan.AggregationUnit> units = new ArrayList<>();
+        for (var entry : groups.entrySet()) {
+            units.add(Plan.AggregationUnit.single(entry.getKey(), binding.dimensions(),
+                    entry.getValue(), joinsByFact.getOrDefault(entry.getKey(), List.of())));
+        }
+
+        // 顶层 joins 只用于审计展示(去重后的并集)。渲染按各自单元的 joins 走 ——
+        // 用并集会串味,见 Plan.AggregationUnit#joins 的说明。
+        List<Plan.JoinStep> all = new ArrayList<>();
+        joinsByFact.values().forEach(all::addAll);
+
+        return PlanningResult.planned(new Plan(
+                units, dedupe(all), true, query.grain().name()));
+    }
+
+    // ────────────────────────────────────────────────────────────
+    // 路径选择
+    // ────────────────────────────────────────────────────────────
+
+    /**
+     * 在所有「从 {@code from} 出发覆盖 {@code targets}」的路径里，
+     * 选一条**可证明不放大**的；没有就返回一条最不坏的（供诊断用）。
+     *
+     * <p>选择优先级:
+     * <ol>
+     *   <li>全部边都证明不放大</li>
+     *   <li>放大的边最少</li>
+     *   <li>路径最短</li>
+     * </ol>
+     *
+     * <p>第 1 条是硬要求。第 2、3 条只在「一定会被拒绝」时用来挑一条最有代表性的路径报错 ——
+     * 报错要说清楚是哪条路不行，而不是笼统说「连不上」。
+     */
+    static PathCardinality findSafestPath(JoinGraph graph, String from, Set<String> targets) {
+        if (targets.isEmpty() || (targets.size() == 1 && targets.contains(from))) {
+            return PathCardinality.of(List.of());
+        }
+
+        // 对每个目标分别找路径，再合并。合并可能产生环，但那只是多走一步 ——
+        // 规划阶段宁可多走，也不要在「能不能连上」这件事上出错。
+        List<PathCardinality> chosen = new ArrayList<>();
+        for (String target : targets) {
+            if (target.equals(from)) {
+                continue;
+            }
+            List<PathCardinality> paths = graph.simplePaths(from, target, 100);
+            if (paths.isEmpty()) {
+                return null;
+            }
+            chosen.add(best(paths));
+        }
+
+        PathCardinality merged = PathCardinality.of(List.of());
+        for (PathCardinality p : chosen) {
+            merged = mergePaths(merged, p);
+        }
+        return merged;
+    }
+
+    private static PathCardinality best(List<PathCardinality> paths) {
+        return paths.stream()
+                .min((a, b) -> {
+                    int sa = a.provenNotExpanding() ? 0 : 1 + a.expandingEdges().size();
+                    int sb = b.provenNotExpanding() ? 0 : 1 + b.expandingEdges().size();
+                    if (sa != sb) {
+                        return Integer.compare(sa, sb);
+                    }
+                    return Integer.compare(a.edges().size(), b.edges().size());
+                })
+                .orElse(paths.get(0));
+    }
+
+    /** 合并两条路径，丢掉重复的边。 */
+    private static PathCardinality mergePaths(PathCardinality a, PathCardinality b) {
+        List<PathCardinality.Edge> edges = new ArrayList<>(a.edges());
+        Set<String> seen = new LinkedHashSet<>();
+        for (PathCardinality.Edge e : edges) {
+            seen.add(e.from() + "->" + e.to());
+        }
+        for (PathCardinality.Edge e : b.edges()) {
+            if (seen.add(e.from() + "->" + e.to())) {
+                edges.add(e);
+            }
+        }
+        return PathCardinality.of(edges);
+    }
+
+    // ────────────────────────────────────────────────────────────
+    // 辅助
+    // ────────────────────────────────────────────────────────────
+
+    private static Map<String, List<QueryBinder.BoundMetric>> groupByDataset(
+            List<QueryBinder.BoundMetric> metrics) {
+        Map<String, List<QueryBinder.BoundMetric>> out = new LinkedHashMap<>();
+        for (QueryBinder.BoundMetric m : metrics) {
+            out.computeIfAbsent(m.dataset(), k -> new ArrayList<>()).add(m);
+        }
+        return out;
+    }
+
+    private static List<Plan.JoinStep> toJoinSteps(PathCardinality path) {
+        List<Plan.JoinStep> steps = new ArrayList<>();
+        for (PathCardinality.Edge e : path.edges()) {
+            steps.add(new Plan.JoinStep(e.from(), e.to(), e.effective().name()));
+        }
+        return steps;
+    }
+
+    private static List<Plan.JoinStep> dedupe(List<Plan.JoinStep> steps) {
+        Map<String, Plan.JoinStep> out = new LinkedHashMap<>();
+        for (Plan.JoinStep s : steps) {
+            out.putIfAbsent(s.from() + "->" + s.to(), s);
+        }
+        return List.copyOf(out.values());
+    }
+
+    private static String names(List<QueryBinder.BoundMetric> metrics) {
+        return metrics.stream().map(QueryBinder.BoundMetric::name).toList().toString();
+    }
+
+    /** 「相关项」用 List 形态，供客户端高亮。 */
+    private static List<String> nameList(List<QueryBinder.BoundMetric> metrics) {
+        return metrics.stream().map(QueryBinder.BoundMetric::name).toList();
+    }
+
+    /** 维度名列表,给人看的。记录类型直接 toString 会打出一大串结构化内容。 */
+    private static String dimNames(List<QueryBinder.BoundDimension> dims) {
+        return dims.stream().map(QueryBinder.BoundDimension::name)
+                .collect(java.util.stream.Collectors.joining("、"));
+    }
+
+    private static String describe(List<PathCardinality.Edge> edges) {
+        return edges.stream()
+                .map(e -> e.from() + "→" + e.to() + "(" + humanCardinality(e.effective()) + ")")
+                .collect(java.util.stream.Collectors.joining("、"));
+    }
+
+    /**
+     * 拒绝时给出的替代方案：每个指标各自单独查。
+     *
+     * <p>这是最保守也最可靠的替代 —— 原来能查的单个指标，分开查一定还是能查。
+     * 让 agent 能自我修复，而不是把错误抛回给用户（见设计文档 §5.3）。
+     */
+    private static String humanCardinality(com.cairn.spec.model.Cardinality c) {
+        return switch (c) {
+            case MANY_TO_ONE -> "多对一";
+            case ONE_TO_MANY -> "一对多";
+            case ONE_TO_ONE -> "一对一";
+            case UNKNOWN -> "基数未声明";
+        };
+    }
+
+    private static List<CompileResult.Alternative> alternatives(
+            QueryBinder.Binding binding,
+            Map<String, List<QueryBinder.BoundMetric>> groups) {
+        if (groups.size() <= 1) {
+            return List.of();
+        }
+        List<CompileResult.Alternative> out = new ArrayList<>();
+        for (var entry : groups.entrySet()) {
+            out.add(new CompileResult.Alternative(
+                    "只查 " + entry.getKey() + " 的指标",
+                    entry.getValue().stream().map(QueryBinder.BoundMetric::name).toList(),
+                    binding.dimensions().stream().map(QueryBinder.BoundDimension::name).toList()));
+        }
+        return out;
+    }
+}

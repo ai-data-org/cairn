@@ -46,6 +46,7 @@ public final class CairnCli {
         return switch (cmd) {
             case "load" -> cmdLoad(args);
             case "lint" -> cmdLint(args);
+            case "plan" -> cmdPlan(args);
             case "-h", "--help", "help" -> {
                 printUsage();
                 yield OK;
@@ -107,6 +108,113 @@ public final class CairnCli {
         return LINT_FOUND_ISSUES;
     }
 
+    /**
+     * plan:把一次查询规划出来,打印计划或拒绝原因。
+     *
+     * <p>这是验证「拒绝策略」最直接的方式 —— 不用起服务,直接看某个查询
+     * 会不会被拒、为什么。
+     */
+    private static int cmdPlan(String[] args) {
+        if (args.length < 2) {
+            System.err.println("用法:cairn plan <model.yaml> --metrics a,b [--by x,y] [--grain month]");
+            return USAGE;
+        }
+        String metricsArg = null;
+        String byArg = null;
+        String grainArg = null;
+        boolean showSql = false;
+        String dialectArg = "postgresql";
+        for (int i = 2; i < args.length; i++) {
+            switch (args[i]) {
+                case "--metrics" -> metricsArg = i + 1 < args.length ? args[++i] : null;
+                case "--by" -> byArg = i + 1 < args.length ? args[++i] : null;
+                case "--grain" -> grainArg = i + 1 < args.length ? args[++i] : null;
+                case "--sql" -> showSql = true;
+                case "--dialect" -> dialectArg = i + 1 < args.length ? args[++i] : "postgresql";
+                default -> {
+                    System.err.println("未知参数:" + args[i]);
+                    return USAGE;
+                }
+            }
+        }
+        if (metricsArg == null || metricsArg.isBlank()) {
+            System.err.println("必须指定 --metrics");
+            return USAGE;
+        }
+
+        SemanticModel m;
+        try {
+            m = OssieLoader.load(Path.of(args[1]));
+        } catch (Exception e) {
+            System.err.println("加载失败:" + e.getMessage());
+            return LOAD_FAILED;
+        }
+
+        var query = new com.cairn.spec.ir.MetricQuery(
+                splitCsv(metricsArg), splitCsv(byArg), List.of(),
+                com.cairn.spec.ir.TimeGrain.parse(grainArg), null);
+
+        var result = com.cairn.spec.plan.Planner.plan(m, query);
+
+        if (result instanceof com.cairn.spec.plan.PlanningResult.Planned planned) {
+            var plan = planned.plan();
+            System.out.println("规划成功");
+            System.out.println("  分治聚合:" + (plan.aggregateLocality() ? "是" : "否"));
+            System.out.println("  时间粒度:" + plan.grain());
+            System.out.println("  聚合单元:" + plan.units().size() + " 个");
+            for (var u : plan.units()) {
+                System.out.println("    - 事实表 " + u.factDataset()
+                        + ", 指标 " + u.metrics().stream()
+                                .map(com.cairn.spec.plan.QueryBinder.BoundMetric::name).toList());
+            }
+            if (!plan.joins().isEmpty()) {
+                System.out.println("  join:");
+                for (var j : plan.joins()) {
+                    System.out.println("    " + j.from() + " -> " + j.to()
+                            + " (" + j.cardinality() + ")");
+                }
+            }
+            for (var w : planned.warnings()) {
+                System.out.println("  注意:" + w.message());
+            }
+            if (showSql) {
+                var rendered = com.cairn.spec.emit.SqlRenderer.render(
+                        m, query, plan, com.cairn.spec.emit.SqlDialect.of(dialectArg));
+                System.out.println();
+                System.out.println("SQL (" + dialectArg + "):");
+                System.out.println(rendered.sql());
+                if (!rendered.params().isEmpty()) {
+                    System.out.println();
+                    System.out.println("参数:" + rendered.params());
+                }
+            }
+            return OK;
+        }
+
+        var failure = (com.cairn.spec.plan.PlanningResult.Failure) result;
+        System.out.println("拒绝");
+        for (var d : failure.diagnostics()) {
+            System.out.println("  [" + d.reason() + "] " + d.message());
+        }
+        if (!failure.alternatives().isEmpty()) {
+            System.out.println();
+            System.out.println("可选的替代方案:");
+            for (var a : failure.alternatives()) {
+                System.out.println("  - " + a.description() + ": " + a.metrics()
+                        + (a.groupBy().isEmpty() ? "" : " 按 " + a.groupBy()));
+            }
+        }
+        return LINT_FOUND_ISSUES;
+    }
+
+    private static List<String> splitCsv(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return java.util.Arrays.stream(raw.split(","))
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
+    }
+
     private static void printSummary(SemanticModel m) {
         System.out.println("模型:" + m.name());
         System.out.println();
@@ -152,6 +260,9 @@ public final class CairnCli {
                 用法:
                   cairn load <model.yaml>   校验模型并打印结构摘要
                   cairn lint <model.yaml>   找出会让查询被拒的配置缺失
+                  cairn plan <model.yaml> --metrics a,b [--by x,y] [--grain month]
+                                             [--sql] [--dialect mysql|postgresql|doris]
+                                            规划查询,打印计划或拒绝原因
 
                 退出码:
                   0  成功

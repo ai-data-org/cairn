@@ -115,12 +115,17 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 
 ## 状态
 
-**M0 完成**:Ossie 文档能加载、校验、体检。
+**M1 完成**:加载 → 规划 → 生成 SQL。全链路可用。
 
 ```bash
-./bin/cairn load examples/tpcds.yaml   # 打印结构摘要
-./bin/cairn lint examples/tpcds.yaml   # 找出会让查询被拒的配置缺失
+./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
+./bin/cairn lint examples/tpcds.yaml          # 找出会让查询被拒的配置缺失
+./bin/cairn plan examples/tpcds.yaml \
+  --metrics total_sales --by customer.c_customer_id \
+  --sql --dialect postgresql                  # 规划 + 生成 SQL
 ```
+
+`plan` 的退出码：0 规划成功，2 被拒（会打印原因与替代方案）。
 
 需要 Java 21。首次运行会自动编译。
 
@@ -128,6 +133,7 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 - [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
 - [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
+- [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
 
 ## 许可
 
