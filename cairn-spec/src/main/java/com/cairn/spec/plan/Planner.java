@@ -119,7 +119,7 @@ public final class Planner {
 
         // 多表：要检查路径
         String measureDataset = groups.keySet().iterator().next();
-        PathCardinality path = findSafestPath(model.joinGraph(), measureDataset, datasets);
+        PathCardinality path = findSafestPath(model, measureDataset, datasets);
 
         if (path == null) {
             return PlanningResult.failed(List.of(new CompileResult.Diagnostic(
@@ -202,7 +202,7 @@ public final class Planner {
             // 若某段是一对多，上面会判成 CHASM_TRAP 并拒绝。
             Set<String> needed = new LinkedHashSet<>(dimDatasets);
             needed.add(fact);
-            PathCardinality path = findSafestPath(model.joinGraph(), fact, needed);
+            PathCardinality path = findSafestPath(model, fact, needed);
             if (path == null) {
                 problems.add(new CompileResult.Diagnostic(
                         RejectionReason.CHASM_TRAP,
@@ -258,7 +258,8 @@ public final class Planner {
      * <p>第 1 条是硬要求。第 2、3 条只在「一定会被拒绝」时用来挑一条最有代表性的路径报错 ——
      * 报错要说清楚是哪条路不行，而不是笼统说「连不上」。
      */
-    static PathCardinality findSafestPath(JoinGraph graph, String from, Set<String> targets) {
+    static PathCardinality findSafestPath(SemanticModel model, String from, Set<String> targets) {
+        JoinGraph graph = model.joinGraph();
         if (targets.isEmpty() || (targets.size() == 1 && targets.contains(from))) {
             return PathCardinality.of(List.of());
         }
@@ -274,7 +275,7 @@ public final class Planner {
             if (paths.isEmpty()) {
                 return null;
             }
-            chosen.add(best(paths));
+            chosen.add(best(paths, model));
         }
 
         PathCardinality merged = PathCardinality.of(List.of());
@@ -284,7 +285,23 @@ public final class Planner {
         return merged;
     }
 
-    private static PathCardinality best(List<PathCardinality> paths) {
+    /**
+     * 在若干条候选路径里挑一条。
+     *
+     * <p>优先级（依次比较）：
+     * <ol>
+     *   <li><b>可证明不放大</b>。这是硬要求（ADR-0001）</li>
+     *   <li><b>放大的边更少</b>。都不可证明时，选最不坏的</li>
+     *   <li><b>更短</b>。跳数少，join 少</li>
+     *   <li><b>连接列更多</b>。同一对表之间常有多条关系：按
+     *       {@code (region_code, country_code)} 连比只按 {@code region_code} 连更精确。
+     *       漏一列不会报错，只会连错行 —— 所以精确的优先</li>
+     * </ol>
+     *
+     * <p>第 4 条是实测补上的：没有它时，两条同端点、同长度的关系纯靠遍历顺序决定，
+     * 而那个顺序取决于 YAML 里谁写在前面 —— 不可控。
+     */
+    private static PathCardinality best(List<PathCardinality> paths, SemanticModel model) {
         return paths.stream()
                 .min((a, b) -> {
                     int sa = a.provenNotExpanding() ? 0 : 1 + a.expandingEdges().size();
@@ -292,9 +309,42 @@ public final class Planner {
                     if (sa != sb) {
                         return Integer.compare(sa, sb);
                     }
-                    return Integer.compare(a.edges().size(), b.edges().size());
+                    int lenCmp = Integer.compare(a.edges().size(), b.edges().size());
+                    if (lenCmp != 0) {
+                        return lenCmp;
+                    }
+                    // 同分：连接列多的优先。
+                    //
+                    // 用 min()，所以要选列数大的 —— compare(a, b) 在 a 更好时返回负数。
+                    // 之前写成 -count(b), -count(a) 等于「列少者胜」，正好反了，
+                    // 而反了的表现就是选了 by_code_only（漏列），SQL 合法、连错行。
+                    return Integer.compare(
+                            -joinColumnCount(model, a), -joinColumnCount(model, b));
                 })
                 .orElse(paths.get(0));
+    }
+
+    /**
+     * 一条路径上用到的连接列总数。
+     *
+     * <p>同一个 {@code relationship} 可能被正反两个方向引用，这里按关系名去重后再加，
+     * 避免把「两跳用同一个关系」算成两倍。
+     */
+    private static int joinColumnCount(SemanticModel model, PathCardinality path) {
+        java.util.Map<String, Integer> byRel = new java.util.LinkedHashMap<>();
+        for (PathCardinality.Edge e : path.edges()) {
+            String name = e.relationship().endsWith(":reversed")
+                    ? e.relationship().substring(0, e.relationship().length() - ":reversed".length())
+                    : e.relationship();
+            if (byRel.containsKey(name)) {
+                continue;
+            }
+            // 直接按名字建索引。不要走 edgesFrom 再匹配 ——
+            // 反向边的名字带 :reversed 后缀，匹配不上就静默返回 0，
+            // 于是两条关系都算 0 列、平局、又退回遍历顺序。
+            byRel.put(name, model.relationshipColumnCount(name));
+        }
+        return byRel.values().stream().mapToInt(Integer::intValue).sum();
     }
 
     /** 合并两条路径，丢掉重复的边。 */
@@ -328,7 +378,10 @@ public final class Planner {
     private static List<Plan.JoinStep> toJoinSteps(PathCardinality path) {
         List<Plan.JoinStep> steps = new ArrayList<>();
         for (PathCardinality.Edge e : path.edges()) {
-            steps.add(new Plan.JoinStep(e.from(), e.to(), e.effective().name()));
+            // 关系名必须带上：同一对 dataset 之间可能有多条关系，
+            // 渲染器要靠它取对的连接字段。
+            steps.add(new Plan.JoinStep(
+                    e.from(), e.to(), e.relationship(), e.effective().name()));
         }
         return steps;
     }

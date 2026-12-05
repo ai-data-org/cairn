@@ -358,13 +358,16 @@ public final class SqlRenderer {
         sql.append("\nLEFT JOIN ").append(sourceOf(model, step.to()))
                 .append(" ").append(dialect.quote(aliases.of(step.to())));
 
-        // ON 条件来自 relationship 的连接字段。规划器只给了 dataset 与基数，
-        // 连接字段要回模型里查 —— 因为一条边可能有多个字段（复合键）。
-        var rel = findRelationship(model, step.from(), step.to());
+        // ON 条件来自 relationship 的连接字段。
+        //
+        // **按关系名查，不按端点查。** 同一对 dataset 之间可以有多条关系
+        // （例如既按 region_code 连、又按 (region_code, country_code) 连）。
+        // 只按端点取第一条的话，可能拼出漏列的错误 ON 条件 ——
+        // 而那是合法 SQL，只是连错行。
+        var rel = findRelationship(model, step.relationship());
         if (rel == null) {
             throw new IllegalStateException(
-                    "规划结果里有 " + step.from() + " → " + step.to() + " 的 join，"
-                            + "但模型里找不到这条关系");
+                    "规划结果引用了关系「" + step.relationship() + "」，但模型里没有它");
         }
         List<String> conditions = new ArrayList<>();
         boolean forward = rel.from().equals(step.from());
@@ -379,12 +382,22 @@ public final class SqlRenderer {
         sql.append(" ON ").append(String.join(" AND ", conditions));
     }
 
+    /**
+     * 按名字找关系。
+     *
+     * <p>反向边在 JoinGraph 里的名字带 {@code :reversed} 后缀（见 JoinGraph.of），
+     * 这里要剥掉再找 —— 正向关系本身仍然按原名可取。
+     */
     private static com.cairn.spec.model.Relationship findRelationship(
-            SemanticModel model, String from, String to) {
-        // JoinGraph 里没有直接暴露 relationship 列表，从边反查。
-        for (var e : model.joinGraph().edgesFrom(from)) {
-            if (e.to().equals(to)) {
-                return e.relationship();
+            SemanticModel model, String relationshipName) {
+        String name = relationshipName.endsWith(":reversed")
+                ? relationshipName.substring(0, relationshipName.length() - ":reversed".length())
+                : relationshipName;
+        for (var ds : model.datasets().keySet()) {
+            for (var e : model.joinGraph().edgesFrom(ds)) {
+                if (e.relationship().name().equals(name)) {
+                    return e.relationship();
+                }
             }
         }
         return null;

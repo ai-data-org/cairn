@@ -36,12 +36,25 @@ public final class PathCardinality {
 
     private final List<Edge> edges;
 
-    /** 一条已经走过方向调整的边：从 {@code from} 走到 {@code to} 时的实际基数。 */
-    public record Edge(String from, String to, Cardinality effective) {
+    /**
+     * 一条已经走过方向调整的边：从 {@code from} 走到 {@code to} 时的实际基数。
+     *
+     * @param relationship 这条边来自哪条关系。<b>必须带</b>：同一对 dataset 之间
+     *                     可以有多条关系（按不同列连），只记端点无法确定 ON 条件
+     */
+    public record Edge(String from, String to, Cardinality effective, String relationship) {
         public Edge {
             if (effective == null) {
                 throw new IllegalArgumentException("边的基数不能为空");
             }
+            if (relationship == null || relationship.isBlank()) {
+                throw new IllegalArgumentException("边缺少关系名");
+            }
+        }
+
+        /** 兼容构造器：无名的边。用于「空路径」这类没有真实关系的场景。 */
+        public Edge(String from, String to, Cardinality effective) {
+            this(from, to, effective, "<unnamed>");
         }
     }
 

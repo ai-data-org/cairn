@@ -24,6 +24,8 @@ public final class SemanticModel {
     private final Map<String, Dataset> datasets;
     private final Map<String, Metric> metrics;
     private final JoinGraph joinGraph;
+    /** 关系名 → 连接列数。用于路径选择的决胜（复合键优先）。 */
+    private final Map<String, Integer> joinColumnCounts;
 
     public SemanticModel(String name, List<Dataset> datasets, List<Metric> metrics,
                          List<Relationship> relationships) {
@@ -68,6 +70,12 @@ public final class SemanticModel {
             validateJoinFields(r);
         }
         this.joinGraph = JoinGraph.of(rels);
+
+        Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (Relationship r : rels) {
+            counts.put(r.name(), r.fromFields().size());
+        }
+        this.joinColumnCounts = Map.copyOf(counts);
     }
 
     private void validateJoinFields(Relationship r) {
@@ -101,6 +109,16 @@ public final class SemanticModel {
 
     public JoinGraph joinGraph() {
         return joinGraph;
+    }
+
+    /**
+     * 一条关系用了几列连接。找不到返回 0。
+     *
+     * <p>路径选择用它做决胜：同一对 dataset 之间常有多条关系，
+     * 连接列多的更精确（漏一列不会报错，只会连错行）。
+     */
+    public int relationshipColumnCount(String relationshipName) {
+        return joinColumnCounts.getOrDefault(relationshipName, 0);
     }
 
     public Optional<Dataset> dataset(String name) {

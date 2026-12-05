@@ -488,6 +488,75 @@ class PlannerTest {
     }
 
     @Nested
+    @DisplayName("同一对表之间的多条关系")
+    class MultipleRelationships {
+
+        /**
+         * 两条关系连同一对表：一条只按 region_code（漏列），一条复合（正确）。
+         *
+         * <p>规划器必须选复合的那条。选错的表现是 ON 条件漏一列 ——
+         * 合法 SQL，连错行，数字看着合理。
+         */
+        private static final String TWO_REL = """
+                version: "0.3.0.dev0"
+                name: two_rel
+                datasets:
+                  - name: orders
+                    source: fact_orders
+                    primary_key: [order_id]
+                    fields:
+                      - {name: order_id, expression: {sql: order_id}}
+                      - {name: region_code, expression: {sql: region_code}}
+                      - {name: country_code, expression: {sql: country_code}}
+                      - {name: amount, expression: {sql: amount}, datatype: Decimal}
+                    metrics:
+                      - {name: revenue, expression: {sql: SUM(amount)}}
+                  - name: regions
+                    source: dim_regions
+                    primary_key: [region_code, country_code]
+                    fields:
+                      - {name: region_code, expression: {sql: region_code}}
+                      - {name: country_code, expression: {sql: country_code}}
+                      - {name: region_name, expression: {sql: region_name}}
+                relationships:
+                  - {name: by_code_only, from: orders, to: regions,
+                     from_columns: [region_code], to_columns: [region_code],
+                     cardinality: ManyToOne}
+                  - {name: by_composite, from: orders, to: regions,
+                     from_columns: [region_code, country_code],
+                     to_columns: [region_code, country_code],
+                     cardinality: ManyToOne}
+                """;
+
+        @Test
+        @DisplayName("复合键那条被选中,不是 YAML 里写在前面的那条")
+        void prefersCompositeRelationship() {
+            var r = plan(TWO_REL, MetricQuery.of(
+                    List.of("revenue"), List.of("regions.region_name")));
+
+            assertThat(r).isInstanceOf(PlanningResult.Planned.class);
+            var plan = ((PlanningResult.Planned) r).plan();
+            assertThat(plan.joins()).hasSize(1);
+            assertThat(plan.joins().get(0).relationship())
+                    .as("两条关系同样安全、同样长,应选连接列更多的")
+                    .isEqualTo("by_composite");
+        }
+
+        @Test
+        @DisplayName("计划里携带关系名 —— 否则渲染器无法取对 ON 条件")
+        void planCarriesRelationshipName() {
+            var model2 = model(TWO_REL);
+            var planned = (PlanningResult.Planned) Planner.plan(model2,
+                    MetricQuery.of(List.of("revenue"), List.of("regions.region_name")));
+
+            // 关系名不能是空串或占位符。同一对表之间有多条关系时，
+            // 只靠端点无法定位，渲染器拼错 ON 条件也不会报错。
+            assertThat(planned.plan().joins()).allSatisfy(j ->
+                    assertThat(j.relationship()).isNotBlank().isNotEqualTo("<unspecified>"));
+        }
+    }
+
+    @Nested
     @DisplayName("中心性:拒绝永远多于猜测")
     class NeverGuesses {
 

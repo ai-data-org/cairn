@@ -53,8 +53,11 @@ public final class ModelLint {
         // (OssieLoader 没有替规范默认成 ManyToOne,见 ADR-0003)。
         for (var edge : allDeclaredEdges(model)) {
             if (edge.effective() == Cardinality.UNKNOWN) {
+                // 反向边的名字带 :reversed 后缀，报给用户时剥掉 ——
+                // 用户在 YAML 里写的是原名，让他去找一个带后缀的关系会找不到。
+                String name = stripReversed(edge.relationship().name());
                 findings.add(new Finding(
-                        edge.relationship().name(),
+                        name,
                         "没有声明 cardinality。所有依赖这条关系的查询都会被拒绝 —— "
                                 + "引擎无法证明 join 之后行数不会放大。",
                         suggestCardinality(model, edge.relationship())));
@@ -76,13 +79,24 @@ public final class ModelLint {
         // 从每个 dataset 出发收集,按关系名去重(正反两条边指向同一个 Relationship)
         for (String ds : model.datasets().keySet()) {
             for (var e : model.joinGraph().edgesFrom(ds)) {
-                String key = e.relationship().name();
-                if (seen.add(key)) {
+                // 只要正向边。反向边的 relationship 是 reversed() 的副本，
+                // 它的 from/to 是反的 —— 拿它去查 to 的主键会查错表。
+                // （见 JoinGraph.of：反向边用 r.reversed() 构造，名字带 :reversed）
+                if (e.relationship().name().endsWith(":reversed")) {
+                    continue;
+                }
+                if (seen.add(e.relationship().name())) {
                     out.add(e);
                 }
             }
         }
         return out;
+    }
+
+    /** 反向边的名字带 {@code :reversed} 后缀（见 JoinGraph.of），展示时剥掉。 */
+    private static String stripReversed(String name) {
+        String suffix = ":reversed";
+        return name.endsWith(suffix) ? name.substring(0, name.length() - suffix.length()) : name;
     }
 
     /**

@@ -77,13 +77,29 @@ public record Plan(
     /**
      * 一步 join。
      *
-     * @param cardinality 这一步的实际基数。审计时看它就知道有没有放大风险
+     * @param from          起点 dataset
+     * @param to            终点 dataset
+     * @param relationship  用了哪条关系。
+     *                      <b>必须有</b>——同一对 dataset 之间可以有多条关系
+     *                      （例如既按 region_code 连、又按 (region_code, country_code) 连）。
+     *                      只记端点的话，渲染器不知道该拼哪个 ON 条件，
+     *                      而拼错的表现是「SQL 合法、连错行」
+     * @param cardinality   这一步的实际基数。审计时看它就知道有没有放大风险
      */
-    public record JoinStep(String from, String to, String cardinality) {
+    public record JoinStep(String from, String to, String relationship, String cardinality) {
         public JoinStep {
             if (from == null || to == null) {
                 throw new IllegalArgumentException("join 步骤缺少端点");
             }
+            if (relationship == null || relationship.isBlank()) {
+                throw new IllegalArgumentException(
+                        "join 步骤缺关系名 —— 同一对表之间可能有多条关系，只靠端点无法定位");
+            }
+        }
+
+        /** 兼容构造器：用于不关心关系名的场景（测试与计划展示）。 */
+        public JoinStep(String from, String to, String cardinality) {
+            this(from, to, "<unspecified>", cardinality);
         }
     }
 }

@@ -54,8 +54,9 @@ public final class JoinGraph {
         for (Relationship r : relationships) {
             out.computeIfAbsent(r.from(), k -> new ArrayList<>())
                     .add(new Edge(r.from(), r.to(), r, r.cardinality()));
+            // 反向边的名字加 :reversed 后缀，避免与正向同名导致去重时混淆
             out.computeIfAbsent(r.to(), k -> new ArrayList<>())
-                    .add(new Edge(r.to(), r.from(), r, r.cardinality().reversed()));
+                    .add(new Edge(r.to(), r.from(), r.reversed(), r.cardinality().reversed()));
         }
         // 复制成不可变，防止调用方持有的 List 被改
         Map<String, List<Edge>> frozen = new LinkedHashMap<>();
@@ -97,7 +98,8 @@ public final class JoinGraph {
         for (Edge e : edgesFrom(current)) {
             if (e.to().equals(target)) {
                 List<PathCardinality.Edge> path = new ArrayList<>(trail);
-                path.add(new PathCardinality.Edge(e.from(), e.to(), e.effective()));
+                path.add(new PathCardinality.Edge(
+                        e.from(), e.to(), e.effective(), e.relationship().name()));
                 found.add(PathCardinality.of(path));
                 continue;
             }
@@ -105,7 +107,8 @@ public final class JoinGraph {
                 continue;
             }
             visited.add(e.to());
-            trail.add(new PathCardinality.Edge(e.from(), e.to(), e.effective()));
+            trail.add(new PathCardinality.Edge(
+                    e.from(), e.to(), e.effective(), e.relationship().name()));
             dfs(e.to(), target, visited, trail, found, maxPaths);
             trail.remove(trail.size() - 1);
             visited.remove(e.to());
