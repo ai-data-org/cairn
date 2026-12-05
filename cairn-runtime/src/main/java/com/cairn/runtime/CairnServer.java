@@ -78,12 +78,26 @@ public final class CairnServer {
     private final com.cairn.runtime.audit.AuditSink audit;
     /** 数据源池，服务停止时要关。可能为 null。 */
     private final AutoCloseable poolToClose;
+    /** 本体。空本体表示不启用概念闭包展开（ADR-0013）。 */
+    private final com.cairn.ontology.Ontology ontology;
 
     private CairnServer(com.cairn.runtime.config.ModelProvider modelProvider,
                         AccessPolicy policy, HttpServer server,
                         com.cairn.exec.QueryRunner runner,
                         com.cairn.runtime.audit.AuditSink audit,
                         AutoCloseable poolToClose) {
+        this(modelProvider, policy, server, runner, audit, poolToClose,
+                com.cairn.ontology.Ontology.empty());
+    }
+
+    private CairnServer(com.cairn.runtime.config.ModelProvider modelProvider,
+                        AccessPolicy policy, HttpServer server,
+                        com.cairn.exec.QueryRunner runner,
+                        com.cairn.runtime.audit.AuditSink audit,
+                        AutoCloseable poolToClose,
+                        com.cairn.ontology.Ontology ontology) {
+        this.ontology = ontology == null
+                ? com.cairn.ontology.Ontology.empty() : ontology;
         this.modelProvider = modelProvider;
         this.policy = policy;
         this.server = server;
@@ -140,10 +154,23 @@ public final class CairnServer {
                                     com.cairn.runtime.audit.AuditSink audit,
                                     AutoCloseable poolToClose)
             throws IOException {
+        return start(port, modelProvider, policy, runner, audit, poolToClose,
+                com.cairn.ontology.Ontology.empty());
+    }
+
+    /** 带本体的启动。本体决定「按父概念筛选」是否自动展开成子概念（ADR-0013）。 */
+    public static CairnServer start(int port,
+                                    com.cairn.runtime.config.ModelProvider modelProvider,
+                                    AccessPolicy policy,
+                                    com.cairn.exec.QueryRunner runner,
+                                    com.cairn.runtime.audit.AuditSink audit,
+                                    AutoCloseable poolToClose,
+                                    com.cairn.ontology.Ontology ontology)
+            throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
         CairnServer s = new CairnServer(modelProvider, policy, http, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.noop() : audit,
-                poolToClose);
+                poolToClose, ontology);
 
         http.createContext("/health", s::handleHealth);
         http.createContext("/compile", s::handleCompile);
@@ -240,7 +267,7 @@ public final class CairnServer {
 
         CompileResult result;
         try {
-            result = Cairn.compile(model, query, dialect, policy, who);
+            result = Cairn.compile(model, query, dialect, policy, who, ontology);
         } catch (RuntimeException e) {
             // 编译期不该抛异常（拒绝是返回值）。抛了就是引擎 bug ——
             // 记下来，但对调用方只说「内部错误」，不暴露堆栈。
@@ -315,7 +342,7 @@ public final class CairnServer {
 
         CompileResult result;
         try {
-            result = Cairn.compile(model, query, dialect, policy, who);
+            result = Cairn.compile(model, query, dialect, policy, who, ontology);
         } catch (RuntimeException e) {
             log.error("编译内部错误 principal={}", who.userId(), e);
             auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query, null, null,

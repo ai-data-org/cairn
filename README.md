@@ -215,6 +215,37 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0010](docs/decisions/0010-web-config-store.md) —— 配置存库、版本不可变、草稿不出数据
 - [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
 - [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
+- [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
+
+## 本体层
+
+Ossie 的本体层实现了**子类型闭包**：按父概念筛选自动含子概念。
+
+```yaml
+# 本体
+ontology:
+  - {concept: Dept, type: EntityType}
+  - {concept: TechDept, type: EntityType, extends: [Dept]}
+  - {concept: RndDept, type: EntityType, extends: [TechDept]}
+
+# 模型里给字段声明概念归属（用 nonportable_extensions，不改 core spec）
+fields:
+  - name: category
+    expression: {sql: category}
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {concept: Dept}
+```
+
+```bash
+export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
+```
+
+筛选 `category = 'TechDept'` 会编译成 `category IN ('TechDept', 'RndDept')` ——
+**只含 TechDept 的子类型，不含兄弟分支**。
+
+这版**不做**递归派生（`derived_by`）与 `identify_by`：三方言的递归 CTE 语义不一致，
+做一半会在某个库上静默返回错误闭包（ADR-0013）。
 
 ## 配置管理台
 

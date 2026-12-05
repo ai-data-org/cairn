@@ -59,15 +59,44 @@ public final class Cairn {
      */
     public static CompileResult compile(SemanticModel model, MetricQuery query,
                                         SqlDialect dialect, AccessPolicy policy, Principal who) {
+        return compile(model, query, dialect, policy, who,
+                com.cairn.spec.ir.ConceptClosure.none());
+    }
+
+    /**
+     * 编译，带概念闭包（本体层）。
+     *
+     * <p>{@code closure} 决定「按父概念筛选」是否自动展开成子概念。
+     * 传 {@link com.cairn.spec.ir.ConceptClosure#none()} 表示不展开 ——
+     * 与上一个重载等价。
+     *
+     * <p>展开发生在**权限检查之后、规划之前**：先确认「他能用这个字段」
+     * （对象级），再展开成 {@code IN (...)} —— 顺序反过来的话，
+     * 展开出来的子概念可能包含他没权限的值。
+     */
+    public static CompileResult compile(SemanticModel model, MetricQuery query,
+                                        SqlDialect dialect, AccessPolicy policy, Principal who,
+                                        com.cairn.spec.ir.ConceptClosure closure) {
         // ① 权限。先于解析 —— 见类注释。
         AccessContext access = checkAccess(model, query, policy, who);
         if (access.denied()) {
             return new CompileResult.Rejected(access.denials(), List.of());
         }
 
-        // ② 行级过滤与查询条件合并。
-        // 注意：策略条件是 AND 关系，调用方无法绕过 —— 它在编译期拼进去。
-        MetricQuery guarded = withRowFilters(query, access);
+        // ② 按本体闭包展开筛选，再合并行级过滤。
+        //
+        // 展开放在权限检查之后：先确认「他能用这个字段」（对象级），
+        // 再展开成子概念 —— 顺序反过来的话，展开出来的子概念
+        // 可能包含他没权限的值。
+        List<Filter> expanded = com.cairn.spec.ir.OntologyExpansion.expand(
+                model, closure, query.filters());
+        MetricQuery withClosure = expanded == query.filters()
+                ? query
+                : new MetricQuery(query.metrics(), query.groupBy(), expanded,
+                        query.grain(), query.limit());
+
+        // 行级过滤与查询条件合并。策略条件是 AND 关系，调用方无法绕过。
+        MetricQuery guarded = withRowFilters(withClosure, access);
 
         // ③ 规划 + 渲染。
         PlanningResult planned = Planner.plan(model, guarded);

@@ -202,7 +202,41 @@ public final class OssieLoader {
                 f.expression().sql(),
                 isTime,
                 toLogicalType(f.datatype()),
-                f.description());
+                f.description(),
+                conceptOf(f));
+    }
+
+    /**
+     * 从 {@code nonportable_extensions} 里取 Cairn 的概念归属。
+     *
+     * <p>约定：
+     * <pre>
+     *   nonportable_extensions:
+     *     - vendor_name: cairn
+     *       data:
+     *         concept: Dept
+     * </pre>
+     *
+     * <p>用扩展而不是 core 字段：改了 core 会让别的工具读不懂这份模型（ADR-0013）。
+     */
+    @SuppressWarnings("unchecked")
+    private static String conceptOf(OssieDocument.OssieField f) {
+        if (f.nonportableExtensions() == null) {
+            return null;
+        }
+        for (Object ext : f.nonportableExtensions()) {
+            if (!(ext instanceof java.util.Map<?, ?> m)) {
+                continue;
+            }
+            if (!"cairn".equals(m.get("vendor_name"))) {
+                continue;
+            }
+            Object data = m.get("data");
+            if (data instanceof java.util.Map<?, ?> d && d.get("concept") instanceof String c) {
+                return c;
+            }
+        }
+        return null;
     }
 
     private static Metric toMetric(OssieDocument.OssieMetric m, String owner, String where) {

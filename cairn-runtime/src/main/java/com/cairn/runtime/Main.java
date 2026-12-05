@@ -85,6 +85,9 @@ public final class Main {
             log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
         }
 
+        // 本体：可选。配了就启用概念闭包展开（ADR-0013）
+        var ontology = loadOntologyFromEnv();
+
         var policy = open ? Policies.open() : Policies.denyAll();
         if (open) {
             log.warn("--open 使用全放行策略，仅适用于本地开发。");
@@ -100,7 +103,7 @@ public final class Main {
 
         CairnServer.start(port, modelProvider, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
-                allPools);
+                allPools, ontology);
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
     }
 
@@ -164,6 +167,31 @@ public final class Main {
 
         // 查询服务复用文件模式的那套（数据源、审计、池）
         serveWith(port, provider, false);
+    }
+
+    /**
+     * 从 {@code CAIRN_ONTOLOGY_FILE} 加载本体。
+     *
+     * <p>不配就是没有本体 —— 那时概念闭包展开退化成恒等变换，
+     * 行为与 M4 之前完全一致。**不因为「没配本体」而改变查询结果。**
+     */
+    private static com.cairn.ontology.Ontology loadOntologyFromEnv() {
+        String path = System.getenv("CAIRN_ONTOLOGY_FILE");
+        if (path == null || path.isBlank()) {
+            log.info("未配置本体（CAIRN_ONTOLOGY_FILE），概念闭包展开不启用");
+            return com.cairn.ontology.Ontology.empty();
+        }
+        try {
+            var o = com.cairn.ontology.Ontology.load(java.nio.file.Path.of(path));
+            log.info("本体已加载：{}（{} 个概念，其中 {} 个有子类型）",
+                    o.name(), o.concepts().size(), o.conceptsWithChildren());
+            return o;
+        } catch (Exception e) {
+            // 本体加载失败**不阻止启动** —— 但要说清楚「展开没生效」。
+            // 静默降级成空本体会让用户以为筛选含子类型了，而实际没有。
+            log.error("本体加载失败：{}。概念闭包展开**不启用**。", e.getMessage());
+            return com.cairn.ontology.Ontology.empty();
+        }
     }
 
     /**
