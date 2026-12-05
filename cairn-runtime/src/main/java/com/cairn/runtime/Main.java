@@ -72,10 +72,11 @@ public final class Main {
      * @param modelProvider 模型来源
      * @param open          是否用全放行策略
      */
-    private static void serveWith(int port,
-                                  com.cairn.runtime.config.ModelProvider modelProvider,
-                                  boolean open,
-                                  com.cairn.ontology.Ontology ontology) throws Exception {
+    private static CairnServer serveWith(int port,
+                                         com.cairn.runtime.config.ModelProvider modelProvider,
+                                         boolean open,
+                                         com.cairn.ontology.Ontology ontology)
+            throws Exception {
         // 数据源从环境变量读。**不要从命令行读密码** ——
         // 命令行会进 shell 历史与进程列表。
         //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
@@ -105,7 +106,7 @@ public final class Main {
         var auditPool = audit instanceof ClosableAudit ca ? ca : null;
         java.lang.AutoCloseable allPools = combine(pool, auditPool);
 
-        CairnServer.start(port, modelProvider, policy, runner,
+        return CairnServer.start(port, modelProvider, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
                 allPools, ontology, datasourceDialect());
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
@@ -175,7 +176,9 @@ public final class Main {
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）
-        serveWith(port, provider, open, ontology);
+        var queryServer = serveWith(port, provider, open, ontology);
+        // 本体在配置台里发布后要让查询侧立刻拿到新的，否则要重启才生效
+        admin.onOntologyChanged(queryServer::swapOntology);
     }
 
     /**

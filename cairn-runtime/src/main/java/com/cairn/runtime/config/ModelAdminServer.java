@@ -70,6 +70,13 @@ public final class ModelAdminServer {
     private volatile com.cairn.ontology.Ontology activeOntology =
             com.cairn.ontology.Ontology.empty();
 
+    /**
+     * 本体更新后的回调。**查询服务也要换本体** —— 只刷配置台自己的那份，
+     * 用户在界面上看到「已发布」，去查询却发现没生效。
+     */
+    private volatile java.util.function.Consumer<com.cairn.ontology.Ontology>
+            ontologyListener = o -> { };
+
     private ModelAdminServer(ModelStore store, HttpServer server,
                              java.sql.Connection auditConn, String defaultDialect) {
         this.store = store;
@@ -82,6 +89,12 @@ public final class ModelAdminServer {
     /** 注入当前生效的本体。启动时与本体发布后调用。 */
     public void setActiveOntology(com.cairn.ontology.Ontology o) {
         this.activeOntology = o == null ? com.cairn.ontology.Ontology.empty() : o;
+    }
+
+    /** 注册本体变更的监听者。查询服务用它把新本体接过去。 */
+    public void onOntologyChanged(
+            java.util.function.Consumer<com.cairn.ontology.Ontology> listener) {
+        this.ontologyListener = listener == null ? o -> { } : listener;
     }
 
     public static ModelAdminServer start(int port, ModelStore store) throws IOException, SQLException {
@@ -540,6 +553,8 @@ public final class ModelAdminServer {
             log.info("本体已生效：v{}（{} 个概念，{} 个有子类型）",
                     v.versionNo(), activeOntology.concepts().size(),
                     activeOntology.conceptsWithChildren());
+            // 查询服务也换掉 —— 否则界面上「已发布」，查询里没生效
+            ontologyListener.accept(activeOntology);
         } catch (RuntimeException e) {
             log.error("本体发布后解析失败：{}", e.getMessage(), e);
         }

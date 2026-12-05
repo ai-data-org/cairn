@@ -79,7 +79,18 @@ public final class CairnServer {
     /** 数据源池，服务停止时要关。可能为 null。 */
     private final AutoCloseable poolToClose;
     /** 本体。空本体表示不启用概念闭包展开（ADR-0013）。 */
-    private final com.cairn.ontology.Ontology ontology;
+    /**
+     * 生效中的本体。
+     *
+     * <p>**必须可变**：配置台里发布一个新本体后，查询侧要立即用新的。
+     * 之前这里是 final，发布后配置台自己刷新了，查询服务还拿着启动时那份 ——
+     * 用户在界面上看到「已发布」，去查询发现按父概念筛没展开，
+     * 以为本体功能坏了。重启才生效，而他不会想到要重启。
+     *
+     * <p>用 {@code volatile} 而不是锁：读多写极少，且本体对象本身不可变，
+     * 换引用就够了。
+     */
+    private volatile com.cairn.ontology.Ontology ontology;
 
     /**
      * 请求没写 {@code dialect} 时用的方言。
@@ -230,6 +241,20 @@ public final class CairnServer {
     private static boolean isOpenLike(AccessPolicy p) {
         // 粗略判断：对匿名主体放行 revenue 之类无从判断，这里只对比 identity
         return p == Policies.open();
+    }
+
+    /**
+     * 换掉生效中的本体。配置台发布本体后调用。
+     *
+     * @param o 新本体。null 视为空本体
+     * @return 换之前的本体（可用于回滚）
+     */
+    public com.cairn.ontology.Ontology swapOntology(com.cairn.ontology.Ontology o) {
+        var prev = this.ontology;
+        this.ontology = o == null ? com.cairn.ontology.Ontology.empty() : o;
+        log.info("查询侧本体已更新：{}（{} 个概念）",
+                this.ontology.name(), this.ontology.concepts().size());
+        return prev;
     }
 
     public int port() {

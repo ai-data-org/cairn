@@ -274,6 +274,9 @@ cp -r dist/* ../cairn-runtime/src/main/resources/console/
 **关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
 预览只返回 SQL 不返回数据（ADR-0010）。
 
+从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
+见 [docs/sop.md](docs/sop.md)。
+
 ## 许可
 
 Apache License 2.0

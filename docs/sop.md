@@ -1,0 +1,444 @@
+# Cairn SOP：从零到一个能查的语义模型
+
+> 这份手册写给**第一次用 Cairn 的人**。跟着做一遍，你会得到一个
+> 能编辑、能体检、能预览、能发布、能用 HTTP 查的语义模型。
+>
+> 全程不需要写 Java，只需要一个 MySQL 和浏览器。
+
+---
+
+## 0. 先理解一件事：这个产品拒绝你，是正常工作
+
+Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它有一半时间在拒绝：
+
+| 你会看到 | 意思 | 该怎么办 |
+|---|---|---|
+| `422 MISSING_CARDINALITY` | 你声明了两个表的关系，但没说「join 之后行数会不会放大」 | 在关系上补 `cardinality` |
+| `422 FORBIDDEN` | 当前策略不允许用这个指标/字段 | 本地加 `--open`；生产写自己的权限策略 |
+| `409 model_not_published` | 模型还没有已发布版本 | 在配置台点「发布」 |
+| `503 no_datasource` | 服务没配业务库 | 设置 `CAIRN_JDBC_URL` |
+
+**这些都是正确行为。** 它们出现时，Cairn 没有给你一个猜出来的数字。
+看到拒绝不要绕着走 —— 那是它在替你挡住一个「数字看着对、实际错」的结果。
+
+---
+
+## 1. 准备
+
+### 1.1 你需要
+
+- JDK 21
+- Maven 3.9+
+- MySQL 8（配置库和业务库可以用同一个实例、不同的库）
+- Node 20+（只在要重新构建配置台前端时需要）
+
+### 1.2 建两个库
+
+```sql
+CREATE DATABASE cairn_store DEFAULT CHARSET utf8mb4;  -- 模型/版本/本体/审计
+CREATE DATABASE cairn_demo  DEFAULT CHARSET utf8mb4;  -- 业务数据（演示用）
+```
+
+> 审计表建议**与业务库分开**。一个误操作能同时改业务数据和审计痕迹，
+> 是真实存在的风险（ADR-0009）。这里为了演示方便先放同一个实例。
+
+### 1.3 造一张演示表
+
+```sql
+USE cairn_demo;
+CREATE TABLE orders (
+  order_id INT PRIMARY KEY,
+  region   VARCHAR(32),
+  amount   DECIMAL(12,2)
+);
+INSERT INTO orders VALUES
+  (1,'华东',100.00), (2,'华东',200.50), (3,'华南',50.00), (4,'华北',300.00);
+```
+
+### 1.4 构建
+
+```bash
+cd ~/selfProjects/cairn
+mvn -q clean install -DskipTests
+
+# 配置台前端（只有改了前端才需要重跑）
+cd cairn-console && npm install && npm run build
+cp -r dist/* ../cairn-runtime/src/main/resources/console/
+cd .. && mvn -q -pl cairn-runtime install -DskipTests
+```
+
+---
+
+## 2. 启动
+
+```bash
+export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false'
+export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=root
+
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_demo?allowPublicKeyRetrieval=true&useSSL=false'
+export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=root
+
+export CAIRN_AUDIT_JDBC_URL="$CAIRN_STORE_JDBC_URL"
+export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
+
+./bin/cairn serve --store --port 8080 --console-port 8081 --open
+```
+
+- `--open` = 全放行策略，**只能用于本地**。不加的话所有查询都返回 `FORBIDDEN`。
+- 业务库方言**不用配**：按 JDBC URL 自动推断（`jdbc:mysql:` → mysql）。
+  推断不出来时会报错退出，不会猜一个默认值。
+
+**期望看到的启动日志**（关键几行）：
+
+```
+配置库模式。模型来自 cairn_model_version。
+影响面分析可读审计库
+方言未配置，按 JDBC URL 推断为：mysql
+方言未配置… （只出现一次）
+数据源：[*]（mysql，池 10）
+审计库已连接（池 4），脱敏字段：[]
+--open 使用全放行策略，仅适用于本地开发。
+配置管理端点监听 :8081
+监听 :8080
+```
+
+如果看到 `未配置数据源（CAIRN_JDBC_URL）`，说明业务库没配上 ——
+之后 `/query` 会返回 503，只能用 `/compile`。
+
+---
+
+## 3. 配置台：建模型
+
+打开 <http://127.0.0.1:8081/console/models>。
+
+### 3.1 首次进入
+
+系统会有一个 `default` 模型，状态「未发布」。点进去。
+
+### 3.2 新建草稿
+
+点「＋ 新草稿」。编辑器里会出现一份**能直接跑的模板**：
+
+```yaml
+version: "0.3.0.dev0"
+name: default
+datasets:
+  - name: orders
+    source: cairn_demo.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression: {sql: order_id}
+      - name: region
+        expression: {sql: region}
+      - name: amount
+        expression: {sql: amount}
+        datatype: Decimal
+    metrics:
+      - name: revenue
+        expression: {sql: SUM(amount)}
+        datatype: Decimal
+```
+
+> **指标要写在它所属的 dataset 下。** 写在顶层（`metrics:` 与 `datasets:`
+> 同级）的指标没有归属表，编译时会报
+> 「这些指标无法确定读哪张表，无法规划」。
+
+### 3.3 体检
+
+点「体检」。没有问题时显示通过。有问题的两种典型输出：
+
+```json
+{
+  "ok": false,
+  "findings": [{
+    "relationship": "orders.region",
+    "problem": "这个概念归属「SalesDept」没有子类型，所以按它筛选时不会展开。",
+    "suggested": "如果本意是「筛父概念时自动含子类型」，把归属改成它的祖先；…"
+  }]
+}
+```
+
+```json
+{
+  "ok": false,
+  "findings": [{
+    "relationship": "o2c",
+    "problem": "没有声明 cardinality。所有依赖这条关系的查询都会被拒绝 —— 引擎无法证明 join 之后行数不会放大。",
+    "suggested": "to_columns [customer_id] 覆盖了 customers 的主键 [customer_id]…建议写 cardinality: ManyToOne"
+  }]
+}
+```
+
+**体检只建议，不修改。** 推断出来的基数可能错，错着写进文档就是一次静默错误。
+
+### 3.4 预览（只有 SQL，没有数据）
+
+在「编译预览」里填：
+
+- 指标：`revenue`
+- 分组：`orders.region`
+- 方言：会自动填成服务端的实际方言
+
+点「编译」，得到：
+
+```sql
+SELECT `t1`.`region` AS `orders.region`, SUM(`t1`.`amount`) AS `revenue`
+FROM cairn_demo.orders `t1`
+GROUP BY `t1`.`region`
+```
+
+> 草稿**不返回数据**是刻意的（ADR-0010）。数据只在发布后、通过 `/query` 出。
+
+### 3.5 发布
+
+点「发布」。弹窗会先做**影响面分析**，然后告诉你：
+
+- 有多少条历史查询会因为这个版本而**回归**（原本能跑，现在被拒）
+- 有多少条会**修好**
+
+首次发布会显示「影响面只能参考」—— 没有旧版本可对照。
+如果服务端没接审计库，弹窗会明确写「**无法分析影响面**」，
+而不是「没有问题」。这两种情况必须分清楚。
+
+发布成功后所有后续查询立即使用这个版本。
+
+---
+
+## 4. 本体：让「筛父概念」自动含子概念
+
+本体是可选的一步。不做的话概念闭包恒等，查询行为不变。
+
+### 4.1 建本体
+
+左侧导航「本体」→ 新建，名字用 ASCII（它进 URL）。
+
+### 4.2 新草稿
+
+空本体点「＋ 新草稿」，得到一份**两级**模板：
+
+```yaml
+name: org
+ontology:
+  - concept: Dept
+    type: EntityType
+    description: 部门（父概念）
+  - concept: TechDept
+    type: EntityType
+    extends: [Dept]
+  - concept: RndDept
+    type: EntityType
+    extends: [TechDept]
+  - concept: SalesDept
+    type: EntityType
+    extends: [Dept]
+```
+
+两条硬规则：
+
+1. **`extends` 必须是数组**：`extends: [Dept]`，不是 `extends: Dept`。
+2. **不能有环**：`A extends B` 且 `B extends A` 保存时会被拒绝。
+
+### 4.3 发布本体
+
+发布后：
+
+- `/admin/concepts` 立即返回新的概念树，模型页的概念下拉能选到
+- **查询服务也立即生效，不用重启**。日志里会看到两行：
+  `本体已生效：v1（3 个概念…）` 和 `查询侧本体已更新：org（3 个概念）`
+
+如果只看到前者没有后者，说明查询侧没接上热更新 —— 那是 bug，请报告。
+
+### 4.4 给字段配概念归属（表单）
+
+回到模型页 → 打开草稿 → 「概念归属」区域选一个字段、选一个概念，点「应用」。
+
+它**只改文档文本，不保存** —— 你还要点「保存」。这样「试一下下拉」
+不会变成一次版本写入。
+
+生成的 YAML 长这样（其余字节和注释一个不动）：
+
+```yaml
+      - name: region
+        expression: {sql: region}
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: Dept}
+```
+
+> **字段要挂到「有子类型的父概念」上。** 挂到叶子（比如 SalesDept）时，
+> 它的闭包只有自己 —— 用户筛任何父概念都不会展开，
+> SQL 直接是 `region = 'Dept'`，返回零行。体检会提示这一点。
+
+### 4.5 效果
+
+发布后，查询里筛 `Dept`：
+
+```
+filter: {field: orders.region, operator: EQ, value: Dept}
+→ WHERE `t1`.`region` IN (?, ?, ?)   params: [Dept, RndDept, SalesDept, TechDept]
+```
+
+筛中间层 `TechDept` 只展开到 `{TechDept, RndDept}` —— **不包含兄弟 SalesDept**。
+筛普通值 `华东` 原样不展开。
+
+> 概念闭包靠 **`value` 写成概念名**触发。请求体里没有 `concept` 这个键 ——
+> 传了会被 400 拒绝（见 §6 的「未知键」）。
+
+---
+
+## 5. 用 HTTP 查
+
+### 5.1 查询
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' -d '{
+  "metrics": ["revenue"],
+  "groupBy": ["orders.region"]
+}'
+```
+
+```json
+{
+  "status": "executed",
+  "sql": "SELECT `t1`.`region` AS `orders.region`, SUM(`t1`.`amount`) AS `revenue` ...",
+  "params": [],
+  "plan": {"aggregateLocality": false, "grain": "DAY", "joins": []},
+  "elapsedMs": 14,
+  "columns": ["orders.region", "revenue"],
+  "rows": [["华东", 300.5], ["华南", 50.0], ["华北", 300.0]],
+  "truncated": false
+}
+```
+
+### 5.2 只编译不执行
+
+用 `/compile`。它不碰业务库，没配数据源也能用。
+
+### 5.3 带权限身份
+
+服务本身**不做认证**，信任网关注入的头：
+
+```bash
+curl -X POST http://127.0.0.1:8080/query \
+  -H 'X-Cairn-User: alice' \
+  -H 'X-Cairn-Roles: analyst' \
+  -H 'X-Cairn-Attr-region: %E5%8D%8E%E4%B8%9C' \
+  -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
+```
+
+> 属性值要用 URL 编码：HTTP 头只能是 ASCII。
+> **必须把这个服务放在可信网关后面** —— 否则任何人伪造 `X-Cairn-*` 就是越权。
+
+### 5.4 拒绝长什么样
+
+```json
+{
+  "status": "rejected",
+  "reason": "MISSING_CARDINALITY",
+  "diagnostics": [{
+    "reason": "MISSING_CARDINALITY",
+    "severity": "ERROR",
+    "message": "关系「orders → customers」没有声明基数，无法证明 join 之后 orders 的行不会被复制",
+    "related": ["orders → customers"]
+  }],
+  "alternatives": []
+}
+```
+
+HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务器故障。
+
+---
+
+## 6. 请求体契约
+
+**未知的键一律 400。** 这不是苛刻，是防「以为筛了、其实没筛」：
+传一个 `concept` 键进筛选条件，如果被静默丢弃，条件照常生效但不会做
+闭包展开 —— 用户拿到全量数据，还以为筛过了。
+
+### 顶层键
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `metrics` | 是 | 指标名数组 |
+| `groupBy` | 否 | 分组字段数组，`dataset.field` 或 `field` |
+| `filters` | 否 | 筛选条件数组 |
+| `grain` | 否 | `day`/`month`/`year`，默认 `day` |
+| `limit` | 否 | 行数上限 |
+| `model` | 否 | 模型名，默认 `default` |
+| `dialect` | 否 | 不传则用服务端配置的方言 |
+
+### 筛选条件的键
+
+| 键 | 说明 |
+|---|---|
+| `field` | 字段引用 |
+| `operator` | `EQ` / `NE` / `GT` / `GTE` / `LT` / `LTE` / `IN` / `NOT_IN` / `IS_NULL` |
+| `value` | 值。**写成概念名会触发闭包展开** |
+
+---
+
+## 7. 运维检查清单
+
+上线前：
+
+- [ ] 去掉 `--open`，换成自己的 `AccessPolicy`
+- [ ] `CAIRN_JDBC_DIALECT` 显式配置（不依赖推断）
+- [ ] 审计库与业务库**分开**
+- [ ] 配置管理端点（8081）不暴露公网、或加反向代理认证
+- [ ] 查询服务（8080）放在可信网关之后
+- [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
+
+日常：
+
+| 想知道 | 怎么做 |
+|---|---|
+| 谁查了什么 | 查 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
+| 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /admin/versions/{id}/impact?days=7` |
+| 模型哪里配错了 | 配置台「体检」 |
+| 为什么查不了 | 看 422 的 `reason` 与 `diagnostics` |
+
+---
+
+## 8. 已知限制
+
+说清楚比藏着强：
+
+- **配置台没有认证**。它的定位是内网工具。
+- **概念归属的表单只做「设置/清除一个字段的归属」**。改指标表达式、加字段还是手写 YAML。
+- **`derived_by` 递归展开未实现**（ADR-0013），`requires` 只暴露不自动应用。
+- **MCP server 还没有**。目前对外只有 HTTP。
+- **多数据源**：一个进程只配一个业务数据源（按 `source` 前缀匹配）。
+- **审计清理/回放没有 CLI**，需要自己写 SQL。
+
+---
+
+## 9. 一次完整的自检（5 分钟）
+
+```bash
+# 1. 服务活着
+curl -s http://127.0.0.1:8080/health
+
+# 2. 有已发布模型
+curl -s http://127.0.0.1:8081/admin/models
+
+# 3. 服务端方言正确
+curl -s http://127.0.0.1:8081/admin/meta        # {"dialect":"mysql"}
+
+# 4. 概念树对
+curl -s http://127.0.0.1:8081/admin/concepts
+
+# 5. 编译能过
+curl -s -X POST http://127.0.0.1:8080/compile -H 'Content-Type: application/json' \
+  -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
+
+# 6. 查询能出数，且数字和源表一致
+curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' \
+  -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
+
+# 7. 审计有记录
+curl -s "http://127.0.0.1:8081/admin/versions/1/impact?days=7"
+```
+
+第 6 步最关键：**把返回的数字和直接查源表的数字对一遍**。
+对不上就是有 bug，别往下一步走。

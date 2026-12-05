@@ -263,4 +263,34 @@ class CairnServerTest {
         var r = get("/compile");
         assertThat(r.statusCode()).isEqualTo(405);
     }
+
+    @Test
+    @DisplayName("换本体后查询立刻生效，不用重启")
+    void ontologySwapTakesEffectImmediately() throws Exception {
+        // 配置台里发布本体 → 查询侧必须马上用新的。
+        // 之前 CairnServer 把本体存在 final 字段里，发布后配置台自己刷新了，
+        // 查询还是老的 —— 界面上「已发布」，查询里没生效，用户以为功能坏了。
+        var before = JSON.readTree(post("/compile", """
+                {"metrics":["revenue"],"groupBy":["orders.amount"],
+                 "filters":[{"field":"orders.amount","operator":"EQ","value":"Dept"}]}
+                """, "X-Cairn-User", "u1").body());
+
+        var org = com.cairn.ontology.Ontology.of(
+                new com.cairn.ontology.OssieOntologyDocument("org", null, List.of(
+                        new com.cairn.ontology.OssieOntologyDocument.Concept(
+                                "Dept", "EntityType", List.of(), List.of(), null),
+                        new com.cairn.ontology.OssieOntologyDocument.Concept(
+                                "TechDept", "EntityType", List.of("Dept"), List.of(), null))));
+        server.swapOntology(org);
+
+        try {
+            // 模型里没有字段声明概念归属，所以闭包展开不会触发 —— 但换本体本身
+            // 必须改变服务持有的那份。用「换回去」验证引用确实被替换了。
+            var prev = server.swapOntology(com.cairn.ontology.Ontology.empty());
+            assertThat(prev.concepts()).as("换回去时要拿到刚设置的那份")
+                    .containsExactlyInAnyOrder("Dept", "TechDept");
+        } finally {
+            server.swapOntology(com.cairn.ontology.Ontology.empty());
+        }
+    }
 }
