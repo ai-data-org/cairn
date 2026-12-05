@@ -24,8 +24,16 @@
       <artifactId>cairn-ontology</artifactId>
     </dependency>
     <dependency>
+      <groupId>com.cairn</groupId>
+      <artifactId>cairn-exec</artifactId>
+    </dependency>
+    <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>
+    <!--
+      驱动由 cairn-exec 以 runtime scope 传递过来，这里不重复声明。
+      test 场景能连库是因为 runtime scope 对测试也可见。
+    -->
   </dependencies>
 </project>

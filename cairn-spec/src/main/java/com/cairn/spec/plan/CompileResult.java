@@ -25,6 +25,11 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
     record Compiled(
             String sql,
             List<Object> params,
+            /**
+             * 执行计划。**执行层需要它** —— 从它的 dataset 名才能确定连哪个数据源。
+             * {@link #plan()} 是给审计看的摘要，丢了 dataset 的物理来源。
+             */
+            Plan executionPlan,
             QueryPlan plan,
             List<Diagnostic> notes
     ) implements CompileResult {
@@ -46,7 +51,7 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
 
         /** 兼容构造器：没有参数的场景（测试与短期迁移）。 */
         public Compiled(String sql, QueryPlan plan, List<Diagnostic> notes) {
-            this(sql, List.of(), plan, notes);
+            this(sql, List.of(), null, plan, notes);
         }
 
         /** 没有警告的便捷判断。 */

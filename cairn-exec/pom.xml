@@ -19,24 +19,35 @@
       <groupId>com.cairn</groupId>
       <artifactId>cairn-spec</artifactId>
     </dependency>
-    <!-- H2：方言无关的快速测试；MySQL 模式对 MySQL 方言的支持不完整（见 ExecTest） -->
+    <!-- H2 只用于本地快速测试，不进运行时 -->
     <dependency>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
       <version>2.4.240</version>
       <scope>test</scope>
     </dependency>
+
+    <!--
+      JDBC 驱动是 **runtime** scope，不是 test。
+
+      这个模块的产物会被 cairn-runtime 拿去执行查询 ——
+      驱动只在测试里的话，`cairn serve` 一连库就报
+      "No suitable driver found"。实测踩到过。
+
+      runtime scope 的含义：编译期不需要（代码里只有 java.sql 接口），
+      运行时必须有。这正是驱动该有的位置。
+    -->
     <dependency>
       <groupId>com.mysql</groupId>
       <artifactId>mysql-connector-j</artifactId>
       <version>9.1.0</version>
-      <scope>test</scope>
+      <scope>runtime</scope>
     </dependency>
     <dependency>
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
       <version>42.7.11</version>
-      <scope>test</scope>
+      <scope>runtime</scope>
     </dependency>
   </dependencies>
 </project>

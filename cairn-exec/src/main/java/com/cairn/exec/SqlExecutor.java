@@ -53,23 +53,47 @@ public final class SqlExecutor {
     }
 
     /**
-     * 执行并返回全部行。
+     * 执行并返回全部行。**不设上限** —— 只用于测试与 CLI。
      *
-     * @param conn 连接
-     * @param sql  SQL(可含占位符)
-     * @param params 绑定参数,按占位符顺序
+     * <p>网络端点要用 {@link #query(Connection, String, List, QueryLimits)}，
+     * 那里的上限是必须的：没有上限的查询会把内存打满。
      */
     public static List<Row> query(Connection conn, String sql, List<Object> params)
             throws SQLException {
+        return query(conn, sql, params, QueryLimits.unlimited());
+    }
+
+    /**
+     * 执行，带行数与超时上限。
+     *
+     * @param limits 上限。{@code maxRows} 为 0 表示不限
+     */
+    public static List<Row> query(Connection conn, String sql, List<Object> params,
+                                  QueryLimits limits) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (int i = 0; i < params.size(); i++) {
                 ps.setObject(i + 1, params.get(i));
+            }
+            // 超时：没有它，一个慢查询会把连接池耗光。
+            // 单位是秒，JDBC 规范保证 setQueryTimeout(0) 表示不限。
+            if (limits.timeoutSeconds() > 0) {
+                ps.setQueryTimeout(limits.timeoutSeconds());
+            }
+            // 多要一行 —— 用来判断「是不是还有更多」。
+            // 直接设 maxRows 的话，拿到的行数恰好等于上限时无法区分
+            // 「刚好这么多」与「被截断了」。
+            if (limits.maxRows() > 0) {
+                ps.setMaxRows(limits.maxRows() + 1);
             }
             try (ResultSet rs = ps.executeQuery()) {
                 ResultSetMetaData meta = rs.getMetaData();
                 int cols = meta.getColumnCount();
                 List<Row> rows = new ArrayList<>();
                 while (rs.next()) {
+                    if (limits.maxRows() > 0 && rows.size() >= limits.maxRows()) {
+                        // 已经拿到 maxRows 行，再多一行说明被截断
+                        break;
+                    }
                     List<Object> values = new ArrayList<>(cols);
                     for (int i = 1; i <= cols; i++) {
                         values.add(normalize(rs.getObject(i)));
@@ -78,6 +102,28 @@ public final class SqlExecutor {
                 }
                 return rows;
             }
+        }
+    }
+
+    /** 查询上限。 */
+    public record QueryLimits(int maxRows, int timeoutSeconds) {
+        public QueryLimits {
+            if (maxRows < 0) {
+                throw new IllegalArgumentException("maxRows 不能为负");
+            }
+            if (timeoutSeconds < 0) {
+                throw new IllegalArgumentException("timeoutSeconds 不能为负");
+            }
+        }
+
+        /** 默认：1000 行、30 秒。 */
+        public static QueryLimits defaults() {
+            return new QueryLimits(1000, 30);
+        }
+
+        /** 不限。**只用于测试与 CLI**，不要用在网络端点上。 */
+        public static QueryLimits unlimited() {
+            return new QueryLimits(0, 0);
         }
     }
 

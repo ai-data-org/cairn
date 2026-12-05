@@ -65,11 +65,18 @@ public final class CairnServer {
     private final SemanticModel model;
     private final AccessPolicy policy;
     private final HttpServer server;
+    /**
+     * 执行器。**为 null 时 {@code /query} 返回 503** ——
+     * 没配数据源的服务只能编译，不能执行。见 ADR-0008。
+     */
+    private final com.cairn.exec.QueryRunner runner;
 
-    private CairnServer(SemanticModel model, AccessPolicy policy, HttpServer server) {
+    private CairnServer(SemanticModel model, AccessPolicy policy, HttpServer server,
+                        com.cairn.exec.QueryRunner runner) {
         this.model = model;
         this.policy = policy;
         this.server = server;
+        this.runner = runner;
     }
 
     /**
@@ -81,11 +88,24 @@ public final class CairnServer {
      */
     public static CairnServer start(int port, SemanticModel model, AccessPolicy policy)
             throws IOException {
+        return start(port, model, policy, null);
+    }
+
+    /**
+     * 起服务，带执行能力。
+     *
+     * @param runner 执行器。为 null 时 {@code /query} 返回 503 ——
+     *               没配数据源的服务只能编译
+     */
+    public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
+                                    com.cairn.exec.QueryRunner runner)
+            throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
-        CairnServer s = new CairnServer(model, policy, http);
+        CairnServer s = new CairnServer(model, policy, http, runner);
 
         http.createContext("/health", s::handleHealth);
         http.createContext("/compile", s::handleCompile);
+        http.createContext("/query", s::handleQuery);
         http.setExecutor(Executors.newFixedThreadPool(4));
         http.start();
 
@@ -173,6 +193,114 @@ public final class CairnServer {
             // 拒绝不是 5xx —— 它是正常结果。用 422 与「请求格式错」区分开。
             respond(ex, 422, rejectedBody(r));
         }
+    }
+
+    /**
+     * 编译并执行。
+     *
+     * <p><b>只接受 MetricQuery，不接受任意 SQL。</b>见 ADR-0008 ——
+     * 留一个 SQL 旁路会让基数判定与行级权限同时失效。
+     */
+    private void handleQuery(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 POST"));
+            return;
+        }
+        if (runner == null) {
+            respond(ex, 503, error("no_datasource",
+                    "本服务未配置数据源，只能编译不能执行。请用 /compile。"));
+            return;
+        }
+
+        JsonNode body;
+        try (InputStream in = ex.getRequestBody()) {
+            body = JSON.readTree(in);
+        } catch (IOException e) {
+            respond(ex, 400, error("bad_json", "请求体不是合法 JSON"));
+            return;
+        }
+
+        MetricQuery query;
+        SqlDialect dialect;
+        try {
+            query = parseQuery(body);
+            dialect = SqlDialect.of(textOr(body, "dialect",
+                    defaultDialectOf()));
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage()));
+            return;
+        }
+
+        Principal who = principalFrom(ex);
+        CompileResult result;
+        try {
+            result = Cairn.compile(model, query, dialect, policy, who);
+        } catch (RuntimeException e) {
+            System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
+            e.printStackTrace();
+            respond(ex, 500, error("internal", "编译内部错误"));
+            return;
+        }
+
+        if (result instanceof CompileResult.Rejected r) {
+            respond(ex, 422, rejectedBody(r));
+            return;
+        }
+
+        var compiled = (CompileResult.Compiled) result;
+        try {
+            var outcome = runner.run(model, compiled.executionPlan(),
+                    compiled.sql(), compiled.params());
+            respond(ex, 200, queryBody(compiled, outcome));
+        } catch (com.cairn.exec.DataSources.UnknownDatasourceException e) {
+            // 模型引用了未配置的数据源 —— 是配置问题，不是调用方的错
+            respond(ex, 500, error("datasource_missing", e.getMessage()));
+        } catch (IllegalStateException e) {
+            // 跨库查询等不支持的情况
+            respond(ex, 400, error("unsupported", e.getMessage()));
+        } catch (java.sql.SQLException e) {
+            // 执行失败。**不把驱动原始错误直接吐出去** ——
+            // 它可能含表名、列名、甚至连接串片段。
+            System.err.println("[cairn] 执行失败 principal=" + who.userId() + ":" + e.getMessage());
+            respond(ex, 500, error("execution_failed", "查询执行失败"));
+        }
+    }
+
+    /** 服务端配置的唯一数据源方言；多数据源时用请求指定。 */
+    private String defaultDialectOf() {
+        return "postgresql";
+    }
+
+    private ObjectNode queryBody(CompileResult.Compiled c,
+                                 com.cairn.exec.QueryRunner.QueryOutcome o) {
+        ObjectNode out = compiledBody(c);
+        out.put("status", "executed");
+        out.put("elapsedMs", o.elapsedMs());
+        ArrayNode cols = out.putArray("columns");
+        o.columns().forEach(cols::add);
+        ArrayNode rows = out.putArray("rows");
+        for (var row : o.rows()) {
+            ArrayNode r = rows.addArray();
+            for (Object v : row) {
+                if (v == null) {
+                    r.addNull();
+                } else if (v instanceof java.math.BigDecimal bd) {
+                    r.add(bd);
+                } else if (v instanceof Number n) {
+                    r.add(n.doubleValue());
+                } else if (v instanceof Boolean b) {
+                    r.add(b);
+                } else {
+                    r.add(String.valueOf(v));
+                }
+            }
+        }
+        // 截断必须显式告知（ADR-0008）
+        out.put("truncated", o.truncated());
+        if (o.truncated()) {
+            out.put("rowLimit", o.rowLimit());
+        }
+        return out;
     }
 
     // ────────────────────────────────────────────────────────

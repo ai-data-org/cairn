@@ -127,7 +127,22 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 
 `plan` 的退出码：0 规划成功，2 被拒（会打印原因与替代方案）。
 
-HTTP 服务（本地开发用 `--open`，生产需自己实现策略）：
+HTTP 服务。`/compile` 只生成 SQL，`/query` 连库执行并返回数据。
+
+数据源从环境变量读（**密码不要进命令行**）：
+
+```bash
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
+export CAIRN_JDBC_DIALECT=mysql      # mysql / postgresql / doris
+export CAIRN_JDBC_USER=root
+export CAIRN_JDBC_PASSWORD=...
+./bin/cairn serve examples/minimal.yaml --port 8080 --open
+```
+
+`/query` **只接受指标 + 维度 + 筛选，不接受任意 SQL** ——
+留一个 SQL 旁路会让基数判定与行级权限同时失效（ADR-0008）。
+
+本地开发用 `--open`，生产需自己实现策略：
 
 ```bash
 ./bin/cairn serve examples/minimal.yaml --port 8080 --open
@@ -159,6 +174,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真库而不是 H2
 - [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
 - [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
+- [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
 
 ## 许可
 

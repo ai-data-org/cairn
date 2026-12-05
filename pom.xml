@@ -75,6 +75,11 @@
         <artifactId>cairn-runtime</artifactId>
         <version>${project.version}</version>
       </dependency>
+      <dependency>
+        <groupId>com.cairn</groupId>
+        <artifactId>cairn-exec</artifactId>
+        <version>${project.version}</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 

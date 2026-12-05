@@ -31,10 +31,14 @@ if [[ "${1:-}" == "serve" ]]; then
   RT_CLASSES="cairn-runtime/target/classes"
   if [[ ! -f "$RT_CP_FILE" || ! -d "$RT_CLASSES" ]]; then
     echo "首次运行 serve,编译中…" >&2
-    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime -am install -DskipTests \
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime -am install -DskipTests >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime \
       dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
   fi
-  exec "$JAVA" -cp "$RT_CLASSES:$CLASSES:$(cat "$RT_CP_FILE")" com.cairn.runtime.Main "$@"
+  # exec 模块的类也要在 classpath 上 —— /query 用它
+  EXEC_CLASSES="cairn-exec/target/classes"
+  exec "$JAVA" -cp "$RT_CLASSES:$EXEC_CLASSES:$CLASSES:$(cat "$RT_CP_FILE")" \
+    com.cairn.runtime.Main "$@"
 fi
 
 exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.cairn.spec.cli.CairnCli "$@"

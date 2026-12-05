@@ -91,7 +91,7 @@ public final class Cairn {
                     List.of(e.field()))), List.of());
         }
         return new CompileResult.Compiled(
-                sql.sql(), sql.params(), toQueryPlan(p.plan()), p.warnings());
+                sql.sql(), sql.params(), p.plan(), toQueryPlan(p.plan()), p.warnings());
     }
 
     /** 没有权限时的便捷入口：直接全拒。 */
