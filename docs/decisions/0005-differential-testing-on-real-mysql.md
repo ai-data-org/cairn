@@ -15,7 +15,7 @@ M1 交付了「生成 SQL」，但所有验证都是**结构性的**：
 
 ## 决策
 
-**差分测试跑真实的 MySQL 与 PostgreSQL。库不可用时整组跳过，不用 H2 替代。**
+**差分测试跑真实的 MySQL、PostgreSQL 与 Apache Doris。库不可用时整组跳过，不用 H2 替代。**
 
 写法是**参数化**：一套断言，目标库是参数。分成两个测试类各写一遍会漂移，
 漂移的表现可能是「PG 那份少了 fan trap 的用例」，于是 PG 上的错误悄悄通过。
@@ -105,7 +105,18 @@ PG 用 `postgres:17` 容器（`docker run -p 5433:5432`）验证，18 个差分�
 （MySQL 9 + PG 9）全部通过。
 
 PG 的 `DATE_TRUNC('month', d)` 在真库上可用，与 MySQL 的 `DATE_FORMAT` 结果
-在月份归属上一致 —— 这是第一次用真库 证明「两方言算出同一个数」。
+在月份归属上一致 —— 这是第一次用真库证明「两方言算出同一个数」。
+
+**Doris** 用 `apache/doris:fe-2.1.7` + `be-2.1.7` 单机集群验证。
+它的 `DATE_TRUNC(expr, 'unit')` 参数顺序与前两者相反，且真库会在写错时
+直接报 `date_trunc needs two params, and the second is must be a string constant`
+—— 这是抓得最干脆的一个。
+
+Doris 的 BE 有三项宿主机检查（`vm.max_map_count` / swap / nofile），
+macOS 上无法改宿主，但 `--privileged` 容器内可以改且不影响宿主。
+启动脚本见 `bin/doris-up.sh`。
+
+### 三个方言都验证了之后
 
 ### 缓解
 

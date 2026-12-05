@@ -42,13 +42,13 @@ public final class Fixture {
     }
 
     /**
-     * 建表并灌数据。
+     * 建表并灌数据 —— MySQL / PostgreSQL 通用写法。
      *
      * <p>用的小写标识符与列名。MySQL 与 PG 都接受 —— 注意 PG 会把未加引号的
      * 标识符转成小写，而 MySQL 在 Linux 上大小写敏感。两者都小写是最省心的对齐点。
      *
-     * @param dropFirst 是否先删表。PG 里一个连接内的 DDL 用同样语句即可，
-     *                  但两张库的语法一致，所以这里不需要分支。
+     * <p><b>Doris 不能直接用这一份</b>：它要求表声明数据模型（UNIQUE KEY / DUPLICATE KEY）
+     * 与分桶（DISTRIBUTED BY），而且 DDL 与 DML 是异步的。见 {@link #createSchemaForDoris}。
      */
     public static void createSchema(Connection conn) throws SQLException {
         try (Statement s = conn.createStatement()) {
@@ -98,6 +98,106 @@ public final class Fixture {
                       ('i4', 'o3', 2)
                     """);
         }
+    }
+
+    /**
+     * Doris 专用的建表与灌数。
+     *
+     * <h2>三处必须不同</h2>
+     *
+     * <ol>
+     *   <li><b>每张表必须声明数据模型。</b>Doris 没有「普通表」——
+     *       要么 UNIQUE KEY（按 key 去重），要么 DUPLICATE KEY（不去重）。
+     *       维度表用 UNIQUE KEY，事实表也用 UNIQUE KEY（主键唯一），
+     *       语义与 MySQL 的 PRIMARY KEY 一致</li>
+     *   <li><b>必须 DISTRIBUTED BY HASH。</b>不写会报语法错</li>
+     *   <li><b>DDL 是异步的。</b>建完表立刻 INSERT 可能报「表不存在」。
+     *       所以每张表建完要轮询 information_schema 等到可见</li>
+     * </ol>
+     *
+     * <p>这些差异不影响差分测试的意义 —— 测试的是 <b>SQL 生成</b>，不是建表。
+     * 只要两边装的是同一份数据，比较就是公平的。
+     */
+    public static void createSchemaForDoris(Connection conn) throws SQLException {
+        try (Statement s = conn.createStatement()) {
+            s.execute("DROP TABLE IF EXISTS fact_order_items");
+            s.execute("DROP TABLE IF EXISTS fact_orders");
+            s.execute("DROP TABLE IF EXISTS dim_customers");
+
+            s.execute("""
+                    CREATE TABLE dim_customers (
+                      customer_id VARCHAR(16) NOT NULL,
+                      region      VARCHAR(16) NOT NULL
+                    ) UNIQUE KEY(customer_id)
+                    DISTRIBUTED BY HASH(customer_id) BUCKETS 1
+                    PROPERTIES ("replication_num" = "1")
+                    """);
+            s.execute("""
+                    CREATE TABLE fact_orders (
+                      order_id    VARCHAR(16) NOT NULL,
+                      customer_id VARCHAR(16) NOT NULL,
+                      order_date  DATE NOT NULL,
+                      amount      DECIMAL(10,2) NOT NULL
+                    ) UNIQUE KEY(order_id)
+                    DISTRIBUTED BY HASH(order_id) BUCKETS 1
+                    PROPERTIES ("replication_num" = "1")
+                    """);
+            s.execute("""
+                    CREATE TABLE fact_order_items (
+                      item_id  VARCHAR(16) NOT NULL,
+                      order_id VARCHAR(16) NOT NULL,
+                      qty      INT NOT NULL
+                    ) UNIQUE KEY(item_id)
+                    DISTRIBUTED BY HASH(item_id) BUCKETS 1
+                    PROPERTIES ("replication_num" = "1")
+                    """);
+
+            // 等三张表都可见。Doris 的 DDL 是异步的。
+            waitForTable(conn, "dim_customers");
+            waitForTable(conn, "fact_orders");
+            waitForTable(conn, "fact_order_items");
+
+            s.execute("""
+                    INSERT INTO dim_customers VALUES
+                      ('c1', '华东'),
+                      ('c2', '华东'),
+                      ('c3', '华北')
+                    """);
+            s.execute("""
+                    INSERT INTO fact_orders VALUES
+                      ('o1', 'c1', '2024-01-15', 100.00),
+                      ('o2', 'c1', '2024-02-20',  50.00),
+                      ('o3', 'c2', '2024-02-05',  30.00)
+                    """);
+            s.execute("""
+                    INSERT INTO fact_order_items VALUES
+                      ('i1', 'o1', 1),
+                      ('i2', 'o1', 2),
+                      ('i3', 'o2', 1),
+                      ('i4', 'o3', 2)
+                    """);
+        }
+    }
+
+    /** 轮询直到表在 information_schema 里可见。 */
+    private static void waitForTable(Connection conn, String table) throws SQLException {
+        for (int i = 0; i < 60; i++) {
+            try (Statement s = conn.createStatement();
+                 var rs = s.executeQuery(
+                         "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = '"
+                                 + table + "'")) {
+                if (rs.next() && rs.getInt(1) > 0) {
+                    return;
+                }
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("等待建表被中断:" + table, e);
+            }
+        }
+        throw new SQLException("建表超时（30s）:" + table);
     }
 
     /**

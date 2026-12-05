@@ -19,12 +19,24 @@ import java.sql.SQLException;
  * <p>参数化没有这个问题：断言只有一份，目标库是参数。
  * 加第三个库（Doris）只需要加一个枚举值。
  */
-public record Target(String label, SqlDialect dialect, Connector connector, boolean available) {
+public record Target(String label, SqlDialect dialect, Connector connector,
+                     SchemaLoader schema, boolean available) {
 
     /** 开连接。返回的连接由测试负责关闭。 */
     @FunctionalInterface
     public interface Connector {
         Connection open() throws SQLException;
+    }
+
+    /**
+     * 装填建表与数据。
+     *
+     * <p>抽成函数而不是写死调用 Fixture：Doris 的 DDL 与 MySQL/PG 不同
+     * （数据模型、分桶、异步可见），见 {@link Fixture#createSchemaForDoris}。
+     */
+    @FunctionalInterface
+    public interface SchemaLoader {
+        void load(Connection conn) throws SQLException;
     }
 
     // ── 内置目标 ──
@@ -36,6 +48,7 @@ public record Target(String label, SqlDialect dialect, Connector connector, bool
         String pass = System.getProperty("cairn.test.mysql.password", "root");
         return new Target("MySQL", SqlDialect.MYSQL,
                 () -> java.sql.DriverManager.getConnection(url, user, pass),
+                Fixture::createSchema,
                 probe("MySQL", url, user, pass));
     }
 
@@ -46,7 +59,34 @@ public record Target(String label, SqlDialect dialect, Connector connector, bool
         String pass = System.getProperty("cairn.test.pg.password", "postgres");
         return new Target("PostgreSQL", SqlDialect.POSTGRESQL,
                 () -> java.sql.DriverManager.getConnection(url, user, pass),
+                Fixture::createSchema,
                 probe("PostgreSQL", url, user, pass));
+    }
+
+    /**
+     * Apache Doris。MySQL 协议，默认 9030。
+     *
+     * <h2>为什么它的可用性判断要多一步</h2>
+     *
+     * <p>Doris 的 FE 起来不等于能查：BE 没注册或没 Alive 时，
+     * 连库能成功、建表也能成功，但 {@code SELECT} 会报
+     * "Backend not alive" 或直接超时。
+     *
+     * <p>如果只探「能连上」，差分测试会在一个查不了的集群上跑，
+     * 报出一堆与语义无关的错 —— 那会掩盖真正的问题。
+     * 所以探针要真的执行一次查询。
+     */
+    public static Target doris() {
+        // 库名必须带上:Doris 的 JDBC 不像 MySQL 那样默认落到某个库,
+        // 不写会得到 "No database selected"。
+        String url = System.getProperty("cairn.test.doris.jdbc",
+                "jdbc:mysql://127.0.0.1:9030/cairn_test");
+        String user = System.getProperty("cairn.test.doris.user", "root");
+        String pass = System.getProperty("cairn.test.doris.password", "");
+        return new Target("Doris", SqlDialect.DORIS,
+                () -> java.sql.DriverManager.getConnection(url, user, pass),
+                Fixture::createSchemaForDoris,
+                probeQuery("Doris", url, user, pass));
     }
 
     /**
@@ -63,8 +103,33 @@ public record Target(String label, SqlDialect dialect, Connector connector, bool
         }
     }
 
+    /**
+     * 比 {@link #probe} 更严的探针：真的跑一条查询。
+     *
+     * <p>用于 Doris —— 它的「能连上」与「能查」是两回事（见 {@link #doris()}）。
+     */
+    private static boolean probeQuery(String label, String url, String user, String pass) {
+        try (Connection c = java.sql.DriverManager.getConnection(url, user, pass);
+             var st = c.createStatement()) {
+            st.setQueryTimeout(5);
+            theQuery(st);
+            return true;
+        } catch (SQLException e) {
+            System.err.println("[差分测试跳过 · " + label + "] 能连上但查不了 "
+                    + url + ":" + e.getMessage());
+            return false;
+        }
+    }
+
+    /** 探针查询。能用常量表达式就够 —— 不需要任何表，也不需要 BE 参与。 */
+    private static void theQuery(java.sql.Statement st) throws SQLException {
+        try (var rs = st.executeQuery("SELECT 1")) {
+            rs.next();
+        }
+    }
+
     /** 全部内置目标。加新库只改这里。 */
     public static Target[] all() {
-        return new Target[]{mysql(), postgresql()};
+        return new Target[]{mysql(), postgresql(), doris()};
     }
 }

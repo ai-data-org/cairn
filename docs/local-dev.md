@@ -24,6 +24,30 @@ docker run -d --name cairn-pg -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgre
 默认连 `127.0.0.1:5433/postgres`，`postgres/postgres`。用 5433 是为了不和本机
 可能存在的 PG 冲突。
 
+### Apache Doris
+
+```bash
+./bin/doris-up.sh
+```
+
+脚本会起 FE + BE 并等到能建表。**它的参数都是踩出来的**：
+
+| BE 的检查 | 过不了的表现 | 解法 |
+|---|---|---|
+| `vm.max_map_count >= 2000000` | `Please set vm.max_map_count…` | 特权容器内 `sysctl -w` |
+| 不能有 swap | `Please disable swap memory…` | 特权容器内 `swapoff -a` |
+| `nofile >= 655350` | `Set max number of open file descriptors…` | `--ulimit nofile=655350:655350` |
+
+前两项在 macOS 上改不了宿主（没有 `vm.max_map_count` 这个 oid），
+但 `--privileged` 容器内可以，且只影响容器。
+
+另外两点容易踩：
+
+- JDBC URL **必须带库名**（`jdbc:mysql://127.0.0.1:9030/cairn_test`），
+  Doris 不像 MySQL 那样有默认库，否则报 `No database selected`
+- 建表必须写 `UNIQUE KEY`/`DUPLICATE KEY` + `DISTRIBUTED BY HASH`
+  + `replication_num=1`，且 DDL 异步 —— 见 `Fixture.createSchemaForDoris`
+
 ### 跳过行为
 
 连不上的库会**整组跳过**并打印原因，不会假装通过。两个库都没起时

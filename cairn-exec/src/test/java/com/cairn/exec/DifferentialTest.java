@@ -59,7 +59,7 @@ class DifferentialTest {
         assumeTrue(t.available(),
                 "「" + t.label() + "」不可用，跳过（原因已打印到 stderr）");
         this.conn = t.connector().open();
-        Fixture.createSchema(conn);
+        t.schema().load(conn);
         this.model = OssieLoader.load(new ByteArrayInputStream(
                 Fixture.MODEL.getBytes(StandardCharsets.UTF_8)), "<fixture>");
     }
