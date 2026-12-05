@@ -20,7 +20,7 @@ import java.sql.SQLException;
  * 加第三个库（Doris）只需要加一个枚举值。
  */
 public record Target(String label, SqlDialect dialect, Connector connector,
-                     SchemaLoader schema, boolean available) {
+                     SchemaLoader schema, SchemaLoader schemaForComplex, boolean available) {
 
     /** 开连接。返回的连接由测试负责关闭。 */
     @FunctionalInterface
@@ -49,6 +49,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
         return new Target("MySQL", SqlDialect.MYSQL,
                 () -> java.sql.DriverManager.getConnection(url, user, pass),
                 Fixture::createSchema,
+                ComplexFixture::createSchema,
                 probe("MySQL", url, user, pass));
     }
 
@@ -60,6 +61,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
         return new Target("PostgreSQL", SqlDialect.POSTGRESQL,
                 () -> java.sql.DriverManager.getConnection(url, user, pass),
                 Fixture::createSchema,
+                ComplexFixture::createSchema,
                 probe("PostgreSQL", url, user, pass));
     }
 
@@ -86,6 +88,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
         return new Target("Doris", SqlDialect.DORIS,
                 () -> java.sql.DriverManager.getConnection(url, user, pass),
                 Fixture::createSchemaForDoris,
+                ComplexFixture::createSchemaForDoris,
                 probeQuery("Doris", url, user, pass));
     }
 
