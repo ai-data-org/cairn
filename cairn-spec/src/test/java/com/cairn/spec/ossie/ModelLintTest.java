@@ -158,6 +158,24 @@ class ModelLintTest {
     }
 
     @Test
+    @DisplayName("概念不在本体里时，提示「找不到」而不是「没有子类型」")
+    void unknownConceptHasItsOwnFinding() {
+        // 这两件事要分清楚：前者是「本体还没建这个概念」，后者是
+        // 「概念建了但它没有子类型」。混成一句话，用户会去改一个本来没错的字段。
+        var findings = ModelLint.check(load(CONCEPT_MODEL),
+                c -> switch (c) {
+                    case "Dept" -> java.util.Set.of("Dept", "TechDept", "SalesDept");
+                    default -> java.util.Set.of(); // 本体里没有 SalesDept
+                });
+
+        var leaf = findings.stream()
+                .filter(f -> f.relationship().equals("orders.leaf_dept"))
+                .findFirst().orElseThrow();
+        assertThat(leaf.problem()).contains("找不到").doesNotContain("没有子类型");
+        assertThat(leaf.suggested()).contains("本体");
+    }
+
+    @Test
     @DisplayName("不带闭包时不查概念归属 —— 没有本体的部署不该看到这条")
     void noClosureNoConceptFindings() {
         assertThat(ModelLint.check(load(CONCEPT_MODEL)))

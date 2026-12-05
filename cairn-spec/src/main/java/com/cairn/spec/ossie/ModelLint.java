@@ -81,7 +81,18 @@ public final class ModelLint {
                         continue;
                     }
                     String c = field.concept();
-                    if (closure.closureOf(c).size() <= 1) {
+                    var cl = closure.closureOf(c);
+                    // 闭包里没有自己 → 这个概念**在本体里根本不存在**。
+                    // 这和「存在但没子类型」是两回事：前者要用户去建概念，
+                    // 后者要用户改归属。混成一句话，用户会去改一个本来没错的字段。
+                    if (!cl.contains(c)) {
+                        findings.add(new Finding(
+                                ds.name() + "." + field.name(),
+                                "这个概念归属「" + c + "」在生效的本体里找不到。"
+                                        + "按它筛选时不会展开，而且筛出来的结果不可信。",
+                                "先在「本体」里定义 " + c + " 并发布；或者把这个字段"
+                                        + "的归属改成本体里已有的概念。"));
+                    } else if (cl.size() <= 1) {
                         findings.add(new Finding(
                                 ds.name() + "." + field.name(),
                                 "这个概念归属「" + c + "」没有子类型，所以按它筛选时不会展开。"
