@@ -5,7 +5,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 
 /**
- * 差分测试用的夹具：一个数据量很小、但**刻意包含坑**的星型模型。
+ * 差分测试的夹具：一个数据量很小、但**刻意包含坑**的星型模型。
  *
  * <h2>数据怎么设计的</h2>
  *
@@ -42,7 +42,13 @@ public final class Fixture {
     }
 
     /**
-     * 建表并灌数据。注意用的小写标识符与 MySQL 习惯一致。
+     * 建表并灌数据。
+     *
+     * <p>用的小写标识符与列名。MySQL 与 PG 都接受 —— 注意 PG 会把未加引号的
+     * 标识符转成小写，而 MySQL 在 Linux 上大小写敏感。两者都小写是最省心的对齐点。
+     *
+     * @param dropFirst 是否先删表。PG 里一个连接内的 DDL 用同样语句即可，
+     *                  但两张库的语法一致，所以这里不需要分支。
      */
     public static void createSchema(Connection conn) throws SQLException {
         try (Statement s = conn.createStatement()) {
@@ -162,7 +168,12 @@ public final class Fixture {
                 cardinality: ManyToOne
             """;
 
-    // ── 手写的正确 SQL。差分测试的对照基准。 ──
+    // ────────────────────────────────────────────────────────────
+    // 手写的正确 SQL。差分测试的对照基准。
+    //
+    // 这些 SQL 必须**两库通用** —— 否则「同一份对照」在两种方言上
+    // 验证的就不是同一件事。所以避免任何方言特有的函数。
+    // ────────────────────────────────────────────────────────────
 
     /** 按区域汇总订单金额。先在订单粒度聚合,再 join 维度 —— 这是"正确"的写法。 */
     public static final String EXPECTED_REVENUE_BY_REGION = """
@@ -204,5 +215,19 @@ public final class Fixture {
             SELECT rev.region AS region, rev.revenue AS revenue, qty.total_qty AS total_qty
             FROM rev
             JOIN qty ON rev.region = qty.region
+            """;
+
+    /**
+     * 按月汇总营收 —— <b>方言相关</b>，所以由调用方按方言提供覆盖。
+     *
+     * <p>这里给的是标准写法；PG 直接用 {@code DATE_TRUNC} 也可以，
+     * 但为了「同一份对照」的原则，改成两库通用的 {@code EXTRACT} 拼接。
+     */
+    public static final String EXPECTED_MONTHLY_REVENUE = """
+            SELECT EXTRACT(YEAR FROM order_date) AS y,
+                   EXTRACT(MONTH FROM order_date) AS m,
+                   SUM(amount) AS revenue
+            FROM fact_orders
+            GROUP BY EXTRACT(YEAR FROM order_date), EXTRACT(MONTH FROM order_date)
             """;
 }
