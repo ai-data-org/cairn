@@ -45,3 +45,35 @@ CREATE TABLE IF NOT EXISTS cairn_model_release (
   PRIMARY KEY (id),
   KEY idx_cairn_release_model (model_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ── 本体（ADR-0014）────────────────────────────────────────────────
+--
+-- 与模型同库但**独立版本**：本体是跨模型的业务概念定义，
+-- 塞进某个模型的版本里会让别的模型要么复制一份、要么引用不属于自己的版本。
+
+CREATE TABLE IF NOT EXISTS cairn_ontology (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  name        VARCHAR(128) NOT NULL,
+  description VARCHAR(512) NULL,
+  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_ontology_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cairn_ontology_version (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  ontology_id BIGINT       NOT NULL,
+  version_no  INT          NOT NULL,
+  status      VARCHAR(16)  NOT NULL,   -- DRAFT / PUBLISHED / ARCHIVED
+  doc         LONGTEXT     NOT NULL,   -- Ossie 本体 YAML 原文
+  rev         INT          NOT NULL DEFAULT 1,
+  created_by  VARCHAR(128) NULL,
+  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by  VARCHAR(128) NULL,
+  updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  published_by VARCHAR(128) NULL,
+  published_at TIMESTAMP   NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_ontology_version (ontology_id, version_no),
+  KEY idx_cairn_ontology_version_status (ontology_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

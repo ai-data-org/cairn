@@ -34,7 +34,11 @@ class AuditTest {
      */
     private static javax.sql.DataSource h2() {
         var ds = new org.h2.jdbcx.JdbcDataSource();
-        ds.setURL("jdbc:h2:mem:audit" + System.nanoTime() + ";DB_CLOSE_DELAY=-1");
+        // MODE=MySQL 是必须的：建表语句用了 ENGINE= / COMMENT= 这些
+        // MySQL 子句。不加模式的话 H2 报 "expected identifier"，
+        // 而那个错误看起来像「SQL 写错了」，实际是方言没对齐。
+        ds.setURL("jdbc:h2:mem:audit" + System.nanoTime()
+                + ";DB_CLOSE_DELAY=-1;MODE=MySQL");
         ds.setUser("sa");
         return ds;
     }

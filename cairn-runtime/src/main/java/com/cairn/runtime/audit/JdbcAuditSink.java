@@ -42,24 +42,25 @@ public final class JdbcAuditSink implements AuditSink {
      */
     private static final String DDL = """
             CREATE TABLE IF NOT EXISTS cairn_audit (
-              trace_id    VARCHAR(64)  NOT NULL,
-              at_time     TIMESTAMP    NOT NULL,
-              user_id     VARCHAR(128) NOT NULL,
-              roles       VARCHAR(512) NULL,
-              outcome     VARCHAR(16)  NOT NULL,
-              reason      VARCHAR(48)  NULL,
-              metrics     TEXT         NULL,
-              group_by    TEXT         NULL,
-              filter_fields TEXT       NULL,
-              grain       VARCHAR(16)  NULL,
-              sql_text    TEXT         NULL,
-              params      TEXT         NULL,
-              row_count   INT          NULL,
-              truncated   BOOLEAN      NULL,
-              elapsed_ms  BIGINT       NULL,
-              error_msg   VARCHAR(512) NULL,
+              trace_id      VARCHAR(64)  NOT NULL COMMENT '请求标识。重放时用它定位',
+              at_time       TIMESTAMP    NOT NULL COMMENT '发生时间',
+              user_id       VARCHAR(128) NOT NULL COMMENT '主体',
+              roles         VARCHAR(512) NULL     COMMENT '角色，逗号分隔',
+              outcome       VARCHAR(16)  NOT NULL COMMENT '结论。COMPILED / REJECTED / EXECUTED / FAILED',
+              reason        VARCHAR(48)  NULL     COMMENT '拒绝原因。仅 outcome=REJECTED 时有值',
+              metrics       TEXT         NULL     COMMENT '查询的指标，逗号分隔',
+              group_by      TEXT         NULL     COMMENT '查询的维度，逗号分隔',
+              filter_fields TEXT         NULL     COMMENT '筛选字段名，逗号分隔。不含值 —— 值的敏感性无法判断',
+              grain         VARCHAR(16)  NULL     COMMENT '时间粒度',
+              sql_text      TEXT         NULL     COMMENT '编译产出的 SQL',
+              params        TEXT         NULL     COMMENT '绑定参数。敏感字段的值已替换成 ***',
+              row_count     INT          NULL     COMMENT '返回行数。仅 outcome=EXECUTED 时有值',
+              truncated     BOOLEAN      NULL     COMMENT '是否因行数上限被截断',
+              elapsed_ms    BIGINT       NULL     COMMENT '耗时（毫秒）',
+              error_msg     VARCHAR(512) NULL     COMMENT '内部错误摘要。不含堆栈',
               PRIMARY KEY (trace_id)
-            )
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+              COMMENT='查询审计。只记意图与事实，不记返回数据（ADR-0009）'
             """;
 
     private static final String INSERT = """

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   api,
+  type ConceptList,
   type ImpactReport,
   type LintResult,
   type ModelVersion,
@@ -82,6 +83,51 @@ async function openPublish(): Promise<void> {
 const hasRegressions = computed(
   () => (impact.value?.regressionQueries ?? 0) > 0,
 )
+
+/**
+ * 概念归属检查。
+ *
+ * 从当前文档里扒出所有 `concept: X` 声明，与生效本体比对。
+ *
+ * 为什么要做这个：字段声明了 `concept: Dept`，而本体里没有 Dept ——
+ * 那是个**静默失效**：编译时 closureOf("Dept") 返回 {Dept}，
+ * 展开等于没展开。用户以为「按部门筛选含子类型」，而实际没有。
+ *
+ * 「声明了但没生效」比「没声明」危险 —— 后者至少用户知道自己没配。
+ */
+const concepts = ref<ConceptList | null>(null)
+
+const declaredConcepts = computed(() => {
+  const out = new Set<string>()
+  const re = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/
+  for (const line of doc.value.split('\n')) {
+    const m = re.exec(line)
+    if (m) out.add(m[1])
+  }
+  return [...out].sort()
+})
+
+const conceptProblems = computed(() => {
+  if (!concepts.value) return []
+  const known = new Set(concepts.value.concepts.map((c) => c.concept))
+  return declaredConcepts.value
+    .filter((c) => !known.has(c))
+    .map((c) => ({
+      concept: c,
+      reason: concepts.value!.empty
+        ? '没有生效的本体 —— 概念展开不会发生'
+        : '本体里没有这个概念 —— 展开不会发生',
+    }))
+})
+
+async function loadConcepts(): Promise<void> {
+  try {
+    concepts.value = await api.listConcepts()
+  } catch {
+    // 概念列表拉不到不影响编辑 —— 只是这检查不可用
+    concepts.value = null
+  }
+}
 
 /** 「我是谁」—— 现在没有登录，用一个可编辑的标识。审计与版本记录要它。 */
 const actor = ref(localStorage.getItem('cairn.actor') || 'anonymous')
@@ -228,8 +274,15 @@ function statusLabel(s: string): string {
   return s === 'PUBLISHED' ? '已发布' : s === 'DRAFT' ? '草稿' : '已归档'
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadConcepts()
+})
 watch(() => props.name, load)
+watch(() => current.value?.id, () => {
+  // 切版本时概念可能变（草稿里可能声明了新概念）
+  loadConcepts()
+})
 </script>
 
 <template>
@@ -345,6 +398,54 @@ watch(() => props.name, load)
           :readonly="current.status !== 'DRAFT'"
           aria-label="Ossie 模型文档"
         />
+
+        <!-- 概念归属检查 -->
+        <section v-if="declaredConcepts.length > 0" class="panel" aria-label="概念归属">
+          <h3 class="panel-title">
+            概念归属
+            <span class="panel-sub">
+              字段声明了概念 → 筛选自动含子概念
+            </span>
+          </h3>
+
+          <p v-if="!concepts" class="note note-warn">
+            拉不到概念列表，无法检查概念归属是否生效。
+          </p>
+
+          <template v-else>
+            <p v-if="conceptProblems.length > 0" class="note note-warn">
+              <strong>{{ conceptProblems.length }} 个概念不会生效。</strong>
+              字段声明了它们，但当前本体里没有 —— 按这些概念筛选时
+              <strong>不会</strong>包含子概念。
+            </p>
+            <p v-else class="note note-ok">
+              所有声明的概念都在生效本体里，筛选会自动展开子概念。
+            </p>
+
+            <ul class="concept-list">
+              <li
+                v-for="c in declaredConcepts"
+                :key="c"
+                :class="{ bad: conceptProblems.some((p) => p.concept === c) }"
+              >
+                <code class="mono">{{ c }}</code>
+                <span
+                  v-if="!conceptProblems.some((p) => p.concept === c)"
+                  class="concept-detail"
+                >
+                  {{
+                    concepts.concepts.find((x) => x.concept === c)?.children?.length
+                      ? `含 ${concepts.concepts.find((x) => x.concept === c)!.children!.length} 个直接子概念`
+                      : '叶子概念，无子类型'
+                  }}
+                </span>
+                <span v-else class="concept-bad">
+                  {{ conceptProblems.find((p) => p.concept === c)?.reason }}
+                </span>
+              </li>
+            </ul>
+          </template>
+        </section>
 
         <!-- 预览 -->
         <div class="panel">
@@ -676,6 +777,49 @@ watch(() => props.name, load)
   margin-top: 2px;
   color: var(--ink-soft);
   font-size: var(--text-xs);
+}
+
+/* ── 概念归属 ──
+ * 这块的意义是**暴露静默失效**：声明了但本体里没有的概念，
+ * 展开不会发生，而用户以为发生了。所以「坏」的那些必须显眼。
+ */
+.concept-list {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.concept-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.concept-list li:first-child { border-top: none; }
+
+.concept-list code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.concept-detail {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* 声明了但不生效 —— 用危险色，因为它看起来正常但实际没起作用 */
+.concept-bad {
+  font-size: var(--text-xs);
+  color: var(--danger-ink);
+}
+
+.concept-list li.bad code {
+  color: var(--danger-ink);
 }
 
 /* ── 预览 ── */

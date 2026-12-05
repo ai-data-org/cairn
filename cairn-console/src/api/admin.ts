@@ -76,6 +76,42 @@ export interface ImpactReport {
   fixes?: Array<{ shape: string; count: number }>
 }
 
+/** 概念。编辑器做下拉与层级展示用（ADR-0014）。 */
+export interface ConceptInfo {
+  concept: string
+  type: string
+  parents: string[]
+  children: string[]
+  requires: string[]
+}
+
+export interface ConceptList {
+  ontologyName: string
+  /** 空本体 —— 没配本体是合法状态，不是错误 */
+  empty: boolean
+  concepts: ConceptInfo[]
+}
+
+export interface OntologySummary {
+  id: number
+  name: string
+  description: string | null
+  published: boolean
+  publishedVersion?: number
+  publishedVersionId?: number
+}
+
+export interface OntologyVersion {
+  id: number
+  ontologyId: number
+  versionNo: number
+  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
+  rev: number
+  createdBy: string | null
+  updatedBy: string | null
+  doc?: string
+}
+
 export const api = {
   listModels: () => http.get<{ models: ModelSummary[] }>('/models'),
 
@@ -105,4 +141,31 @@ export const api = {
 
   preview: (id: number, metrics: string[], groupBy: string[], dialect: string) =>
     http.post<PreviewResult>(`/versions/${id}/preview`, { metrics, groupBy, dialect }),
+
+  // ── 本体（ADR-0014）──
+
+  /** 当前生效本体里的概念。概念归属字段用它做下拉。 */
+  listConcepts: () => http.get<ConceptList>('/concepts'),
+
+  listOntologies: () => http.get<{ ontologies: OntologySummary[] }>('/ontologies'),
+
+  createOntology: (name: string, description: string) =>
+    http.post<{ id: number }>('/ontologies', { name, description }),
+
+  listOntologyVersions: (name: string) =>
+    http.get<{ ontologyId: number; ontologyName: string; versions: Omit<OntologyVersion, 'doc'>[] }>(
+      `/ontologies/${encodeURIComponent(name)}/versions`,
+    ),
+
+  getOntologyVersion: (id: number) =>
+    http.get<OntologyVersion>(`/ontology-versions/${id}`),
+
+  createOntologyDraft: (name: string, doc: string, by: string) =>
+    http.post<OntologyVersion>(`/ontologies/${encodeURIComponent(name)}/versions`, { doc, by }),
+
+  updateOntologyDraft: (id: number, doc: string, rev: number, by: string) =>
+    http.put<OntologyVersion>(`/ontology-versions/${id}`, { doc, rev, by }),
+
+  publishOntology: (id: number, by: string) =>
+    http.post<OntologyVersion>(`/ontology-versions/${id}/publish`, { by }),
 }

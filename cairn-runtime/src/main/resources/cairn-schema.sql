@@ -1,47 +1,107 @@
--- 语义模型的版本化存储。见 ADR-0010。
+-- =====================================================================
+-- Cairn 配置库 schema
 --
--- 模型文档（Ossie YAML）存在这里，不在文件系统：
--- Web 平台要多人协作、要权限、要审计，文件系统给不了这些。
+-- 三组表：
+--   1. 模型      cairn_model / cairn_model_version / cairn_model_release
+--   2. 本体      cairn_ontology / cairn_ontology_version
+--   3. 审计      cairn_audit（由 JdbcAuditSink 建，见该类的 DDL）
+--
+-- 设计原则见 ADR-0010 / ADR-0014：
+--   · 版本不可变 —— 改内容产生新版本，发布是切 PUBLISHED 指针
+--   · 乐观锁 —— rev 列，保存时提交读到的值，不匹配即 409 冲突
+--   · 内容存原文 —— doc 列存 Ossie YAML，不做结构化拆解
+--     （规范还是 0.3.0.dev0，拆字段会在规范变更时被迫迁移）
+-- =====================================================================
 
+-- ---------------------------------------------------------------------
+-- 模型。一个模型是一份 Ossie 文档的容器，本身不带内容。
+-- 内容在 cairn_model_version 里，一个模型有多个版本。
+-- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cairn_model (
-  id          BIGINT       NOT NULL AUTO_INCREMENT,
-  name        VARCHAR(128) NOT NULL,
-  description VARCHAR(512) NULL,
-  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  -- 会出现在 URL 与 API 的 model 参数里，所以限 ASCII
+  name        VARCHAR(128) NOT NULL                COMMENT '模型名。字母开头，只含字母数字下划线短横，最长 64',
+  description VARCHAR(512) NULL                    COMMENT '说明。给配置台的读者看，不参与编译',
+  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_model_name (name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='语义模型。一个模型多个版本，同一时刻只有一个生效';
 
--- 版本不可变：一旦写入，内容不再修改。
--- 编辑产生新版本，发布是切换「当前生效」指针。
+-- ---------------------------------------------------------------------
+-- 模型版本。**内容不可变** —— 一旦发布，doc 列不再修改。
+--
+-- 状态机：
+--   DRAFT ──发布──▶ PUBLISHED ──新版本发布──▶ ARCHIVED
+--
+-- 已归档的版本不删除：追溯时要能找回「某个时间点生效的是什么」。
+-- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cairn_model_version (
-  id          BIGINT       NOT NULL AUTO_INCREMENT,
-  model_id    BIGINT       NOT NULL,
-  version_no  INT          NOT NULL,
-  status      VARCHAR(16)  NOT NULL,   -- DRAFT / PUBLISHED / ARCHIVED
-  doc         LONGTEXT     NOT NULL,   -- Ossie YAML 原文
-  -- 乐观锁：保存时提交 expected_rev，不匹配就说明有人先改了
-  rev         INT          NOT NULL DEFAULT 1,
-  created_by  VARCHAR(128) NULL,
-  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_by  VARCHAR(128) NULL,
-  updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  published_by VARCHAR(128) NULL,
-  published_at TIMESTAMP   NULL,
+  id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  model_id     BIGINT       NOT NULL                COMMENT '所属模型。关联 cairn_model.id',
+  -- 同一模型内递增，从 1 开始
+  version_no   INT          NOT NULL                COMMENT '版本号。同一模型内从 1 递增，不跨模型',
+  status       VARCHAR(16)  NOT NULL                COMMENT '状态。DRAFT=草稿可改；PUBLISHED=生效中（同一模型只有一个）；ARCHIVED=曾发布已被替换',
+  -- 不拆成结构化字段：Ossie 还是 0.3.0.dev0，字段会变
+  doc          LONGTEXT     NOT NULL                COMMENT 'Ossie 模型文档原文（YAML）。存原文不拆字段，规范演进时不必迁移表',
+  -- 乐观锁。编辑是长事务（人在思考），悲观锁会让人干等半小时
+  rev          INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号。保存时提交读到的值，不匹配返回 409 冲突',
+  created_by   VARCHAR(128) NULL                    COMMENT '创建人。来自配置台的「操作人」输入',
+  created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_by   VARCHAR(128) NULL                    COMMENT '最后修改人',
+  updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  published_by VARCHAR(128) NULL                    COMMENT '发布人。发布是破坏性动作，必须留痕',
+  published_at TIMESTAMP    NULL                    COMMENT '发布时间。为空表示从未发布',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_version (model_id, version_no),
   KEY idx_cairn_version_status (model_id, status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型版本。内容不可变，发布是切换 PUBLISHED 指针';
 
--- 发布记录。谁在什么时候把哪个版本推上去了。
--- 发布是破坏性操作（错误模型会让所有后续查询受影响），必须留痕。
+-- ---------------------------------------------------------------------
+-- 发布记录。版本表已有 published_by/at，这张表额外记「发布说明」，
+-- 并且能回答「某个模型发布过几次」而不必扫版本表的状态列。
+-- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cairn_model_release (
-  id          BIGINT       NOT NULL AUTO_INCREMENT,
-  model_id    BIGINT       NOT NULL,
-  version_id  BIGINT       NOT NULL,
-  released_by VARCHAR(128) NOT NULL,
-  released_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  note        VARCHAR(512) NULL,
+  id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  model_id    BIGINT       NOT NULL                COMMENT '被发布的模型。关联 cairn_model.id',
+  version_id  BIGINT       NOT NULL                COMMENT '被发布的版本。关联 cairn_model_version.id',
+  released_by VARCHAR(128) NOT NULL                COMMENT '发布人',
+  released_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发布时间',
+  note        VARCHAR(512) NULL                    COMMENT '发布说明。写「这次改了什么」，出问题回溯时有用',
   PRIMARY KEY (id),
   KEY idx_cairn_release_model (model_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型发布记录。每次发布一行，用于审计与回溯';
+
+-- ---------------------------------------------------------------------
+-- 本体。与模型分开存储，因为它是**跨模型**的业务概念定义 ——
+-- 一个组织结构本体可能被销售、人事、财务三个模型共用（ADR-0014）。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_ontology (
+  id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  name        VARCHAR(128) NOT NULL                COMMENT '本体名。字母开头，只含字母数字下划线短横，最长 64',
+  description VARCHAR(512) NULL                    COMMENT '说明',
+  created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_ontology_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本体。业务概念的层级定义，可被多个模型共用';
+
+-- ---------------------------------------------------------------------
+-- 本体版本。规则与模型版本一致（不可变、乐观锁、发布切指针），
+-- 但校验不同：**本体不能有环**（A extends B 且 B extends A）。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_ontology_version (
+  id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  ontology_id  BIGINT       NOT NULL                COMMENT '所属本体。关联 cairn_ontology.id',
+  version_no   INT          NOT NULL                COMMENT '版本号。同一本体内从 1 递增',
+  status       VARCHAR(16)  NOT NULL                COMMENT '状态。DRAFT=草稿可改；PUBLISHED=生效中；ARCHIVED=曾发布已被替换',
+  doc          LONGTEXT     NOT NULL                COMMENT 'Ossie 本体文档原文（YAML）。存原文不拆字段',
+  rev          INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号',
+  created_by   VARCHAR(128) NULL                    COMMENT '创建人',
+  created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_by   VARCHAR(128) NULL                    COMMENT '最后修改人',
+  updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  published_by VARCHAR(128) NULL                    COMMENT '发布人',
+  published_at TIMESTAMP    NULL                    COMMENT '发布时间。为空表示从未发布',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_ontology_version (ontology_id, version_no),
+  KEY idx_cairn_ontology_version_status (ontology_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本体版本。内容不可变，发布后概念展开才生效';

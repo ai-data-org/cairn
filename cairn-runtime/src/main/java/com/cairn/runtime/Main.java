@@ -56,7 +56,8 @@ public final class Main {
         log.info("模型 {}（{} 张表 / {} 个指标）",
                 model.name(), model.datasets().size(), model.metrics().size());
 
-        serveWith(port, com.cairn.runtime.config.ModelProvider.of(model), open);
+        serveWith(port, com.cairn.runtime.config.ModelProvider.of(model), open,
+                loadOntologyFromEnv());
     }
 
     /**
@@ -69,7 +70,8 @@ public final class Main {
      */
     private static void serveWith(int port,
                                   com.cairn.runtime.config.ModelProvider modelProvider,
-                                  boolean open) throws Exception {
+                                  boolean open,
+                                  com.cairn.ontology.Ontology ontology) throws Exception {
         // 数据源从环境变量读。**不要从命令行读密码** ——
         // 命令行会进 shell 历史与进程列表。
         //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
@@ -84,9 +86,6 @@ public final class Main {
         if (audit == null) {
             log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
         }
-
-        // 本体：可选。配了就启用概念闭包展开（ADR-0013）
-        var ontology = loadOntologyFromEnv();
 
         var policy = open ? Policies.open() : Policies.denyAll();
         if (open) {
@@ -163,10 +162,44 @@ public final class Main {
         var admin = com.cairn.runtime.config.ModelAdminServer.start(
                 consolePort, store, auditReadConn,
                 System.getenv().getOrDefault("CAIRN_JDBC_DIALECT", "postgresql"));
+
+        // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
+        var ontology = loadOntology(store);
+        admin.setActiveOntology(ontology);
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）
-        serveWith(port, provider, false);
+        serveWith(port, provider, false, ontology);
+    }
+
+    /**
+     * 取生效本体：**先库后文件**。
+     *
+     * <p>库里有已发布版本时用库里的（配置台能改）；没有才回落到文件
+     * （兼容旧部署）。两者都没有就是空本体 —— 闭包展开不启用。
+     *
+     * <p>顺序不能反：文件优先的话，配置台里改了本体但不生效，
+     * 而用户以为生效了。
+     */
+    private static com.cairn.ontology.Ontology loadOntology(
+            com.cairn.runtime.config.ModelStore store) {
+        try {
+            var os = new com.cairn.runtime.config.OntologyStore(store.connection());
+            var all = os.list();
+            for (var summary : all) {
+                var pub = os.published(summary.id());
+                if (pub.isPresent()) {
+                    var o = com.cairn.runtime.config.OntologyStore.toOntology(pub.get().doc());
+                    log.info("本体从配置库加载：{} v{}（{} 个概念）",
+                            summary.name(), pub.get().versionNo(), o.concepts().size());
+                    return o;
+                }
+            }
+            log.info("配置库里没有已发布的本体，回落到文件");
+        } catch (Exception e) {
+            log.warn("读取配置库本体失败：{}，回落到文件", e.getMessage());
+        }
+        return loadOntologyFromEnv();
     }
 
     /**

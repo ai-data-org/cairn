@@ -1,0 +1,265 @@
+package com.cairn.runtime.config;
+
+import com.cairn.ontology.OssieOntologyDocument;
+import com.cairn.ontology.Ontology;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 本体的存储。见 ADR-0014。
+ *
+ * <h2>与 {@link ModelStore} 的关系</h2>
+ *
+ * <p>两套表、两套版本、独立的发布指针。**刻意不做成通用的「文档」抽象** ——
+ * 它们的校验规则（模型要能编译、本体要无环）与影响面完全不同，
+ * 抽象成一个泛型会让每处调用都要判断「这是哪种文档」。
+ *
+ * <h2>发布语义与模型一致</h2>
+ *
+ * <p>版本不可变、乐观锁、发布是切指针、旧的转 ARCHIVED。
+ * 这些性质在模型那边已经论证过（ADR-0010），这里沿用 ——
+ * 用户在两处不该遇到两套规则。
+ */
+public final class OntologyStore {
+
+    private final Connection conn;
+
+    public OntologyStore(Connection conn) {
+        this.conn = conn;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 本体
+    // ────────────────────────────────────────────────────────
+
+    public record OntologySummary(long id, String name, String description) {
+    }
+
+    public record OntologyVersion(
+            long id, long ontologyId, int versionNo,
+            ModelVersion.Status status, String doc, int rev,
+            String createdBy, String updatedBy
+    ) {
+        public boolean isPublished() {
+            return status == ModelVersion.Status.PUBLISHED;
+        }
+    }
+
+    public List<OntologySummary> list() throws SQLException {
+        List<OntologySummary> out = new ArrayList<>();
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT id, name, description FROM cairn_ontology ORDER BY name")) {
+            while (rs.next()) {
+                out.add(new OntologySummary(rs.getLong(1), rs.getString(2), rs.getString(3)));
+            }
+        }
+        return out;
+    }
+
+    public Optional<OntologySummary> findByName(String name) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, name, description FROM cairn_ontology WHERE name = ?")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next()
+                        ? Optional.of(new OntologySummary(rs.getLong(1), rs.getString(2),
+                                rs.getString(3)))
+                        : Optional.empty();
+            }
+        }
+    }
+
+    public long create(String name, String description) throws SQLException {
+        if (name == null || !name.matches("[a-zA-Z][a-zA-Z0-9_-]{0,63}")) {
+            throw new IllegalArgumentException(
+                    "本体名必须以字母开头，只含字母数字下划线短横，最长 64");
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO cairn_ontology (name, description) VALUES (?, ?)",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, name);
+            ps.setString(2, description);
+            ps.executeUpdate();
+            try (ResultSet k = ps.getGeneratedKeys()) {
+                k.next();
+                return k.getLong(1);
+            }
+        }
+    }
+
+    public List<OntologyVersion> versions(long ontologyId) throws SQLException {
+        List<OntologyVersion> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, ontology_id, version_no, status, doc, rev, created_by, updated_by
+                FROM cairn_ontology_version WHERE ontology_id = ?
+                ORDER BY version_no DESC
+                """)) {
+            ps.setLong(1, ontologyId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(read(rs));
+                }
+            }
+        }
+        return out;
+    }
+
+    public Optional<OntologyVersion> published(long ontologyId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, ontology_id, version_no, status, doc, rev, created_by, updated_by
+                FROM cairn_ontology_version WHERE ontology_id = ? AND status = 'PUBLISHED'
+                """)) {
+            ps.setLong(1, ontologyId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(read(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    public Optional<OntologyVersion> versionById(long id) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT id, ontology_id, version_no, status, doc, rev, created_by, updated_by
+                FROM cairn_ontology_version WHERE id = ?
+                """)) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(read(rs)) : Optional.empty();
+            }
+        }
+    }
+
+    private static OntologyVersion read(ResultSet rs) throws SQLException {
+        return new OntologyVersion(
+                rs.getLong("id"), rs.getLong("ontology_id"), rs.getInt("version_no"),
+                ModelVersion.Status.valueOf(rs.getString("status")),
+                rs.getString("doc"), rs.getInt("rev"),
+                rs.getString("created_by"), rs.getString("updated_by"));
+    }
+
+    public OntologyVersion createDraft(long ontologyId, String doc, String by)
+            throws SQLException {
+        validate(doc);
+
+        int next;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(MAX(version_no), 0) + 1 FROM cairn_ontology_version "
+                        + "WHERE ontology_id = ?")) {
+            ps.setLong(1, ontologyId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                next = rs.getInt(1);
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO cairn_ontology_version
+                  (ontology_id, version_no, status, doc, rev, created_by, updated_by)
+                VALUES (?, ?, 'DRAFT', ?, 1, ?, ?)
+                """, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, ontologyId);
+            ps.setInt(2, next);
+            ps.setString(3, doc);
+            ps.setString(4, by);
+            ps.setString(5, by);
+            ps.executeUpdate();
+            try (ResultSet k = ps.getGeneratedKeys()) {
+                k.next();
+                return versionById(k.getLong(1)).orElseThrow();
+            }
+        }
+    }
+
+    public OntologyVersion updateDraft(long versionId, String doc, int expectedRev, String by)
+            throws SQLException {
+        validate(doc);
+        OntologyVersion cur = versionById(versionId)
+                .orElseThrow(() -> new IllegalArgumentException("本体版本不存在：" + versionId));
+        if (cur.status() != ModelVersion.Status.DRAFT) {
+            throw new IllegalStateException(
+                    "只有草稿能改。这个版本是 " + cur.status() + " —— 已发布的版本不可变");
+        }
+        if (cur.rev() != expectedRev) {
+            throw new ModelStore.ConflictException(versionId, expectedRev, cur.rev());
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE cairn_ontology_version SET doc = ?, rev = rev + 1, updated_by = ?
+                WHERE id = ? AND rev = ?
+                """)) {
+            ps.setString(1, doc);
+            ps.setString(2, by);
+            ps.setLong(3, versionId);
+            ps.setInt(4, expectedRev);
+            if (ps.executeUpdate() == 0) {
+                throw new ModelStore.ConflictException(versionId, expectedRev, -1);
+            }
+        }
+        return versionById(versionId).orElseThrow();
+    }
+
+    public void publish(long versionId, String by) throws SQLException {
+        OntologyVersion v = versionById(versionId)
+                .orElseThrow(() -> new IllegalArgumentException("本体版本不存在：" + versionId));
+        validate(v.doc());
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE cairn_ontology_version SET status = 'ARCHIVED'
+                WHERE ontology_id = ? AND status = 'PUBLISHED'
+                """)) {
+            ps.setLong(1, v.ontologyId());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE cairn_ontology_version
+                SET status = 'PUBLISHED', published_by = ?, published_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """)) {
+            ps.setString(1, by);
+            ps.setLong(2, versionId);
+            ps.executeUpdate();
+        }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 解析
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 校验文档能否加载成本体。
+     *
+     * <p>存草稿时就校验 —— 与模型一致。存一个环进去，用户下次打开
+     * 才发现它坏了，那时已经不知道是哪次改动导致的。
+     *
+     * @throws IllegalArgumentException 加载失败，消息里带原因
+     */
+    public static Ontology validate(String doc) {
+        try (InputStream in = new ByteArrayInputStream(
+                doc.getBytes(StandardCharsets.UTF_8))) {
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper(
+                    new com.fasterxml.jackson.dataformat.yaml.YAMLFactory())
+                    .configure(com.fasterxml.jackson.databind.DeserializationFeature
+                            .FAIL_ON_UNKNOWN_PROPERTIES, false);
+            OssieOntologyDocument parsed = mapper.readValue(in, OssieOntologyDocument.class);
+            return Ontology.of(parsed);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("本体无法解析：" + e.getMessage(), e);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /** 从库里的文档建一个可用的本体。 */
+    public static Ontology toOntology(String doc) {
+        return validate(doc);
+    }
+}

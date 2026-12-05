@@ -63,6 +63,11 @@ public final class ModelAdminServer {
     /** 审计库连接，用于影响面回放。**为 null 时影响面不可用**（见 ADR-0011）。 */
     private final java.sql.Connection auditConn;
     private final String defaultDialect;
+    /** 本体存储 —— 与模型同库（ADR-0014）。 */
+    private final OntologyStore ontologies;
+    /** 当前生效的本体。本体发布后刷新。 */
+    private volatile com.cairn.ontology.Ontology activeOntology =
+            com.cairn.ontology.Ontology.empty();
 
     private ModelAdminServer(ModelStore store, HttpServer server,
                              java.sql.Connection auditConn, String defaultDialect) {
@@ -70,6 +75,12 @@ public final class ModelAdminServer {
         this.server = server;
         this.auditConn = auditConn;
         this.defaultDialect = defaultDialect;
+        this.ontologies = new OntologyStore(store.connection());
+    }
+
+    /** 注入当前生效的本体。启动时与本体发布后调用。 */
+    public void setActiveOntology(com.cairn.ontology.Ontology o) {
+        this.activeOntology = o == null ? com.cairn.ontology.Ontology.empty() : o;
     }
 
     public static ModelAdminServer start(int port, ModelStore store) throws IOException, SQLException {
@@ -185,6 +196,67 @@ public final class ModelAdminServer {
     private void route(HttpExchange ex) throws IOException, SQLException {
         String path = ex.getRequestURI().getPath();
         String method = ex.getRequestMethod();
+
+        // 概念列表：编辑器辅助用（ADR-0014）
+        if (path.equals("/admin/concepts")) {
+            if ("GET".equals(method)) {
+                listConcepts(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // 本体 CRUD
+        if (path.equals("/admin/ontologies")) {
+            if ("GET".equals(method)) {
+                listOntologies(ex);
+            } else if ("POST".equals(method)) {
+                createOntology(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.of()));
+            }
+            return;
+        }
+
+        if (path.matches("/admin/ontologies/[^/]+/versions")) {
+            String name = path.split("/")[3];
+            if ("GET".equals(method)) {
+                listOntologyVersions(ex, name);
+            } else if ("POST".equals(method)) {
+                createOntologyDraft(ex, name);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.of()));
+            }
+            return;
+        }
+
+        if (path.startsWith("/admin/ontology-versions/")) {
+            String[] parts = path.substring("/admin/ontology-versions/".length()).split("/");
+            long id;
+            try {
+                id = Long.parseLong(parts[0]);
+            } catch (NumberFormatException e) {
+                respond(ex, 400, error("bad_request", "版本 id 不是数字", java.util.Map.of()));
+                return;
+            }
+            String action = parts.length > 1 ? parts[1] : "";
+            switch (action) {
+                case "" -> {
+                    if ("GET".equals(method)) {
+                        getOntologyVersion(ex, id);
+                    } else if ("PUT".equals(method)) {
+                        updateOntologyDraft(ex, id);
+                    } else {
+                        respond(ex, 405, error("method", "只支持 GET / PUT", java.util.Map.of()));
+                    }
+                }
+                case "publish" -> publishOntology(ex, id);
+                default -> respond(ex, 404,
+                        error("not_found", "未知操作：" + action, java.util.Map.of()));
+            }
+            return;
+        }
 
         if (path.equals("/admin/models")) {
             if ("GET".equals(method)) {
@@ -355,6 +427,142 @@ public final class ModelAdminServer {
         o.put("updatedBy", v.updatedBy());
         o.put("doc", v.doc());
         return o;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 本体（ADR-0014）
+    // ────────────────────────────────────────────────────────
+
+    private void listOntologies(HttpExchange ex) throws IOException, SQLException {
+        ObjectNode out = JSON.createObjectNode();
+        ArrayNode arr = out.putArray("ontologies");
+        for (var o : ontologies.list()) {
+            ObjectNode n = arr.addObject();
+            n.put("id", o.id());
+            n.put("name", o.name());
+            n.put("description", o.description());
+            var pub = ontologies.published(o.id());
+            n.put("published", pub.isPresent());
+            pub.ifPresent(v -> {
+                n.put("publishedVersion", v.versionNo());
+                n.put("publishedVersionId", v.id());
+            });
+        }
+        respond(ex, 200, out);
+    }
+
+    private void createOntology(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        long id = ontologies.create(text(body, "name"), textOr(body, "description", null));
+        respond(ex, 201, java.util.Map.<String, Object>of("id", id));
+    }
+
+    private void listOntologyVersions(HttpExchange ex, String name)
+            throws IOException, SQLException {
+        var o = ontologies.findByName(name).orElse(null);
+        if (o == null) {
+            respond(ex, 404, error("not_found", "本体不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("ontologyId", o.id());
+        out.put("ontologyName", o.name());
+        ArrayNode arr = out.putArray("versions");
+        for (var v : ontologies.versions(o.id())) {
+            ObjectNode n = arr.addObject();
+            n.put("id", v.id());
+            n.put("versionNo", v.versionNo());
+            n.put("status", v.status().name());
+            n.put("rev", v.rev());
+            n.put("createdBy", v.createdBy());
+            n.put("updatedBy", v.updatedBy());
+        }
+        respond(ex, 200, out);
+    }
+
+    private void createOntologyDraft(HttpExchange ex, String name)
+            throws IOException, SQLException {
+        var o = ontologies.findByName(name).orElse(null);
+        if (o == null) {
+            respond(ex, 404, error("not_found", "本体不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        JsonNode body = readBody(ex);
+        var v = ontologies.createDraft(o.id(), text(body, "doc"),
+                textOr(body, "by", "anonymous"));
+        respond(ex, 201, ontologyVersionBody(v));
+    }
+
+    private void getOntologyVersion(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = ontologies.versionById(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "本体版本不存在", java.util.Map.of()));
+            return;
+        }
+        respond(ex, 200, ontologyVersionBody(v));
+    }
+
+    private void updateOntologyDraft(HttpExchange ex, long id) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt() : Integer.MIN_VALUE;
+        var v = ontologies.updateDraft(id, text(body, "doc"), rev,
+                textOr(body, "by", "anonymous"));
+        respond(ex, 200, ontologyVersionBody(v));
+    }
+
+    private void publishOntology(HttpExchange ex, long id) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        ontologies.publish(id, textOr(body, "by", "anonymous"));
+        var v = ontologies.versionById(id).orElseThrow();
+        // 刷新生效本体 —— 不刷的话发布了也没生效，而用户以为生效了。
+        // 那正是「看起来正常但实际没变」的失败模式。
+        try {
+            activeOntology = OntologyStore.toOntology(v.doc());
+            log.info("本体已生效：v{}（{} 个概念，{} 个有子类型）",
+                    v.versionNo(), activeOntology.concepts().size(),
+                    activeOntology.conceptsWithChildren());
+        } catch (RuntimeException e) {
+            log.error("本体发布后解析失败：{}", e.getMessage(), e);
+        }
+        respond(ex, 200, ontologyVersionBody(v));
+    }
+
+    private ObjectNode ontologyVersionBody(OntologyStore.OntologyVersion v) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("id", v.id());
+        o.put("ontologyId", v.ontologyId());
+        o.put("versionNo", v.versionNo());
+        o.put("status", v.status().name());
+        o.put("rev", v.rev());
+        o.put("createdBy", v.createdBy());
+        o.put("updatedBy", v.updatedBy());
+        o.put("doc", v.doc());
+        return o;
+    }
+
+    /**
+     * 概念列表 —— 编辑器做下拉与层级展示用。
+     *
+     * <p>没配本体时返回空数组而非错误：**那是合法状态**，
+     * 只是概念归属功能用不了。
+     */
+    private void listConcepts(HttpExchange ex) throws IOException {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("ontologyName", activeOntology.name());
+        out.put("empty", activeOntology.concepts().isEmpty());
+        ArrayNode arr = out.putArray("concepts");
+        for (var c : activeOntology.conceptInfos()) {
+            ObjectNode n = arr.addObject();
+            n.put("concept", c.concept());
+            n.put("type", c.type());
+            ArrayNode parents = n.putArray("parents");
+            c.parents().forEach(parents::add);
+            ArrayNode children = n.putArray("children");
+            c.children().forEach(children::add);
+            ArrayNode requires = n.putArray("requires");
+            c.requires().forEach(requires::add);
+        }
+        respond(ex, 200, out);
     }
 
     /**

@@ -43,6 +43,16 @@ public final class ModelStore {
         this.conn = conn;
     }
 
+    /**
+     * 底层连接。
+     *
+     * <p>给 {@link OntologyStore} 用 —— 本体与模型同库（ADR-0014），
+     * 共用一个连接比再传一份配置简单。
+     */
+    public Connection connection() {
+        return conn;
+    }
+
     /** 建表。幂等。 */
     public void ensureSchema() throws SQLException, IOException {
         String ddl;

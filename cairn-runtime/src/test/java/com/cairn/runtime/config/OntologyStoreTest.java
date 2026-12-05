@@ -1,0 +1,188 @@
+package com.cairn.runtime.config;
+
+import com.cairn.ontology.Ontology;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 本体存储的测试。见 ADR-0014。
+ *
+ * <p>与 {@link ModelStore} 的规则一致（版本不可变、乐观锁、发布切指针），
+ * 但有它自己的校验：**本体不能有环**。
+ */
+@DisplayName("本体存储")
+class OntologyStoreTest {
+
+    private OntologyStore store;
+
+    private static final String VALID = """
+            name: dept
+            ontology:
+              - {concept: Dept, type: EntityType}
+              - {concept: TechDept, type: EntityType, extends: [Dept]}
+              - {concept: RndDept, type: EntityType, extends: [TechDept]}
+            """;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Connection conn = DriverManager.getConnection(
+                "jdbc:h2:mem:onto" + System.nanoTime()
+                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
+        // 建本体需要的两张表
+        try (Statement s = conn.createStatement()) {
+            s.execute("""
+                    CREATE TABLE cairn_ontology (
+                      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                      name VARCHAR(128) NOT NULL UNIQUE,
+                      description VARCHAR(512),
+                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """);
+            s.execute("""
+                    CREATE TABLE cairn_ontology_version (
+                      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                      ontology_id BIGINT NOT NULL,
+                      version_no INT NOT NULL,
+                      status VARCHAR(16) NOT NULL,
+                      doc LONGTEXT NOT NULL,
+                      rev INT NOT NULL DEFAULT 1,
+                      created_by VARCHAR(128),
+                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      updated_by VARCHAR(128),
+                      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      published_by VARCHAR(128),
+                      published_at TIMESTAMP,
+                      UNIQUE KEY uk_ov (ontology_id, version_no)
+                    )
+                    """);
+        }
+        store = new OntologyStore(conn);
+    }
+
+    @Nested
+    @DisplayName("版本")
+    class Versions {
+
+        @Test
+        @DisplayName("建本体后可以加草稿")
+        void createDraft() throws Exception {
+            long id = store.create("dept", "组织层级");
+            var v = store.createDraft(id, VALID, "alice");
+
+            assertThat(v.status()).isEqualTo(ModelVersion.Status.DRAFT);
+            assertThat(v.versionNo()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("已发布的版本不能改 —— 与模型规则一致")
+        void publishedIsImmutable() throws Exception {
+            long id = store.create("dept", null);
+            var v = store.createDraft(id, VALID, "alice");
+            store.publish(v.id(), "alice");
+
+            assertThatThrownBy(() -> store.updateDraft(v.id(), VALID, 1, "alice"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("不可变");
+        }
+
+        @Test
+        @DisplayName("发布新版本时旧的转 ARCHIVED")
+        void oldArchived() throws Exception {
+            long id = store.create("dept", null);
+            var v1 = store.createDraft(id, VALID, "a");
+            store.publish(v1.id(), "a");
+            var v2 = store.createDraft(id, VALID, "b");
+            store.publish(v2.id(), "b");
+
+            assertThat(store.versionById(v1.id()).orElseThrow().status())
+                    .isEqualTo(ModelVersion.Status.ARCHIVED);
+            assertThat(store.published(id).orElseThrow().id()).isEqualTo(v2.id());
+        }
+
+        @Test
+        @DisplayName("乐观锁：rev 不匹配冲突")
+        void optimisticLock() throws Exception {
+            long id = store.create("dept", null);
+            var v = store.createDraft(id, VALID, "alice");
+            store.updateDraft(v.id(), VALID, v.rev(), "alice");
+
+            assertThatThrownBy(() -> store.updateDraft(v.id(), VALID, v.rev(), "bob"))
+                    .isInstanceOf(ModelStore.ConflictException.class);
+        }
+    }
+
+    @Nested
+    @DisplayName("校验：本体不能有环")
+    class CycleValidation {
+
+        @Test
+        @DisplayName("存草稿时就拒绝带环的本体")
+        void cycleRejectedOnCreate() throws Exception {
+            long id = store.create("dept", null);
+
+            assertThatThrownBy(() -> store.createDraft(id, """
+                    name: cyclic
+                    ontology:
+                      - {concept: A, type: EntityType, extends: [B]}
+                      - {concept: B, type: EntityType, extends: [A]}
+                    """, "alice"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("环");
+        }
+
+        @Test
+        @DisplayName("解析不了的本体拒绝")
+        void invalidRejected() throws Exception {
+            long id = store.create("dept", null);
+
+            assertThatThrownBy(() -> store.createDraft(id, "not: a: valid", "alice"))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("能加载的本体可以通过校验")
+        void validPasses() {
+            var o = OntologyStore.validate(VALID);
+            assertThat(o.closureOf("Dept"))
+                    .containsExactlyInAnyOrder("Dept", "TechDept", "RndDept");
+        }
+    }
+
+    @Nested
+    @DisplayName("数据库操作")
+    class StorageDetails {
+
+        @Test
+        @DisplayName("本体名限 ASCII —— 它进 URL")
+        void asciiName() throws Exception {
+            assertThatThrownBy(() -> store.create("本体", null))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("重名被拒绝")
+        void duplicateName() throws Exception {
+            store.create("dept", null);
+            assertThatThrownBy(() -> store.create("dept", null))
+                    .isInstanceOf(java.sql.SQLIntegrityConstraintViolationException.class);
+        }
+
+        @Test
+        @DisplayName("没有草稿时 published 为空")
+        void noPublishedInitially() throws Exception {
+            long id = store.create("dept", null);
+            store.createDraft(id, VALID, "a");
+
+            assertThat(store.published(id)).isEmpty();
+        }
+    }
+}

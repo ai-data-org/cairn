@@ -118,6 +118,35 @@ public final class Ontology implements com.cairn.spec.ir.ConceptClosure {
         return graph.allConcepts();
     }
 
+    /**
+     * 概念的完整信息，供编辑器做下拉与层级展示。
+     *
+     * @param concept  概念名
+     * @param type     EntityType / ValueType
+     * @param parents  直接父概念
+     * @param children 直接子概念
+     * @param requires 自身声明的约束
+     */
+    public record ConceptInfo(String concept, String type, List<String> parents,
+                              Set<String> children, List<String> requires) {
+    }
+
+    /** 全部概念及其关系。编辑器用它渲染下拉与层级。 */
+    public List<ConceptInfo> conceptInfos() {
+        return graph.allConcepts().stream()
+                .map(n -> {
+                    var node = graph.node(n);
+                    return new ConceptInfo(
+                            n,
+                            node == null ? "EntityType" : node.type(),
+                            node == null ? List.of() : node.parents(),
+                            node == null ? Set.of() : node.children(),
+                            node == null ? List.of() : node.requires());
+                })
+                .sorted(java.util.Comparator.comparing(ConceptInfo::concept))
+                .toList();
+    }
+
     /** 有子概念的概念数量。用于诊断 —— 「这个本体真的建起层级了吗」。 */
     public int conceptsWithChildren() {
         return (int) graph.allConcepts().stream()

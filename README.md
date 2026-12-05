@@ -216,6 +216,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
 - [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
+- [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 
 ## 本体层
 
@@ -246,6 +247,10 @@ export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
 
 这版**不做**递归派生（`derived_by`）与 `identify_by`：三方言的递归 CTE 语义不一致，
 做一半会在某个库上静默返回错误闭包（ADR-0013）。
+
+本体可以在配置台的「本体」页编辑、按版本发布（ADR-0014）。发布后：
+- 模型详情页显示每个声明概念的字段**是否真的生效**
+- 「声明了但本体里没有」会标红 —— 那是静默失效，比没声明更危险
 
 ## 配置管理台
 

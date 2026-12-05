@@ -28,7 +28,10 @@
         <span class="wordmark">Cairn</span>
         <span class="meta mono">CONFIG</span>
       </div>
-      <a class="link" href="/console/models">模型</a>
+      <nav class="links" aria-label="配置台导航">
+        <a class="link" href="/console/models">模型</a>
+        <a class="link" href="/console/ontologies">本体</a>
+      </nav>
     </header>
 
     <main class="content">
@@ -86,8 +89,13 @@
   color: var(--ink-faint);
 }
 
-.link {
+.links {
+  display: flex;
+  gap: var(--space-4);
   margin-left: auto;
+}
+
+.link {
   font-size: var(--text-sm);
   color: var(--ink-soft);
   text-decoration: none;
