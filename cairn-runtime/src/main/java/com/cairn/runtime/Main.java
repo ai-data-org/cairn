@@ -49,12 +49,18 @@ public final class Main {
         //
         //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD
         //   CAIRN_JDBC_DIALECT（默认 postgresql）
-        var sources = dataSourcesFromEnv(model);
+        com.cairn.exec.DataSources sources = dataSourcesFromEnv(model);
         var runner = sources.isEmpty() ? null
                 : new com.cairn.exec.QueryRunner(sources);
         if (runner == null) {
             System.err.println("[cairn] 未配置数据源（CAIRN_JDBC_URL），"
                     + "/query 将返回 503，只能用 /compile。");
+        }
+
+        var audit = auditFromEnv();
+        if (audit == null) {
+            System.err.println("[cairn] 未配置审计库（CAIRN_AUDIT_JDBC_URL），"
+                    + "审计只打到 stderr，无法查询。");
         }
 
         var policy = open ? Policies.open() : Policies.denyAll();
@@ -68,8 +74,54 @@ public final class Main {
                 + "（" + model.datasets().size() + " 张表 / "
                 + model.metrics().size() + " 个指标）");
 
-        CairnServer.start(port, model, policy, runner);
+        // 池要能被服务关掉。静态类型是 DataSources，运行时才知道是不是池 ——
+        // 显式判一次，而不是把类型放宽成 AutoCloseable 到处传。
+        java.lang.AutoCloseable pool =
+                sources instanceof com.cairn.exec.HikariPooledDataSources p ? p : null;
+
+        CairnServer.start(port, model, policy, runner,
+                audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
+                pool);
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
+    }
+
+    /**
+     * 从环境变量建审计。
+     *
+     * <p>审计库与业务库分开：<b>不要写进业务库</b>。
+     * 理由（ADR-0009 的另一面）：审计表如果和业务表在同一个库，
+     * 一个 SQL 注入或误操作就能同时改业务数据与审计痕迹。
+     *
+     * <pre>
+     *   CAIRN_AUDIT_JDBC_URL / CAIRN_AUDIT_JDBC_USER / CAIRN_AUDIT_JDBC_PASSWORD
+     *   CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card,email
+     * </pre>
+     */
+    private static com.cairn.runtime.audit.AuditSink auditFromEnv() {
+        String url = System.getenv("CAIRN_AUDIT_JDBC_URL");
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String user = System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_USER", "");
+        String pass = System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_PASSWORD", "");
+        String sensitive = System.getenv().getOrDefault("CAIRN_AUDIT_SENSITIVE_FIELDS", "");
+        java.util.Set<String> fields = java.util.Arrays.stream(sensitive.split(","))
+                .map(String::trim).filter(s -> !s.isEmpty())
+                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+
+        try {
+            var conn = java.sql.DriverManager.getConnection(url, user, pass);
+            var sink = new com.cairn.runtime.audit.JdbcAuditSink(conn, fields);
+            sink.ensureTable();
+            System.err.println("[cairn] 审计库已连接，脱敏字段:" + fields);
+            return sink;
+        } catch (java.sql.SQLException e) {
+            // 审计库连不上时**不能静默降级成 stderr 就完事** ——
+            // 运维以为有审计，其实没有。明确报错，让人修。
+            System.err.println("[cairn] 审计库连接失败:" + e.getMessage());
+            System.err.println("[cairn] 本次以 stderr 审计运行 —— 不可查询，请尽快修复。");
+            return com.cairn.runtime.audit.AuditSink.stderr();
+        }
     }
 
     /**
@@ -85,6 +137,7 @@ public final class Main {
         if (url == null || url.isBlank()) {
             return new com.cairn.exec.DataSources(java.util.List.of());
         }
+        // 见下方 return：有 URL 时返回 HikariPooledDataSources（它是 AutoCloseable）
         var dialect = com.cairn.spec.emit.SqlDialect.of(
                 System.getenv().getOrDefault("CAIRN_JDBC_DIALECT", "postgresql"));
         String user = System.getenv().getOrDefault("CAIRN_JDBC_USER", "");
@@ -97,10 +150,10 @@ public final class Main {
             names.add(com.cairn.exec.DataSourceConfig.datasourceOf(d.source()));
         }
         var configs = names.stream()
-                .map(n -> new com.cairn.exec.DataSourceConfig(n, dialect, url, user, pass, 4))
+                .map(n -> new com.cairn.exec.DataSourceConfig(n, dialect, url, user, pass, 8))
                 .toList();
-        System.err.println("[cairn] 数据源:" + names + "（" + dialect.name() + "）");
-        return new com.cairn.exec.DataSources(configs);
+        System.err.println("[cairn] 数据源:" + names + "（" + dialect.name() + "，连接池 8）");
+        return new com.cairn.exec.HikariPooledDataSources(configs);
     }
 
     private static void usage() {
@@ -111,6 +164,14 @@ public final class Main {
                   cairn serve <model.yaml> [--port 8080] [--open]
 
                   --open   全放行策略（仅本地开发）。不加则默认全拒。
+
+                环境变量:
+                  CAIRN_JDBC_URL / USER / PASSWORD / DIALECT
+                            业务库。配了才能用 /query
+                  CAIRN_AUDIT_JDBC_URL / USER / PASSWORD
+                            审计库（**不要与业务库同一个**）
+                  CAIRN_AUDIT_SENSITIVE_FIELDS
+                            逗号分隔。这些字段的筛选值在审计里脱敏
                 """);
     }
 }

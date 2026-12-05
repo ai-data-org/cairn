@@ -26,8 +26,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>见 ADR-0008：调用方不能指定数据源。模型里出现了未配置的 source 前缀时，
  * 返回错误而不是「回落到默认数据源」—— 回落会让一个配置错误
  * 变成「查了另一张库」，而那种错误的数据看起来完全正常。
+ *
+ * <h2>不是 final</h2>
+ *
+ * <p>{@link HikariPooledDataSources} 继承它来换掉
+ * {@link #connect(DataSourceConfig)}。生产用池化版本，测试可以用这个直连版。
  */
-public final class DataSources {
+public class DataSources {
 
     private final Map<String, DataSourceConfig> configs;
 

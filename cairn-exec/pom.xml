@@ -19,6 +19,20 @@
       <groupId>com.cairn</groupId>
       <artifactId>cairn-spec</artifactId>
     </dependency>
+    <!--
+      连接池。DataSources 默认是每次 DriverManager.getConnection ——
+      那在并发下会打爆数据库。HikariPooledDataSources 用这个。
+
+      选 HikariCP 而不是自己写：连接池的正确性（失效检测、泄漏回收、
+      超时淘汰）比看上去难得多，而写错的表现是「静默返回旧连接上的数据」
+      或「连接不释放」—— 都是难查的问题。
+    -->
+    <dependency>
+      <groupId>com.zaxxer</groupId>
+      <artifactId>HikariCP</artifactId>
+      <version>7.0.2</version>
+    </dependency>
+
     <!-- H2 只用于本地快速测试，不进运行时 -->
     <dependency>
       <groupId>com.h2database</groupId>

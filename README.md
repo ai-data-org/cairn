@@ -142,6 +142,16 @@ export CAIRN_JDBC_PASSWORD=...
 `/query` **只接受指标 + 维度 + 筛选，不接受任意 SQL** ——
 留一个 SQL 旁路会让基数判定与行级权限同时失效（ADR-0008）。
 
+连接用 HikariCP 池化。审计可选，配了就写库：
+
+```bash
+export CAIRN_AUDIT_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_audit'  # 不要与业务库同一个
+export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=...
+export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值在审计里脱敏
+```
+
+审计记录**查询意图与执行事实，不记录返回数据**（ADR-0009）。
+
 本地开发用 `--open`，生产需自己实现策略：
 
 ```bash
@@ -175,6 +185,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
 - [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
 - [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
+- [ADR 0009](docs/decisions/0009-audit-intent-not-results.md) —— 审计为什么只记意图不记数据
 
 ## 许可
 

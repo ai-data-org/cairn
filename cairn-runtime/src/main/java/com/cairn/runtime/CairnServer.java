@@ -10,7 +10,7 @@ import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.ir.TimeGrain;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.CompileResult;
-import com.cairn.spec.plan.RejectionReason;
+import com.cairn.runtime.audit.AuditRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -70,13 +70,21 @@ public final class CairnServer {
      * 没配数据源的服务只能编译，不能执行。见 ADR-0008。
      */
     private final com.cairn.exec.QueryRunner runner;
+    /** 审计。默认 noop —— 不配就是没有，不会因为「忘了配」而假装有。 */
+    private final com.cairn.runtime.audit.AuditSink audit;
+    /** 数据源池，服务停止时要关。可能为 null。 */
+    private final AutoCloseable poolToClose;
 
     private CairnServer(SemanticModel model, AccessPolicy policy, HttpServer server,
-                        com.cairn.exec.QueryRunner runner) {
+                        com.cairn.exec.QueryRunner runner,
+                        com.cairn.runtime.audit.AuditSink audit,
+                        AutoCloseable poolToClose) {
         this.model = model;
         this.policy = policy;
         this.server = server;
         this.runner = runner;
+        this.audit = audit;
+        this.poolToClose = poolToClose;
     }
 
     /**
@@ -100,8 +108,26 @@ public final class CairnServer {
     public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
                                     com.cairn.exec.QueryRunner runner)
             throws IOException {
+        return start(port, model, policy, runner,
+                com.cairn.runtime.audit.AuditSink.noop(), null);
+    }
+
+    /**
+     * 起服务，带审计与可关闭的资源。
+     *
+     * @param audit       审计写入器。**为 null 时用 noop** ——
+     *                    不配就是没有审计，不假装有
+     * @param poolToClose 服务停止时要关的资源（连接池）。可为 null
+     */
+    public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
+                                    com.cairn.exec.QueryRunner runner,
+                                    com.cairn.runtime.audit.AuditSink audit,
+                                    AutoCloseable poolToClose)
+            throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
-        CairnServer s = new CairnServer(model, policy, http, runner);
+        CairnServer s = new CairnServer(model, policy, http, runner,
+                audit == null ? com.cairn.runtime.audit.AuditSink.noop() : audit,
+                poolToClose);
 
         http.createContext("/health", s::handleHealth);
         http.createContext("/compile", s::handleCompile);
@@ -134,6 +160,15 @@ public final class CairnServer {
 
     public void stop() {
         server.stop(0);
+        // 关连接池。**必须关** —— 不关的话那些连接会一直挂在数据库上，
+        // 直到被服务端超时踢掉。重启几次之后数据库的连接数就翻倍了。
+        if (poolToClose != null) {
+            try {
+                poolToClose.close();
+            } catch (Exception e) {
+                System.err.println("[cairn] 关闭连接池失败:" + e.getMessage());
+            }
+        }
     }
 
     // ────────────────────────────────────────────────────────
@@ -173,6 +208,8 @@ public final class CairnServer {
         }
 
         Principal who = principalFrom(ex);
+        String traceId = newTraceId();
+        long start = System.nanoTime();
 
         CompileResult result;
         try {
@@ -182,15 +219,22 @@ public final class CairnServer {
             // 记下来，但对调用方只说「内部错误」，不暴露堆栈。
             System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
             e.printStackTrace();
+            auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query, null, null,
+                    null, null, false, elapsedMs(start), "编译内部错误");
             respond(ex, 500, error("internal", "编译内部错误"));
             return;
         }
 
         if (result instanceof CompileResult.Compiled c) {
+            auditRecord(traceId, who, AuditRecord.Outcome.COMPILED, query,
+                    c.sql(), c.params(), null, null, false, elapsedMs(start), null);
             respond(ex, 200, compiledBody(c));
         } else {
             var r = (CompileResult.Rejected) result;
             // 拒绝不是 5xx —— 它是正常结果。用 422 与「请求格式错」区分开。
+            auditRecord(traceId, who, AuditRecord.Outcome.REJECTED, query,
+                    null, null, r.primaryReason().name(), null, false,
+                    elapsedMs(start), null);
             respond(ex, 422, rejectedBody(r));
         }
     }
@@ -232,17 +276,25 @@ public final class CairnServer {
         }
 
         Principal who = principalFrom(ex);
+        String traceId = newTraceId();
+        long start = System.nanoTime();
+
         CompileResult result;
         try {
             result = Cairn.compile(model, query, dialect, policy, who);
         } catch (RuntimeException e) {
             System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
             e.printStackTrace();
+            auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query, null, null,
+                    null, null, false, elapsedMs(start), "编译内部错误");
             respond(ex, 500, error("internal", "编译内部错误"));
             return;
         }
 
         if (result instanceof CompileResult.Rejected r) {
+            auditRecord(traceId, who, AuditRecord.Outcome.REJECTED, query,
+                    null, null, r.primaryReason().name(), null, false,
+                    elapsedMs(start), null);
             respond(ex, 422, rejectedBody(r));
             return;
         }
@@ -251,18 +303,64 @@ public final class CairnServer {
         try {
             var outcome = runner.run(model, compiled.executionPlan(),
                     compiled.sql(), compiled.params());
+            auditRecord(traceId, who, AuditRecord.Outcome.EXECUTED, query,
+                    compiled.sql(), compiled.params(), null,
+                    outcome.rowCount(), outcome.truncated(),
+                    elapsedMs(start), null);
             respond(ex, 200, queryBody(compiled, outcome));
         } catch (com.cairn.exec.DataSources.UnknownDatasourceException e) {
             // 模型引用了未配置的数据源 —— 是配置问题，不是调用方的错
+            auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query,
+                    compiled.sql(), compiled.params(), null, null, false,
+                    elapsedMs(start), "数据源未配置");
             respond(ex, 500, error("datasource_missing", e.getMessage()));
         } catch (IllegalStateException e) {
             // 跨库查询等不支持的情况
+            auditRecord(traceId, who, AuditRecord.Outcome.REJECTED, query,
+                    compiled.sql(), compiled.params(), "UNSUPPORTED", null, false,
+                    elapsedMs(start), e.getMessage());
             respond(ex, 400, error("unsupported", e.getMessage()));
         } catch (java.sql.SQLException e) {
             // 执行失败。**不把驱动原始错误直接吐出去** ——
             // 它可能含表名、列名、甚至连接串片段。
             System.err.println("[cairn] 执行失败 principal=" + who.userId() + ":" + e.getMessage());
+            auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query,
+                    compiled.sql(), compiled.params(), null, null, false,
+                    elapsedMs(start), "执行失败");
             respond(ex, 500, error("execution_failed", "查询执行失败"));
+        }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 审计
+    // ────────────────────────────────────────────────────────
+
+    private static String newTraceId() {
+        return java.util.UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    /**
+     * 记一条审计。**不抛异常** —— 见 ADR-0009：
+     * 审计写失败不该让一次正常的查询返回 500。
+     */
+    private void auditRecord(String traceId, Principal who, AuditRecord.Outcome outcome,
+                             com.cairn.spec.ir.MetricQuery query, String sql,
+                             java.util.List<Object> params, String reason,
+                             Integer rowCount, boolean truncated, long elapsedMs,
+                             String error) {
+        try {
+            audit.record(new AuditRecord(
+                    traceId, java.time.Instant.now(), who.userId(), who.roles(),
+                    outcome, reason,
+                    query == null ? null : AuditRecord.QueryIntent.of(query),
+                    sql, params, rowCount, truncated, elapsedMs, error));
+        } catch (RuntimeException e) {
+            // 连构造记录都失败了 —— 这是 bug，不是审计库的问题
+            System.err.println("[AUDIT-FAIL] 构造审计记录失败 trace=" + traceId + ":" + e);
         }
     }
 

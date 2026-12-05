@@ -35,5 +35,12 @@
       驱动由 cairn-exec 以 runtime scope 传递过来，这里不重复声明。
       test 场景能连库是因为 runtime scope 对测试也可见。
     -->
+    <!-- 审计测试用 H2 内存库：审计写入是纯 SQL，不涉及方言特性 -->
+    <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
+      <version>2.4.240</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 </project>
