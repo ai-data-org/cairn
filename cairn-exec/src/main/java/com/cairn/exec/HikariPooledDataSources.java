@@ -54,23 +54,13 @@ public final class HikariPooledDataSources extends DataSources implements AutoCl
         h.setJdbcUrl(c.jdbcUrl());
         h.setUsername(c.username());
         h.setPassword(c.password());
-        h.setMaximumPoolSize(c.maxPoolSize());
-
-        // 拿不到连接时最多等 10 秒。默认是 30 秒 ——
-        // 对一个 HTTP 请求来说，等 30 秒再报错比立刻报错更糟：
-        // 调用方早就超时了，而连接还占着。
-        h.setConnectionTimeout(10_000);
-
-        // 空闲连接 10 分钟后释放。太短会让池频繁重建连接，
-        // 太长会在数据库侧堆积空闲连接。
-        h.setIdleTimeout(600_000);
-
-        // 连接最大存活 30 分钟。**必须有上限** ——
-        // 数据库侧重启或改配置后，老连接会静默失效，
-        // 而有存活上限的话池会主动换掉它们。
-        h.setMaxLifetime(1_800_000);
-
-        // 启动时不验证所有连接（快），但取连接时会验证（正确）。
+        // 参数全部来自配置，不再写死。原因见 DataSourceConfig.PoolSettings。
+        var ps = c.pool();
+        h.setMaximumPoolSize(ps.maxPoolSize());
+        h.setMinimumIdle(ps.minIdle());
+        h.setConnectionTimeout(ps.connectionTimeoutMs());
+        h.setIdleTimeout(ps.idleTimeoutMs());
+        h.setMaxLifetime(ps.maxLifetimeMs());
         h.setInitializationFailTimeout(-1);
         return h;
     }
@@ -102,6 +92,33 @@ public final class HikariPooledDataSources extends DataSources implements AutoCl
                     mx == null ? 0 : mx.getThreadsAwaitingConnection()));
         });
         return out;
+    }
+
+    /**
+     * 直接建一个 {@link javax.sql.DataSource}，不经过 DataSources 注册表。
+     *
+     * <p>审计库用它 —— 审计只有一个库，不需要注册表那层间接。
+     * 但**必须同样池化**：审计是同步写的（ADR-0009），
+     * 持有一条连接会让并发写串行化，而连接断了就永久失效。
+     *
+     * @param poolName 池名，出现在 Hikari 的日志里，便于排查
+     */
+    public static HikariDataSource pooled(String poolName, String jdbcUrl,
+                                          String username, String password,
+                                          DataSourceConfig.PoolSettings settings) {
+        HikariConfig h = new HikariConfig();
+        h.setPoolName(poolName);
+        h.setJdbcUrl(jdbcUrl);
+        h.setUsername(username);
+        h.setPassword(password);
+        h.setMaximumPoolSize(settings.maxPoolSize());
+        h.setMinimumIdle(settings.minIdle());
+        h.setConnectionTimeout(settings.connectionTimeoutMs());
+        h.setIdleTimeout(settings.idleTimeoutMs());
+        h.setMaxLifetime(settings.maxLifetimeMs());
+        // 启动时不验证（快），取连接时验证（正确）
+        h.setInitializationFailTimeout(-1);
+        return new HikariDataSource(h);
     }
 
     /** 池的运行时状态。 */

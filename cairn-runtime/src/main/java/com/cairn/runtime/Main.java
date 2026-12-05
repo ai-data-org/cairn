@@ -79,9 +79,14 @@ public final class Main {
         java.lang.AutoCloseable pool =
                 sources instanceof com.cairn.exec.HikariPooledDataSources p ? p : null;
 
+        // 两个池都要在停止时关。CairnServer 只接受一个，
+        // 所以这里合成一个 —— 关的顺序无所谓，它们是独立的库。
+        var auditPool = audit instanceof ClosableAudit ca ? ca : null;
+        java.lang.AutoCloseable allPools = combine(pool, auditPool);
+
         CairnServer.start(port, model, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
-                pool);
+                allPools);
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
     }
 
@@ -110,17 +115,75 @@ public final class Main {
                 .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
 
         try {
-            var conn = java.sql.DriverManager.getConnection(url, user, pass);
-            var sink = new com.cairn.runtime.audit.JdbcAuditSink(conn, fields);
+            // **审计库也池化**。审计是同步写的（ADR-0009），
+            // 持有一条连接会让并发写串行化，而且连接断了就永久失效 ——
+            // 表现是「从某一刻起审计全丢」，且没人发现。
+            //
+            // 审计写入是短事务、低频（每请求一次），池不用大。
+            // 但也不能是 1 —— 那样与单连接无异。
+            var poolSettings = new com.cairn.exec.DataSourceConfig.PoolSettings(
+                    4, 1,
+                    envLong("CAIRN_AUDIT_CONNECTION_TIMEOUT_MS", 5_000),
+                    600_000, 1_800_000);
+            var ds = com.cairn.exec.HikariPooledDataSources.pooled(
+                    "cairn-audit", url, user, pass, poolSettings);
+
+            var sink = new com.cairn.runtime.audit.JdbcAuditSink(ds, fields);
             sink.ensureTable();
-            System.err.println("[cairn] 审计库已连接，脱敏字段:" + fields);
-            return sink;
-        } catch (java.sql.SQLException e) {
+            System.err.println("[cairn] 审计库已连接（池 4），脱敏字段:" + fields);
+            return new ClosableAudit(sink, ds);
+        } catch (RuntimeException | java.sql.SQLException e) {
             // 审计库连不上时**不能静默降级成 stderr 就完事** ——
             // 运维以为有审计，其实没有。明确报错，让人修。
             System.err.println("[cairn] 审计库连接失败:" + e.getMessage());
             System.err.println("[cairn] 本次以 stderr 审计运行 —— 不可查询，请尽快修复。");
             return com.cairn.runtime.audit.AuditSink.stderr();
+        }
+    }
+
+    /** 审计 sink 与它背后的池，服务停止时一起关。 */
+    private record ClosableAudit(com.cairn.runtime.audit.AuditSink sink,
+                                 java.lang.AutoCloseable pool)
+            implements com.cairn.runtime.audit.AuditSink, java.lang.AutoCloseable {
+        @Override
+        public void record(com.cairn.runtime.audit.AuditRecord r) {
+            sink.record(r);
+        }
+
+        @Override
+        public void close() throws Exception {
+            pool.close();
+        }
+    }
+
+    /** 把两个可关闭资源合成一个。任一为 null 时返回另一个。 */
+    private static java.lang.AutoCloseable combine(java.lang.AutoCloseable a,
+                                                   java.lang.AutoCloseable b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return () -> {
+            try {
+                a.close();
+            } finally {
+                b.close();
+            }
+        };
+    }
+
+    private static long envLong(String key, long fallback) {
+        String v = System.getenv(key);
+        if (v == null || v.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(v.trim());
+        } catch (NumberFormatException e) {
+            System.err.println("[cairn] 环境变量 " + key + " 不是数字，用默认值 " + fallback);
+            return fallback;
         }
     }
 
@@ -149,10 +212,21 @@ public final class Main {
         for (var d : model.datasets().values()) {
             names.add(com.cairn.exec.DataSourceConfig.datasourceOf(d.source()));
         }
+        // 池参数从环境变量读 —— 合适的值取决于「几个应用实例 +
+        // 数据库能承受多少连接」，那不是引擎能猜的。
+        var poolSettings = new com.cairn.exec.DataSourceConfig.PoolSettings(
+                (int) envLong("CAIRN_POOL_SIZE", 10),
+                (int) envLong("CAIRN_POOL_MIN_IDLE", 2),
+                envLong("CAIRN_POOL_CONNECTION_TIMEOUT_MS", 10_000),
+                envLong("CAIRN_POOL_IDLE_TIMEOUT_MS", 600_000),
+                envLong("CAIRN_POOL_MAX_LIFETIME_MS", 1_800_000));
+
         var configs = names.stream()
-                .map(n -> new com.cairn.exec.DataSourceConfig(n, dialect, url, user, pass, 8))
+                .map(n -> new com.cairn.exec.DataSourceConfig(
+                        n, dialect, url, user, pass, poolSettings))
                 .toList();
-        System.err.println("[cairn] 数据源:" + names + "（" + dialect.name() + "，连接池 8）");
+        System.err.println("[cairn] 数据源:" + names + "（" + dialect.name()
+                + "，池 " + poolSettings.maxPoolSize() + "）");
         return new com.cairn.exec.HikariPooledDataSources(configs);
     }
 
@@ -172,6 +246,13 @@ public final class Main {
                             审计库（**不要与业务库同一个**）
                   CAIRN_AUDIT_SENSITIVE_FIELDS
                             逗号分隔。这些字段的筛选值在审计里脱敏
+
+                  CAIRN_POOL_SIZE=10                业务库连接池大小
+                  CAIRN_POOL_MIN_IDLE=2
+                  CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
+                  CAIRN_POOL_IDLE_TIMEOUT_MS=600000
+                  CAIRN_POOL_MAX_LIFETIME_MS=1800000
+                  CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000
                 """);
     }
 }

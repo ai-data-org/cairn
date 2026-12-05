@@ -152,6 +152,17 @@ export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值�
 
 审计记录**查询意图与执行事实，不记录返回数据**（ADR-0009）。
 
+连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」：
+
+```bash
+export CAIRN_POOL_SIZE=10                    # 业务库
+export CAIRN_POOL_MIN_IDLE=2
+export CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
+export CAIRN_POOL_IDLE_TIMEOUT_MS=600000
+export CAIRN_POOL_MAX_LIFETIME_MS=1800000
+export CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000  # 审计库（池 4）
+```
+
 本地开发用 `--open`，生产需自己实现策略：
 
 ```bash

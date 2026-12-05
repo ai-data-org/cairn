@@ -26,8 +26,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("审计")
 class AuditTest {
 
-    private static Connection h2() throws Exception {
-        return DriverManager.getConnection("jdbc:h2:mem:audit" + System.nanoTime(), "sa", "");
+    /**
+     * 一个每次返回同一条内存库的 DataSource。
+     *
+     * <p>用 {@code jdbc:h2:mem:name;DB_CLOSE_DELAY=-1} 让库在连接关闭后仍存在 ——
+     * 否则借还连接之间库就没了，表也一起没了。
+     */
+    private static javax.sql.DataSource h2() {
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:audit" + System.nanoTime() + ";DB_CLOSE_DELAY=-1");
+        ds.setUser("sa");
+        return ds;
+    }
+
+    private static Connection open(javax.sql.DataSource ds) throws Exception {
+        return ds.getConnection();
     }
 
     private static AuditRecord record(String trace, String outcome,
@@ -48,8 +61,9 @@ class AuditTest {
         @Test
         @DisplayName("一条记录能写进去，字段都能读回来")
         void writesAndReadsBack() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of());
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of());
                 sink.ensureTable();
                 sink.recordOrThrow(record("t1", "EXECUTED",
                         List.of("customers.region"), List.of("华东")));
@@ -71,8 +85,9 @@ class AuditTest {
         @Test
         @DisplayName("建表是幂等的 —— 服务重启不该失败")
         void ensureTableIsIdempotent() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of());
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of());
                 sink.ensureTable();
                 sink.ensureTable();
                 sink.ensureTable();
@@ -87,8 +102,9 @@ class AuditTest {
         @Test
         @DisplayName("敏感字段的值被替换成 ***")
         void sensitiveFieldMasked() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of("phone"));
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of("phone"));
                 sink.ensureTable();
                 sink.recordOrThrow(record("t2", "EXECUTED",
                         List.of("customers.phone"), List.of("13812345678")));
@@ -106,8 +122,9 @@ class AuditTest {
         @Test
         @DisplayName("非敏感字段保持原值")
         void nonSensitiveKept() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of("phone"));
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of("phone"));
                 sink.ensureTable();
                 sink.recordOrThrow(record("t3", "EXECUTED",
                         List.of("customers.region"), List.of("华东")));
@@ -123,8 +140,9 @@ class AuditTest {
         @Test
         @DisplayName("字段名带 dataset 前缀也能识别出敏感列")
         void qualifiedFieldNameMatches() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of("phone"));
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of("phone"));
                 sink.ensureTable();
                 // customers.phone 的裸名是 phone，也要命中
                 sink.recordOrThrow(record("t4", "EXECUTED",
@@ -141,8 +159,9 @@ class AuditTest {
         @Test
         @DisplayName("参数比字段多时保守脱敏 —— 宁可多脱不可漏")
         void extraParamsMaskedConservatively() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of());
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of());
                 sink.ensureTable();
                 // 只给一个字段名，但有两个参数（例如策略条件也产生了参数）
                 sink.recordOrThrow(record("t5", "EXECUTED",
@@ -166,8 +185,9 @@ class AuditTest {
         @Test
         @DisplayName("表不存在时 record 不抛异常，只报警")
         void recordSwallowsError() throws Exception {
-            try (Connection c = h2()) {
-                var sink = new JdbcAuditSink(c, Set.of());
+            var ds = h2();
+            try (Connection c = open(ds)) {
+                var sink = new JdbcAuditSink(ds, Set.of());
                 // **故意不建表** —— 写入会失败
 
                 // 不抛异常是这条断言的要点：审计失败不该让查询返回 500
@@ -178,10 +198,10 @@ class AuditTest {
         @Test
         @DisplayName("连接已关闭时 record 也不抛")
         void recordSwallowsClosedConnection() throws Exception {
-            Connection c = h2();
-            var sink = new JdbcAuditSink(c, Set.of());
+            var ds = h2();
+            var sink = new JdbcAuditSink(ds, Set.of());
             sink.ensureTable();
-            c.close();
+            // 关一条借来的连接不影响池 —— 池会再给一条
 
             sink.record(record("t7", "EXECUTED", List.of(), List.of()));
         }

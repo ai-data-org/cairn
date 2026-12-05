@@ -11,20 +11,23 @@ import java.util.regex.Pattern;
 /**
  * 写到数据库表的审计。
  *
- * <h2>参数脱敏</h2>
+ * <h2>连接从哪来</h2>
  *
- * <p>参数里可能含敏感值：{@code WHERE phone = '13812345678'}。
- * 即使审计表不存返回数据（ADR-0009），把手机号明文存进审计库
- * 也等于开了一个新的泄露面。
+ * <p>从 {@link javax.sql.DataSource} 按需取 —— 不是持有一条长连接。
  *
- * <p>规则：**字段名**命中脱敏列表时，值替换成 {@code ***}。
- * 只按字段名判断，不按值猜 —— 按值猜（长度、数字形态）会
- * 既漏又误，而漏掉的那次可能正好是关键的那次。
+ * <p>持有一条长连接有三个问题：
+ * <ol>
+ *   <li><b>并发写会串行化。</b>同一个 {@link Connection} 上的
+ *       {@code PreparedStatement} 是阻塞的，高并发时审计成为瓶颈</li>
+ *   <li><b>连接断了就永久失效。</b>数据库重启、网络闪断之后，
+ *       这条连接再也用不了，而代码里没有人会重新建它 ——
+ *       表现是「审计从某一刻起全部丢失」，且没人发现</li>
+ *   <li><b>没法利用连接池的失效检测。</b>池会主动换掉坏连接，
+ *       自己持有的不会</li>
+ * </ol>
  *
- * <h2>建表</h2>
- *
- * <p>{@link #ensureTable()} 幂等。服务启动时调一次。
- * 表结构刻意窄 —— 每行只存意图，不存数据。
+ * @param dataSource 审计库的数据源。**必须是池化的**，
+ *                   否则上面的第 1 个问题依然存在
  */
 public final class JdbcAuditSink implements AuditSink {
 
@@ -64,38 +67,48 @@ public final class JdbcAuditSink implements AuditSink {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private final Connection conn;
+    private final javax.sql.DataSource dataSource;
     private final Set<String> sensitiveFields;
     private final int maxSqlLength;
     private final int maxParamLength;
 
-    public JdbcAuditSink(Connection conn, Set<String> sensitiveFields) {
-        this(conn, sensitiveFields, 8000, 2000);
+    public JdbcAuditSink(javax.sql.DataSource dataSource, Set<String> sensitiveFields) {
+        this(dataSource, sensitiveFields, 8000, 2000);
     }
 
-    public JdbcAuditSink(Connection conn, Set<String> sensitiveFields,
+    public JdbcAuditSink(javax.sql.DataSource dataSource, Set<String> sensitiveFields,
                          int maxSqlLength, int maxParamLength) {
-        this.conn = conn;
+        if (dataSource == null) {
+            throw new IllegalArgumentException("审计数据源不能为空");
+        }
+        this.dataSource = dataSource;
         this.sensitiveFields = sensitiveFields == null ? Set.of() : Set.copyOf(sensitiveFields);
         this.maxSqlLength = maxSqlLength;
         this.maxParamLength = maxParamLength;
     }
 
-    /** 建表。幂等，启动时调一次。 */
+    /**
+     * 建表。幂等，启动时调一次。
+     *
+     * <p>从池里借一条连接建完就还 —— 不占用。
+     */
     public void ensureTable() throws SQLException {
-        try (Statement s = conn.createStatement()) {
+        try (Connection conn = dataSource.getConnection();
+             Statement s = conn.createStatement()) {
             s.execute(DDL);
         }
     }
 
     /**
-     * 写一条。
+     * 写一条，失败时抛 {@link SQLException}。
      *
-     * <p>{@link #recordQuietly} 才是接口要求的不抛异常版本 ——
-     * 这个方法会抛 {@link SQLException}，供调用方在启动期或用例里使用。
+     * <p>供启动期与用例使用。接口要求的 {@link #record} 是吞异常的版本。
      */
     public void recordOrThrow(AuditRecord r) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(INSERT)) {
+        // 借连接 → 写 → 还。连接由池管理生命周期，
+        // 断了池会换一条，不需要这里操心。
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(INSERT)) {
             ps.setString(1, r.traceId());
             ps.setTimestamp(2, java.sql.Timestamp.from(r.at()));
             ps.setString(3, r.userId());
