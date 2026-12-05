@@ -81,13 +81,23 @@ public final class CairnServer {
     /** 本体。空本体表示不启用概念闭包展开（ADR-0013）。 */
     private final com.cairn.ontology.Ontology ontology;
 
+    /**
+     * 请求没写 {@code dialect} 时用的方言。
+     *
+     * <p><b>不能写死 postgresql。</b> 服务连的是 MySQL 数据源、却按 PG 生成
+     * 双引号标识符时，MySQL 会把它当字符串字面量或直接报语法错 ——
+     * 查询全部失败，而错误信息里只看到一段带双引号的 SQL，
+     * 看不出「方言选错了」。
+     */
+    private final SqlDialect defaultDialect;
+
     private CairnServer(com.cairn.runtime.config.ModelProvider modelProvider,
                         AccessPolicy policy, HttpServer server,
                         com.cairn.exec.QueryRunner runner,
                         com.cairn.runtime.audit.AuditSink audit,
                         AutoCloseable poolToClose) {
         this(modelProvider, policy, server, runner, audit, poolToClose,
-                com.cairn.ontology.Ontology.empty());
+                com.cairn.ontology.Ontology.empty(), SqlDialect.POSTGRESQL);
     }
 
     private CairnServer(com.cairn.runtime.config.ModelProvider modelProvider,
@@ -95,9 +105,12 @@ public final class CairnServer {
                         com.cairn.exec.QueryRunner runner,
                         com.cairn.runtime.audit.AuditSink audit,
                         AutoCloseable poolToClose,
-                        com.cairn.ontology.Ontology ontology) {
+                        com.cairn.ontology.Ontology ontology,
+                        SqlDialect defaultDialect) {
         this.ontology = ontology == null
                 ? com.cairn.ontology.Ontology.empty() : ontology;
+        this.defaultDialect = defaultDialect == null
+                ? SqlDialect.POSTGRESQL : defaultDialect;
         this.modelProvider = modelProvider;
         this.policy = policy;
         this.server = server;
@@ -167,10 +180,29 @@ public final class CairnServer {
                                     AutoCloseable poolToClose,
                                     com.cairn.ontology.Ontology ontology)
             throws IOException {
+        return start(port, modelProvider, policy, runner, audit, poolToClose,
+                ontology, SqlDialect.POSTGRESQL);
+    }
+
+    /**
+     * 带本体与默认方言的启动。
+     *
+     * @param defaultDialect 请求没写 {@code dialect} 时用的方言。
+     *                       应当与数据源实际连的库一致 —— 见字段注释
+     */
+    public static CairnServer start(int port,
+                                    com.cairn.runtime.config.ModelProvider modelProvider,
+                                    AccessPolicy policy,
+                                    com.cairn.exec.QueryRunner runner,
+                                    com.cairn.runtime.audit.AuditSink audit,
+                                    AutoCloseable poolToClose,
+                                    com.cairn.ontology.Ontology ontology,
+                                    SqlDialect defaultDialect)
+            throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
         CairnServer s = new CairnServer(modelProvider, policy, http, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.noop() : audit,
-                poolToClose, ontology);
+                poolToClose, ontology, defaultDialect);
 
         http.createContext("/health", s::handleHealth);
         http.createContext("/compile", s::handleCompile);
@@ -247,7 +279,7 @@ public final class CairnServer {
         SqlDialect dialect;
         try {
             query = parseQuery(body);
-            dialect = SqlDialect.of(textOr(body, "dialect", "postgresql"));
+            dialect = SqlDialect.of(textOr(body, "dialect", defaultDialectOf()));
         } catch (IllegalArgumentException e) {
             respond(ex, 400, error("bad_request", e.getMessage()));
             return;
@@ -474,7 +506,7 @@ public final class CairnServer {
 
     /** 服务端配置的唯一数据源方言；多数据源时用请求指定。 */
     private String defaultDialectOf() {
-        return "postgresql";
+        return defaultDialect.name();
     }
 
     private ObjectNode queryBody(CompileResult.Compiled c,
@@ -586,10 +618,40 @@ public final class CairnServer {
     // 解析
     // ────────────────────────────────────────────────────────
 
+    /**
+     * 请求体里允许出现的顶层键。**别的键一律报错。**
+     *
+     * <p>之前多传的键被静默丢弃。实测踩过：给筛选条件写成
+     * {@code {"field": "orders.region", "operator": "EQ", "value": "x", "concept": "Dept"}}，
+     * 心想「按概念筛」。{@code concept} 被丢了，于是 SQL 里是
+     * {@code WHERE region = 'x'} —— 条件照常生效，只是**没有**做闭包展开，
+     * 用户拿到的是全量数据，还以为筛过了。
+     *
+     * <p>这个项目的立身之本是「宁可报错，不出可疑的数」，所以：
+     * 拼错的键、想当然的键，都必须变成 400。
+     */
+    private static final Set<String> QUERY_KEYS = Set.of(
+            "model", "metrics", "groupBy", "filters", "grain", "limit", "dialect");
+
+    private static void rejectUnknownKeys(JsonNode body, Set<String> allowed, String where) {
+        List<String> unknown = new ArrayList<>();
+        body.fieldNames().forEachRemaining(k -> {
+            if (!allowed.contains(k)) {
+                unknown.add(k);
+            }
+        });
+        if (!unknown.isEmpty()) {
+            java.util.Collections.sort(unknown);
+            throw new IllegalArgumentException(
+                    where + "里有不认识的字段：" + unknown + "。允许的字段：" + allowed.stream().sorted().toList());
+        }
+    }
+
     private static MetricQuery parseQuery(JsonNode body) {
         if (body == null || !body.isObject()) {
             throw new IllegalArgumentException("请求体必须是 JSON 对象");
         }
+        rejectUnknownKeys(body, QUERY_KEYS, "请求体");
         List<String> metrics = strings(body.get("metrics"));
         if (metrics.isEmpty()) {
             throw new IllegalArgumentException("metrics 不能为空");
@@ -607,7 +669,14 @@ public final class CairnServer {
         return new MetricQuery(metrics, groupBy, filters, grain, limit);
     }
 
+    /** 筛选条件允许的键。概念闭包是靠 {@code value} 写成概念名触发的，不是靠 {@code concept} 键。 */
+    private static final Set<String> FILTER_KEYS = Set.of("field", "operator", "value");
+
     private static Filter parseFilter(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            throw new IllegalArgumentException("筛选条件必须是 JSON 对象");
+        }
+        rejectUnknownKeys(n, FILTER_KEYS, "筛选条件");
         String field = textOr(n, "field", null);
         String op = textOr(n, "operator", "EQ");
         Filter.Operator operator;

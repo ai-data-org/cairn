@@ -91,7 +91,8 @@ public final class Main {
         if (open) {
             log.warn("--open 使用全放行策略，仅适用于本地开发。");
         } else {
-            log.warn("使用默认的全拒策略。要放行需要自己实现 AccessPolicy。");
+            log.warn("使用默认的全拒策略：所有查询都会返回 FORBIDDEN。"
+                    + "本地试用请加 --open；生产环境应实现自己的 AccessPolicy。");
         }
 
         // 池要能被服务关掉。静态类型是 DataSources，运行时才知道是不是池。
@@ -102,7 +103,7 @@ public final class Main {
 
         CairnServer.start(port, modelProvider, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
-                allPools, ontology);
+                allPools, ontology, datasourceDialect());
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
     }
 
@@ -115,10 +116,12 @@ public final class Main {
     private static void runStoreMode(String[] args) throws Exception {
         int port = 8080;
         int consolePort = 8081;
+        boolean open = false;
         for (int i = 2; i < args.length; i++) {
             switch (args[i]) {
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 case "--console-port" -> consolePort = Integer.parseInt(args[++i]);
+                case "--open" -> open = true;
                 default -> {
                     log.error("未知参数：{}", args[i]);
                     System.exit(64);
@@ -160,8 +163,7 @@ public final class Main {
         }
 
         var admin = com.cairn.runtime.config.ModelAdminServer.start(
-                consolePort, store, auditReadConn,
-                System.getenv().getOrDefault("CAIRN_JDBC_DIALECT", "postgresql"));
+                consolePort, store, auditReadConn, datasourceDialect().name());
 
         // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
         var ontology = loadOntology(store);
@@ -169,7 +171,7 @@ public final class Main {
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）
-        serveWith(port, provider, false, ontology);
+        serveWith(port, provider, open, ontology);
     }
 
     /**
@@ -345,8 +347,7 @@ public final class Main {
             return new com.cairn.exec.DataSources(java.util.List.of());
         }
         // 见下方 return：有 URL 时返回 HikariPooledDataSources（它是 AutoCloseable）
-        var dialect = com.cairn.spec.emit.SqlDialect.of(
-                System.getenv().getOrDefault("CAIRN_JDBC_DIALECT", "postgresql"));
+        var dialect = datasourceDialect();
         String user = System.getenv().getOrDefault("CAIRN_JDBC_USER", "");
         String pass = System.getenv().getOrDefault("CAIRN_JDBC_PASSWORD", "");
 
@@ -369,6 +370,76 @@ public final class Main {
                 .toList();
         log.info("数据源：{}（{}，池 {}）", names, dialect.name(), poolSettings.maxPoolSize());
         return new com.cairn.exec.HikariPooledDataSources(configs);
+    }
+
+    /**
+     * 数据源方言。
+     *
+     * <p><b>默认不再是 postgresql。</b> 之前无论配的是 MySQL 还是 Doris，只要没写
+     * {@code CAIRN_JDBC_DIALECT} 就一律当 PostgreSQL —— 生成的双引号标识符在
+     * MySQL 里是语法错误，而启动日志还打印「postgresql」，看不出问题出在哪。
+     * 现在按 JDBC URL 推断。
+     *
+     * <p>推断不出来时**报错退出**，不落到某个默认值 —— 猜错方言的后果是
+     * 查询全部失败，或者更糟：标识符被宽松模式当字面量，数字还在但不对。
+     */
+    static com.cairn.spec.emit.SqlDialect datasourceDialect() {
+        String configured = System.getenv("CAIRN_JDBC_DIALECT");
+        String url = System.getenv("CAIRN_JDBC_URL");
+        var r = resolveDialect(configured, url);
+        if (r.error() != null) {
+            log.error(r.error());
+            System.exit(64);
+        }
+        if (r.inferred()) {
+            log.info("方言未配置，按 JDBC URL 推断为：{}", r.dialect().name());
+        }
+        return r.dialect();
+    }
+
+    /**
+     * 方言解析结果。{@code inferred} 只用于决定要不要打日志。
+     */
+    record DialectResolution(
+            com.cairn.spec.emit.SqlDialect dialect, boolean inferred, String error) {
+    }
+
+    /**
+     * 方言解析的纯函数版本 —— 好测。
+     *
+     * <p>规则：显式配置优先；没配置按 JDBC URL 前缀推断；推断不出来就报错。
+     *
+     * <p>**最后一步不能落到默认值。** 之前无条件默认 postgresql，
+     * 连 MySQL 数据源都当 PG 处理 —— 生成的 {@code "col"} 在 MySQL 里
+     * 只是字符串字面量，查询全部失败，而日志显示「postgresql」，
+     * 排查的人根本想不到问题在方言上。
+     */
+    static DialectResolution resolveDialect(String configured, String url) {
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return new DialectResolution(
+                        com.cairn.spec.emit.SqlDialect.of(configured), false, null);
+            } catch (IllegalArgumentException e) {
+                return new DialectResolution(null, false, e.getMessage());
+            }
+        }
+        if (url == null || url.isBlank()) {
+            // 没有数据源：方言用不到，给个值让调用方不必判空
+            return new DialectResolution(
+                    com.cairn.spec.emit.SqlDialect.POSTGRESQL, false, null);
+        }
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        String inferred = lower.startsWith("jdbc:mysql:") ? "mysql"
+                : lower.startsWith("jdbc:postgresql:") ? "postgresql"
+                : lower.startsWith("jdbc:doris:") ? "doris"
+                : null;
+        if (inferred == null) {
+            return new DialectResolution(null, false,
+                    "无法从 CAIRN_JDBC_URL 推断方言。"
+                            + "请显式设置 CAIRN_JDBC_DIALECT（mysql / postgresql / doris）");
+        }
+        return new DialectResolution(
+                com.cairn.spec.emit.SqlDialect.of(inferred), true, null);
     }
 
     private static void usage() {

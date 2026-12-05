@@ -155,6 +155,37 @@ class OntologyStoreTest {
             assertThat(o.closureOf("Dept"))
                     .containsExactlyInAnyOrder("Dept", "TechDept", "RndDept");
         }
+
+        @Test
+        @DisplayName("extends 写成标量时，报错要说清「应该是数组」")
+        void scalarExtendsExplained() {
+            // 用户照着「A extends B」的直觉写 `extends: Dept`，
+            // Jackson 抛的是 `Cannot construct instance of java.util.ArrayList`。
+            // 那句话里没有「数组」二字，用户不知道该怎么改。
+            assertThatThrownBy(() -> OntologyStore.validate("""
+                    name: d
+                    ontology:
+                      - {concept: Dept, type: EntityType}
+                      - {concept: TechDept, type: EntityType, extends: Dept}
+                    """))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("数组")
+                    .hasMessageContaining("extends");
+        }
+
+        @Test
+        @DisplayName("报错里不出现 Java 类名")
+        void noJavaClassNames() {
+            assertThatThrownBy(() -> OntologyStore.validate("""
+                    name: d
+                    ontology:
+                      - {concept: TechDept, type: EntityType, extends: Dept}
+                    """))
+                    .as("面向用户的报错不该让人去查 java.util.ArrayList 是什么")
+                    .satisfies(e -> assertThat(e.getMessage())
+                            .doesNotContain("java.util")
+                            .doesNotContain("construct instance"));
+        }
     }
 
     @Nested

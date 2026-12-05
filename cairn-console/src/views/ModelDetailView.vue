@@ -97,6 +97,75 @@ const hasRegressions = computed(
  */
 const concepts = ref<ConceptList | null>(null)
 
+/**
+ * 从文档里解析出「dataset.field → concept」。
+ *
+ * 这是个**简化解析**：按行扫，跟踪当前 dataset 与当前 field。
+ * 不做完整 YAML 解析 —— 前端没有带位置的 YAML 库，
+ * 而完整解析成对象再序列化会丢注释（ADR-0015）。
+ *
+ * 它对格式有假设（块序列、固定的键序），但那正是配置台生成的格式。
+ * 用户手写的怪异格式可能扫不准 —— 那时表单显示不全，
+ * 但**手写 YAML 的方式仍然可用**，不会因此损坏文档。
+ */
+interface FieldConcept {
+  dataset: string
+  field: string
+  concept: string | null
+}
+
+const fieldConcepts = computed<FieldConcept[]>(() => {
+  const out: FieldConcept[] = []
+  let ds: string | null = null
+  let dsIndent = -1
+  let fld: string | null = null
+  let fldIndent = -1
+  let pendingConcept: string | null = null
+
+  const flush = () => {
+    if (ds && fld) out.push({ dataset: ds, field: fld, concept: pendingConcept })
+    fld = null
+    pendingConcept = null
+  }
+
+  for (const raw of doc.value.split('\n')) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue
+    const indent = raw.length - raw.trimStart().length
+    const line = raw.trim()
+
+    // 退出 field 层
+    if (fld && indent <= fldIndent) {
+      flush()
+    }
+    // 退出 dataset 层
+    if (ds && indent <= dsIndent) {
+      flush()
+      ds = null
+      dsIndent = -1
+    }
+
+    const dsName = /^- name:\s*(\S+)/.exec(line)
+    if (dsName && indent <= 4 && !fld) {
+      ds = dsName[1]
+      dsIndent = indent
+      continue
+    }
+    const fName = /^- name:\s*(\S+)/.exec(line)
+    if (ds && fName) {
+      flush()
+      fld = fName[1]
+      fldIndent = indent
+      continue
+    }
+    const c = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(line)
+    if (c && fld) {
+      pendingConcept = c[1]
+    }
+  }
+  flush()
+  return out
+})
+
 const declaredConcepts = computed(() => {
   const out = new Set<string>()
   const re = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/
@@ -119,6 +188,36 @@ const conceptProblems = computed(() => {
         : '本体里没有这个概念 —— 展开不会发生',
     }))
 })
+
+/** 正在改的字段（表单行 key）。用于防重复提交。 */
+const conceptSaving = ref<string | null>(null)
+const conceptError = ref('')
+
+/**
+ * 给某个字段设置概念。**改完填回编辑器，不自动保存。**
+ *
+ * 自动保存会让「点一下下拉」变成一次版本写入 ——
+ * 而用户可能只是试试看下拉里有什么。
+ */
+async function setConcept(row: FieldConcept, concept: string): Promise<void> {
+  if (!current.value || current.value.status !== 'DRAFT') return
+  const key = row.dataset + '.' + row.field
+  conceptSaving.value = key
+  conceptError.value = ''
+  try {
+    const res = await api.editConcepts(current.value.id, [
+      { dataset: row.dataset, field: row.field, concept: concept || null },
+    ])
+    doc.value = res.doc
+    saveOk.value = concept
+      ? `已改「${key}」的概念为 ${concept}，记得保存`
+      : `已清除「${key}」的概念，记得保存`
+  } catch (e: unknown) {
+    conceptError.value = errorMessage(e)
+  } finally {
+    conceptSaving.value = null
+  }
+}
 
 async function loadConcepts(): Promise<void> {
   try {
@@ -205,10 +304,36 @@ async function save(): Promise<void> {
   }
 }
 
+/**
+ * 新草稿的起始内容。空模型必须给模板 —— 空字符串会被后端拒绝，
+ * 而用户看到的是「缺少字段：doc」，没告诉他该写什么。
+ */
+function initialModelDoc(): string {
+  if (current.value?.doc) return current.value.doc
+  if (doc.value.trim()) return doc.value
+  return `version: "0.3.0.dev0"
+name: ${props.name}
+description: 把下面的示例换成你的表与指标
+datasets:
+  - name: orders
+    source: your_schema.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression: {sql: order_id}
+      - name: amount
+        expression: {sql: amount}
+        datatype: Decimal
+    metrics:
+      - name: revenue
+        expression: {sql: SUM(amount)}
+        datatype: Decimal
+`
+}
+
 async function newDraft(): Promise<void> {
   try {
-    const base = current.value?.doc ?? doc.value
-    await api.createDraft(props.name, base, actor.value)
+    await api.createDraft(props.name, initialModelDoc(), actor.value)
     await load()
   } catch (e: unknown) {
     error.value = errorMessage(e)
@@ -274,9 +399,27 @@ function statusLabel(s: string): string {
   return s === 'PUBLISHED' ? '已发布' : s === 'DRAFT' ? '草稿' : '已归档'
 }
 
+/**
+ * 取服务端配置的数据源方言，作为预览的默认值。
+ *
+ * 前端写死 postgresql 时，连 MySQL 的服务会预览出双引号 SQL ——
+ * 贴进库里是语法错，看起来像引擎坏了。
+ *
+ * 取不到就保留原值（后端自己也有一份默认），不因为这里失败而挡住页面。
+ */
+async function loadMeta(): Promise<void> {
+  try {
+    const m = await api.meta()
+    if (m?.dialect) previewDialect.value = m.dialect
+  } catch {
+    /* 代理没配也会走到这 —— 不是用户的问题，静默保留默认值 */
+  }
+}
+
 onMounted(() => {
   load()
   loadConcepts()
+  loadMeta()
 })
 watch(() => props.name, load)
 watch(() => current.value?.id, () => {
@@ -399,52 +542,85 @@ watch(() => current.value?.id, () => {
           aria-label="Ossie 模型文档"
         />
 
-        <!-- 概念归属检查 -->
-        <section v-if="declaredConcepts.length > 0" class="panel" aria-label="概念归属">
+        <!-- 概念归属：表单编辑 -->
+        <section class="panel" aria-label="概念归属">
           <h3 class="panel-title">
             概念归属
             <span class="panel-sub">
-              字段声明了概念 → 筛选自动含子概念
+              选了概念 → 按它筛选时自动含子概念
             </span>
           </h3>
 
           <p v-if="!concepts" class="note note-warn">
-            拉不到概念列表，无法检查概念归属是否生效。
+            拉不到概念列表，无法选择概念。可以继续用手写 YAML 的方式配置。
+          </p>
+          <p v-else-if="concepts.empty" class="note note-warn">
+            <strong>还没有生效的本体。</strong>
+            先去「本体」页建一个并发布，这里才能选概念。
+            现在手写的概念声明不会生效。
           </p>
 
-          <template v-else>
+          <p v-if="conceptError" class="note note-danger" role="alert">{{ conceptError }}</p>
+
+          <template v-if="fieldConcepts.length > 0">
             <p v-if="conceptProblems.length > 0" class="note note-warn">
               <strong>{{ conceptProblems.length }} 个概念不会生效。</strong>
-              字段声明了它们，但当前本体里没有 —— 按这些概念筛选时
-              <strong>不会</strong>包含子概念。
-            </p>
-            <p v-else class="note note-ok">
-              所有声明的概念都在生效本体里，筛选会自动展开子概念。
+              声明了但当前本体里没有 —— 按这些概念筛选时<strong>不会</strong>包含子概念。
             </p>
 
-            <ul class="concept-list">
-              <li
-                v-for="c in declaredConcepts"
-                :key="c"
-                :class="{ bad: conceptProblems.some((p) => p.concept === c) }"
+            <div class="concept-table">
+              <div class="concept-row concept-head">
+                <span>字段</span>
+                <span>概念</span>
+                <span />
+              </div>
+              <div
+                v-for="row in fieldConcepts"
+                :key="row.dataset + '.' + row.field"
+                class="concept-row"
+                :class="{ bad: row.concept && !concepts?.concepts.some((c) => c.concept === row.concept) }"
               >
-                <code class="mono">{{ c }}</code>
-                <span
-                  v-if="!conceptProblems.some((p) => p.concept === c)"
-                  class="concept-detail"
+                <code class="mono concept-field" :title="row.dataset + '.' + row.field">
+                  {{ row.dataset }}.{{ row.field }}
+                </code>
+                <select
+                  class="input concept-select"
+                  :value="row.concept ?? ''"
+                  :disabled="current.status !== 'DRAFT' || conceptSaving === row.dataset + '.' + row.field"
+                  :aria-label="`${row.dataset}.${row.field} 的概念`"
+                  @change="setConcept(row, ($event.target as HTMLSelectElement).value)"
                 >
-                  {{
-                    concepts.concepts.find((x) => x.concept === c)?.children?.length
-                      ? `含 ${concepts.concepts.find((x) => x.concept === c)!.children!.length} 个直接子概念`
-                      : '叶子概念，无子类型'
-                  }}
+                  <option value="">（无）</option>
+                  <option v-for="c in concepts?.concepts ?? []" :key="c.concept" :value="c.concept">
+                    {{ c.concept }}{{ c.children.length ? `（含 ${c.children.length} 个子概念）` : '' }}
+                  </option>
+                  <!-- 当前值不在本体里时也要显示 —— 否则下拉会静默跳回「无」 -->
+                  <option
+                    v-if="row.concept && !concepts?.concepts.some((c) => c.concept === row.concept)"
+                    :value="row.concept"
+                  >
+                    {{ row.concept }}（本体里没有）
+                  </option>
+                </select>
+                <span class="concept-state">
+                  <span v-if="conceptSaving === row.dataset + '.' + row.field" class="dim">改…</span>
+                  <span
+                    v-else-if="row.concept && !concepts?.concepts.some((c) => c.concept === row.concept)"
+                    class="concept-bad"
+                  >不生效</span>
+                  <span v-else-if="row.concept" class="concept-ok">生效</span>
                 </span>
-                <span v-else class="concept-bad">
-                  {{ conceptProblems.find((p) => p.concept === c)?.reason }}
-                </span>
-              </li>
-            </ul>
+              </div>
+            </div>
+
+            <p class="concept-note">
+              改动只更新编辑器里的内容，<strong>需要点保存</strong>才写入版本。
+            </p>
           </template>
+
+          <p v-else class="note">
+            这个模型没有可识别的字段。用「数据集 → 字段」的块格式书写时这里才会列出来。
+          </p>
         </section>
 
         <!-- 预览 -->
@@ -779,47 +955,86 @@ watch(() => current.value?.id, () => {
   font-size: var(--text-xs);
 }
 
-/* ── 概念归属 ──
- * 这块的意义是**暴露静默失效**：声明了但本体里没有的概念，
- * 展开不会发生，而用户以为发生了。所以「坏」的那些必须显眼。
+/* ── 概念归属表单 ──
+ * 核心是**把「声明了但不生效」标出来** —— 那是静默失效：
+ * 用户以为筛选会含子类型，而实际没有。
  */
-.concept-list {
-  margin: var(--space-3) 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--text-sm);
+.concept-table {
+  margin-top: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 
-.concept-list li {
-  display: flex;
-  align-items: baseline;
+.concept-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px 48px;
   gap: var(--space-3);
-  flex-wrap: wrap;
-  padding: var(--space-2) 0;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--line);
 }
 
-.concept-list li:first-child { border-top: none; }
+.concept-row:first-child { border-top: none; }
 
-.concept-list code {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: var(--ink);
+.concept-head {
+  background: var(--surface-sunk);
+  font-size: 0.625rem;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  color: var(--ink-faint);
+  text-transform: uppercase;
 }
 
-.concept-detail {
+.concept-field {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.concept-select {
+  font-size: var(--text-xs);
+  padding: 0.35em 0.5em;
+}
+
+.concept-state {
+  font-size: 0.65rem;
+  text-align: right;
+}
+
+.concept-ok { color: var(--ok-ink); }
+
+/* 声明了但不生效 —— 用危险色。它看起来正常但实际没起作用。 */
+.concept-bad {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
+.concept-row.bad .concept-select {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.concept-note {
+  margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--ink-faint);
 }
 
-/* 声明了但不生效 —— 用危险色，因为它看起来正常但实际没起作用 */
-.concept-bad {
-  font-size: var(--text-xs);
-  color: var(--danger-ink);
-}
+.dim { color: var(--ink-faint); }
 
-.concept-list li.bad code {
-  color: var(--danger-ink);
+@media (max-width: 640px) {
+  .concept-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .concept-head { display: none; }
+
+  .concept-state { text-align: left; }
 }
 
 /* ── 预览 ── */

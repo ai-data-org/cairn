@@ -113,6 +113,15 @@ export interface OntologyVersion {
 }
 
 export const api = {
+  /**
+   * 服务端自身信息。
+   *
+   * 预览要一个默认方言。**不要在前端写死** —— 数据源是 MySQL 而界面
+   * 默认按 PostgreSQL 生成时，预览出来的 SQL 贴到库里是语法错，
+   * 用户会以为引擎坏了。
+   */
+  meta: () => http.get<{ dialect: string }>('/meta'),
+
   listModels: () => http.get<{ models: ModelSummary[] }>('/models'),
 
   createModel: (name: string, description: string) =>
@@ -146,6 +155,21 @@ export const api = {
 
   /** 当前生效本体里的概念。概念归属字段用它做下拉。 */
   listConcepts: () => http.get<ConceptList>('/concepts'),
+
+  /**
+   * 给字段设置/清除概念归属。
+   *
+   * 只返回改好的 doc 文本，**不保存** —— 用户还要点保存。
+   * 自动保存会让「点一下下拉」变成一次版本写入，而他可能只是试试。
+   */
+  editConcepts: (
+    versionId: number,
+    changes: Array<{ dataset: string; field: string; concept: string | null }>,
+  ) =>
+    http.post<{ doc: string; rev: number; note: string }>(
+      `/versions/${versionId}/concepts`,
+      { changes },
+    ),
 
   listOntologies: () => http.get<{ ontologies: OntologySummary[] }>('/ontologies'),
 

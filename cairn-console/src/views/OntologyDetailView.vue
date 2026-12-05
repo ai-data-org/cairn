@@ -90,9 +90,51 @@ async function save(): Promise<void> {
   }
 }
 
+/**
+ * 新草稿的起始内容。
+ *
+ * **空本体时必须给模板，不能给空字符串。**
+ * 之前空本体点「新草稿」会发一个空 doc，后端校验「文档不能为空」，
+ * 用户看到的是 `缺少字段：doc` —— 那是新用户必然撞上的第一个错误，
+ * 而且它没告诉他该写什么。
+ *
+ * 模板本身也是「能跑通的例子」：两级层级而不是一个孤立概念。
+ * 只有父概念时，闭包展开是空操作 —— 用户发布完回模型里筛一次，
+ * 什么都不会多出来，他会以为整个功能没生效。
+ *
+ * `extends` 必须是**数组**（`extends: [Dept]`），写成标量会被解析器拒绝。
+ */
+function initialDoc(): string {
+  if (current.value?.doc) return current.value.doc
+  if (doc.value.trim()) return doc.value
+  return `name: ${props.name}
+ontology:
+  # 概念层级。发布后，模型里把字段的归属设成 Dept，
+  # 查询时按 Dept 筛选会自动带上 TechDept / RndDept / SalesDept。
+  #
+  #   extends 必须写成数组：extends: [Type]
+  #   不能有环：A extends B 且 B extends A 会被拒绝
+  - concept: Dept
+    type: EntityType
+    description: 部门（父概念）
+  - concept: TechDept
+    type: EntityType
+    extends: [Dept]
+    description: 技术线
+  - concept: RndDept
+    type: EntityType
+    extends: [TechDept]
+    description: 研发
+  - concept: SalesDept
+    type: EntityType
+    extends: [Dept]
+    description: 销售
+`
+}
+
 async function newDraft(): Promise<void> {
   try {
-    await api.createOntologyDraft(props.name, current.value?.doc ?? doc.value, actor.value)
+    await api.createOntologyDraft(props.name, initialDoc(), actor.value)
     await load()
   } catch (e: unknown) {
     error.value = errorMessage(e)
@@ -224,7 +266,16 @@ watch(() => props.name, load)
         </div>
       </div>
 
-      <div v-else class="note">这个本体还没有任何版本。</div>
+      <div v-else class="note empty-state">
+        <p><strong>这个本体还没有任何版本。</strong></p>
+        <p>
+          点和上面的「＋ 新草稿」开始 —— 会给你一份带两级示例的概念层级，
+          改完保存、再发布。
+        </p>
+        <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+          ＋ 新草稿
+        </button>
+      </div>
     </div>
   </section>
 </template>
@@ -378,4 +429,14 @@ watch(() => props.name, load)
   background: var(--surface-sunk);
   font-family: var(--font-mono);
 }
+
+/* 空态：只有一句话的时候，用户不知道该点哪儿 */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.empty-state p { margin: 0; }
 </style>

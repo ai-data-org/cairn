@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 
@@ -197,6 +198,23 @@ public final class ModelAdminServer {
         String path = ex.getRequestURI().getPath();
         String method = ex.getRequestMethod();
 
+        /*
+         * 服务端自身信息。
+         *
+         * 前端的「预览/编译」需要一个默认方言。之前它写死 postgresql ——
+         * 数据源其实是 MySQL 时，预览出来的 SQL 用双引号，看起来像是
+         * 引擎生成的（实际就是），贴到 MySQL 里却语法错。
+         * 让前端问服务端要，只有一处真相。
+         */
+        if (path.equals("/admin/meta")) {
+            if (!"GET".equals(method)) {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+                return;
+            }
+            respond(ex, 200, java.util.Map.of("dialect", defaultDialect));
+            return;
+        }
+
         // 概念列表：编辑器辅助用（ADR-0014）
         if (path.equals("/admin/concepts")) {
             if ("GET".equals(method)) {
@@ -313,6 +331,7 @@ public final class ModelAdminServer {
                 case "lint" -> lint(ex, id);
                 case "preview" -> preview(ex, id);
                 case "impact" -> impact(ex, id);
+                case "concepts" -> editConcepts(ex, id);
                 default -> respond(ex, 404, error("not_found", "未知操作：" + action, java.util.Map.<String, Object>of()));
             }
             return;
@@ -541,6 +560,80 @@ public final class ModelAdminServer {
     }
 
     /**
+     * 给字段设置/清除概念归属。见 ADR-0015。
+     *
+     * <p>body：
+     * <pre>
+     *   {"changes": [{"dataset": "orders", "field": "dept", "concept": "Dept"}]}
+     * </pre>
+     * {@code concept} 为 null 表示清除。
+     *
+     * <p>**返回改好的 doc 文本，不自动保存** —— 用户仍然要点保存。
+     * 自动保存会让「点了一下下拉」变成一次版本写入，而用户可能只是试试。
+     */
+    private void editConcepts(HttpExchange ex, long id) throws IOException, SQLException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
+            return;
+        }
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.of()));
+            return;
+        }
+        if (v.status() != ModelVersion.Status.DRAFT) {
+            respond(ex, 409, error("invalid_state",
+                    "只有草稿能改概念归属。这个版本是 " + v.status(), java.util.Map.of()));
+            return;
+        }
+
+        JsonNode body = readBody(ex);
+        JsonNode arr = body.get("changes");
+        if (arr == null || !arr.isArray() || arr.isEmpty()) {
+            respond(ex, 400, error("bad_request", "changes 不能为空", java.util.Map.of()));
+            return;
+        }
+
+        List<ConceptEditor.Change> changes = new ArrayList<>();
+        for (JsonNode n : arr) {
+            changes.add(new ConceptEditor.Change(
+                    text(n, "dataset"),
+                    text(n, "field"),
+                    n.hasNonNull("concept") ? n.get("concept").asText() : null));
+        }
+
+        String updated;
+        try {
+            updated = ConceptEditor.apply(v.doc(), changes);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        /*
+         * **改完必须重新校验** —— 一次缩进算错就产出「看起来正常但解析不了」
+         * 的文档，而那要到用户下次打开才发现。
+         *
+         * 校验失败就整单放弃，不返回半成品。
+         */
+        try {
+            ModelStore.validate(updated);
+        } catch (IllegalArgumentException e) {
+            log.error("概念编辑产出了不可解析的文档 version={}", id, e);
+            respond(ex, 500, error("internal",
+                    "编辑后的文档无法解析，已放弃本次改动。这是个 bug，请报告。",
+                    java.util.Map.of()));
+            return;
+        }
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("doc", updated);
+        out.put("rev", v.rev());
+        out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
+        respond(ex, 200, out);
+    }
+
+    /**
      * 概念列表 —— 编辑器做下拉与层级展示用。
      *
      * <p>没配本体时返回空数组而非错误：**那是合法状态**，
@@ -582,8 +675,12 @@ public final class ModelAdminServer {
         if (auditConn == null) {
             // **明确说「不可用」，不说「无影响」** ——
             // 后者会让发布者以为检查过了。
+            //
+            // 提示面向**发布者**，他不一定能碰服务器。所以给「找谁 / 做什么」，
+            // 不给环境变量名 —— 那是运维的事，写在业务对话框里只会让人困惑。
             out.put("available", false);
-            out.put("reason", "未配置审计库（CAIRN_AUDIT_JDBC_URL），无法用历史查询做影响面分析");
+            out.put("reason", "服务端没有接审计库，看不了历史查询。"
+                    + "请联系运维开启审计后重试，或按「首次发布」处理这套模型。");
             respond(ex, 200, out);
             return;
         }
@@ -710,7 +807,7 @@ public final class ModelAdminServer {
         JsonNode body = readBody(ex);
         List<String> metrics = strings(body.get("metrics"));
         List<String> groupBy = strings(body.get("groupBy"));
-        String dialect = textOr(body, "dialect", "postgresql");
+        String dialect = textOr(body, "dialect", defaultDialect);
 
         ObjectNode out = JSON.createObjectNode();
         try {

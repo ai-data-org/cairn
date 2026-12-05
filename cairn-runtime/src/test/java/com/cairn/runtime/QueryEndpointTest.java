@@ -346,4 +346,41 @@ class QueryEndpointTest {
         assertThat(r.statusCode()).isEqualTo(400);
         assertThat(JSON.readTree(r.body()).get("code").asText()).isEqualTo("bad_request");
     }
+
+    @Test
+    @DisplayName("不认识的顶层键报 400，不静默忽略")
+    void unknownTopLevelKeyRejected() throws Exception {
+        // 之前多传的键被丢掉。`where` 是很多人对 filters 的第一直觉 ——
+        // 丢掉它意味着**没有任何筛选**，用户拿到的数据比他以为的多。
+        var r = post("/query", """
+                {"metrics":["revenue"],"where":[{"field":"orders.order_id","operator":"EQ","value":"o1"}]}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", EAST);
+
+        assertThat(r.statusCode()).isEqualTo(400);
+        var body = JSON.readTree(r.body());
+        assertThat(body.get("code").asText()).isEqualTo("bad_request");
+        assertThat(body.get("message").asText())
+                .as("报错要指出是哪个键、允许哪些键")
+                .contains("where")
+                .contains("filters");
+    }
+
+    @Test
+    @DisplayName("筛选条件里塞 concept 键会被拒绝，而不是静默不展开")
+    void unknownFilterKeyRejected() throws Exception {
+        // 实测踩过：写 {"field": "...", "operator": "EQ", "value": "x", "concept": "Dept"}，
+        // 心想「按概念筛」。concept 被丢弃，条件照常生效但**没做闭包展开** ——
+        // SQL 里就是 `= 'x'`，用户拿到的是全量数据。
+        var r = post("/query", """
+                {"metrics":["revenue"],"groupBy":["customers.region"],
+                 "filters":[{"field":"customers.region","operator":"EQ",
+                             "value":"华东","concept":"Dept"}]}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", EAST);
+
+        assertThat(r.statusCode()).isEqualTo(400);
+        assertThat(JSON.readTree(r.body()).get("message").asText())
+                .as("要告诉用户概念闭包靠 value 写概念名触发")
+                .contains("concept")
+                .contains("value");
+    }
 }

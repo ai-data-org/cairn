@@ -252,10 +252,44 @@ public final class OntologyStore {
             OssieOntologyDocument parsed = mapper.readValue(in, OssieOntologyDocument.class);
             return Ontology.of(parsed);
         } catch (IOException e) {
-            throw new IllegalArgumentException("本体无法解析：" + e.getMessage(), e);
+            throw new IllegalArgumentException(readableParseError(e), e);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * 把 Jackson 的报错翻译成用户能看懂的话。
+     *
+     * <p>原始消息长这样：
+     * <pre>
+     * Cannot construct instance of `java.util.ArrayList` (although at least one
+     * Creator exists): no String-argument constructor/factory method to ...
+     * </pre>
+     * 它说的是「{@code extends} 要写成数组」。用户看不出这一点 ——
+     * 他照着文档写了 {@code extends: Dept}，得到一堆 Java 类名。
+     *
+     * <p>所以按已知的几种写错方式给出**具体的**修改建议；认不出的
+     * 保留原始消息（宁可难看，也不要把原因藏起来）。
+     */
+    static String readableParseError(IOException e) {
+        if (e instanceof com.fasterxml.jackson.databind.exc.MismatchedInputException mie) {
+            String path = mie.getPath().stream()
+                    .map(r -> r.getFieldName() != null
+                            ? r.getFieldName() : "[" + r.getIndex() + "]")
+                    .collect(java.util.stream.Collectors.joining("."));
+            String target = mie.getTargetType() == null
+                    ? "" : mie.getTargetType().getSimpleName();
+            if ("ArrayList".equals(target) || "List".equals(target)) {
+                return "本体格式错误：`" + path + "` 应该是数组，"
+                        + "写成 `key: [值]` 或在该行下方用 `- 值` 逐行列出。";
+            }
+            return "本体格式错误：`" + path + "` 的类型不对，"
+                    + "期望 " + (target.isBlank() ? "另一种类型" : target) + "。";
+        }
+        String raw = e.getMessage() == null ? "" : e.getMessage().split("\n")[0];
+        return "本体无法解析：" + raw
+                + "。检查缩进（YAML 用空格不用 Tab）与字段名。";
     }
 
     /** 从库里的文档建一个可用的本体。 */
