@@ -264,7 +264,11 @@ export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=...
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
 export CAIRN_JDBC_DIALECT=mysql
 
+# 前端产物用内容哈希命名（index-abc123.js）。不清空就再拷贝，
+# 旧文件会一起留在 resources 里、被打进 jar —— 每次构建多一份。
 cd cairn-console && npm run build
+rm -rf ../cairn-runtime/src/main/resources/console
+mkdir -p ../cairn-runtime/src/main/resources/console
 cp -r dist/* ../cairn-runtime/src/main/resources/console/
 
 ./bin/cairn serve --store --port 8080 --console-port 8081
