@@ -62,7 +62,8 @@ public final class CairnServer {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private final SemanticModel model;
+    /** 模型来源。文件加载时是固定一个；Web 平台用 StoreBackedProvider（ADR-0010）。 */
+    private final com.cairn.runtime.config.ModelProvider modelProvider;
     private final AccessPolicy policy;
     private final HttpServer server;
     /**
@@ -75,11 +76,12 @@ public final class CairnServer {
     /** 数据源池，服务停止时要关。可能为 null。 */
     private final AutoCloseable poolToClose;
 
-    private CairnServer(SemanticModel model, AccessPolicy policy, HttpServer server,
+    private CairnServer(com.cairn.runtime.config.ModelProvider modelProvider,
+                        AccessPolicy policy, HttpServer server,
                         com.cairn.exec.QueryRunner runner,
                         com.cairn.runtime.audit.AuditSink audit,
                         AutoCloseable poolToClose) {
-        this.model = model;
+        this.modelProvider = modelProvider;
         this.policy = policy;
         this.server = server;
         this.runner = runner;
@@ -108,8 +110,17 @@ public final class CairnServer {
     public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
                                     com.cairn.exec.QueryRunner runner)
             throws IOException {
-        return start(port, model, policy, runner,
+        return start(port, com.cairn.runtime.config.ModelProvider.of(model), policy, runner,
                 com.cairn.runtime.audit.AuditSink.noop(), null);
+    }
+
+    /** 用固定模型起服务（文件加载场景）。 */
+    public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
+                                    com.cairn.exec.QueryRunner runner,
+                                    com.cairn.runtime.audit.AuditSink audit,
+                                    AutoCloseable poolToClose) throws IOException {
+        return start(port, com.cairn.runtime.config.ModelProvider.of(model), policy, runner,
+                audit, poolToClose);
     }
 
     /**
@@ -119,19 +130,22 @@ public final class CairnServer {
      *                    不配就是没有审计，不假装有
      * @param poolToClose 服务停止时要关的资源（连接池）。可为 null
      */
-    public static CairnServer start(int port, SemanticModel model, AccessPolicy policy,
+    public static CairnServer start(int port,
+                                    com.cairn.runtime.config.ModelProvider modelProvider,
+                                    AccessPolicy policy,
                                     com.cairn.exec.QueryRunner runner,
                                     com.cairn.runtime.audit.AuditSink audit,
                                     AutoCloseable poolToClose)
             throws IOException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
-        CairnServer s = new CairnServer(model, policy, http, runner,
+        CairnServer s = new CairnServer(modelProvider, policy, http, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.noop() : audit,
                 poolToClose);
 
         http.createContext("/health", s::handleHealth);
         http.createContext("/compile", s::handleCompile);
         http.createContext("/query", s::handleQuery);
+        http.createContext("/models", s::handleModels);
         http.setExecutor(Executors.newFixedThreadPool(4));
         http.start();
 
@@ -211,6 +225,14 @@ public final class CairnServer {
         String traceId = newTraceId();
         long start = System.nanoTime();
 
+        SemanticModel model;
+        try {
+            model = requireModel(textOr(body, "model", "default"));
+        } catch (NoPublishedModelException e) {
+            respond(ex, 409, error("model_not_published", e.getMessage()));
+            return;
+        }
+
         CompileResult result;
         try {
             result = Cairn.compile(model, query, dialect, policy, who);
@@ -279,6 +301,14 @@ public final class CairnServer {
         String traceId = newTraceId();
         long start = System.nanoTime();
 
+        SemanticModel model;
+        try {
+            model = requireModel(textOr(body, "model", "default"));
+        } catch (NoPublishedModelException e) {
+            respond(ex, 409, error("model_not_published", e.getMessage()));
+            return;
+        }
+
         CompileResult result;
         try {
             result = Cairn.compile(model, query, dialect, policy, who);
@@ -329,6 +359,53 @@ public final class CairnServer {
                     elapsedMs(start), "执行失败");
             respond(ex, 500, error("execution_failed", "查询执行失败"));
         }
+    }
+
+    /**
+     * 取模型。没有已发布版本时抛 —— **不回落到草稿**（ADR-0010）。
+     *
+     * <p>响应 409 而不是 404：404 会让调用方以为「模型名写错了」。
+     * 而这里的情况通常是「模型建了但还没发布」。
+     */
+    private SemanticModel requireModel(String modelName) {
+        return modelProvider.current(modelName).orElseThrow(() ->
+                new NoPublishedModelException(
+                        "模型「" + modelName + "」没有已发布的版本，无法查询。"
+                                + "请先在配置平台发布一个版本。"));
+    }
+
+    /** 没有已发布版本。**不是错误** —— 刚建的模型就是这个状态。 */
+    private static final class NoPublishedModelException extends RuntimeException {
+        NoPublishedModelException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * 列出可用的模型。
+     *
+     * <p>不列出版本细节 —— 那是配置管理端点的事。这里只告诉调用方
+     * 「你能查哪些模型」，用于 /query 的 model 参数。
+     */
+    private void handleModels(HttpExchange ex) throws IOException {
+        if (!"GET".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 GET"));
+            return;
+        }
+        // 只在 provider 支持枚举时列出（文件加载场景只有一个）
+        if (!(modelProvider instanceof com.cairn.runtime.config.StoreBackedProvider)) {
+            ObjectNode out = JSON.createObjectNode();
+            out.put("dynamic", false);
+            out.put("note", "当前以文件模式运行，只有一个模型");
+            respond(ex, 200, out);
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("dynamic", true);
+        ArrayNode arr = out.putArray("models");
+        // 需要 store 才能列 —— 由 ModelAdminServer 提供完整列表，
+        // 这里只报告「是动态模式」，避免重复实现
+        respond(ex, 200, out);
     }
 
     // ────────────────────────────────────────────────────────

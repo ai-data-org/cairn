@@ -23,6 +23,12 @@ public final class Main {
             usage();
             System.exit(64);
         }
+        // `serve file.yaml` —— 文件模式（旧）
+        // `serve --store`      —— 配置库模式（ADR-0010），带管理台
+        if ("--store".equals(args[1])) {
+            runStoreMode(args);
+            return;
+        }
         var model = OssieLoader.load(Path.of(args[1]));
 
         int port = 8080;
@@ -44,12 +50,28 @@ public final class Main {
             }
         }
 
+        System.err.println("[cairn] 模型:" + model.name()
+                + "（" + model.datasets().size() + " 张表 / "
+                + model.metrics().size() + " 个指标）");
+
+        serveWith(port, com.cairn.runtime.config.ModelProvider.of(model), open);
+    }
+
+    /**
+     * 起查询服务。
+     *
+     * <p>文件模式与配置库模式共用这一段 —— 区别只在模型从哪来。
+     *
+     * @param modelProvider 模型来源
+     * @param open          是否用全放行策略
+     */
+    private static void serveWith(int port,
+                                  com.cairn.runtime.config.ModelProvider modelProvider,
+                                  boolean open) throws Exception {
         // 数据源从环境变量读。**不要从命令行读密码** ——
         // 命令行会进 shell 历史与进程列表。
-        //
-        //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD
-        //   CAIRN_JDBC_DIALECT（默认 postgresql）
-        com.cairn.exec.DataSources sources = dataSourcesFromEnv(model);
+        //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
+        com.cairn.exec.DataSources sources = dataSourcesFromEnv();
         var runner = sources.isEmpty() ? null
                 : new com.cairn.exec.QueryRunner(sources);
         if (runner == null) {
@@ -67,27 +89,62 @@ public final class Main {
         if (open) {
             System.err.println("[cairn] 注意：--open 使用全放行策略，仅适用于本地开发。");
         } else {
-            System.err.println("[cairn] 使用默认的全拒策略。要放行需要自己实现 AccessPolicy 并改这里。");
+            System.err.println("[cairn] 使用默认的全拒策略。要放行需要自己实现 AccessPolicy。");
         }
 
-        System.err.println("[cairn] 模型:" + model.name()
-                + "（" + model.datasets().size() + " 张表 / "
-                + model.metrics().size() + " 个指标）");
-
-        // 池要能被服务关掉。静态类型是 DataSources，运行时才知道是不是池 ——
-        // 显式判一次，而不是把类型放宽成 AutoCloseable 到处传。
+        // 池要能被服务关掉。静态类型是 DataSources，运行时才知道是不是池。
         java.lang.AutoCloseable pool =
                 sources instanceof com.cairn.exec.HikariPooledDataSources p ? p : null;
-
-        // 两个池都要在停止时关。CairnServer 只接受一个，
-        // 所以这里合成一个 —— 关的顺序无所谓，它们是独立的库。
         var auditPool = audit instanceof ClosableAudit ca ? ca : null;
         java.lang.AutoCloseable allPools = combine(pool, auditPool);
 
-        CairnServer.start(port, model, policy, runner,
+        CairnServer.start(port, modelProvider, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
                 allPools);
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
+    }
+
+    /**
+     * 配置库模式：模型来自 {@code cairn_model_version}，带管理台。
+     *
+     * <p>模型在发布前不能被查询 —— 这是 ADR-0010 的核心约束，
+     * 也是这个模式下第一次启动会「什么都不能查」的原因。
+     */
+    private static void runStoreMode(String[] args) throws Exception {
+        int port = 8080;
+        int consolePort = 8081;
+        for (int i = 2; i < args.length; i++) {
+            switch (args[i]) {
+                case "--port" -> port = Integer.parseInt(args[++i]);
+                case "--console-port" -> consolePort = Integer.parseInt(args[++i]);
+                default -> {
+                    System.err.println("未知参数:" + args[i]);
+                    System.exit(64);
+                }
+            }
+        }
+
+        String storeUrl = System.getenv("CAIRN_STORE_JDBC_URL");
+        if (storeUrl == null || storeUrl.isBlank()) {
+            System.err.println("[cairn] --store 模式需要 CAIRN_STORE_JDBC_URL（配置库）");
+            System.exit(64);
+        }
+        var storeConn = java.sql.DriverManager.getConnection(storeUrl,
+                System.getenv().getOrDefault("CAIRN_STORE_JDBC_USER", ""),
+                System.getenv().getOrDefault("CAIRN_STORE_JDBC_PASSWORD", ""));
+
+        var store = new com.cairn.runtime.config.ModelStore(storeConn);
+        store.ensureSchema();
+        var provider = new com.cairn.runtime.config.StoreBackedProvider(store);
+
+        System.err.println("[cairn] 配置库模式。模型来自 cairn_model_version。");
+        System.err.println("[cairn] 提醒：没有已发布版本的模型不能被查询（ADR-0010）。");
+
+        var admin = com.cairn.runtime.config.ModelAdminServer.start(consolePort, store);
+        Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
+
+        // 查询服务复用文件模式的那套（数据源、审计、池）
+        serveWith(port, provider, false);
     }
 
     /**
@@ -194,8 +251,15 @@ public final class Main {
      * 多数据源支持留到需要时再加；现在硬塞进来会让配置格式复杂化，
      * 而绝大多数部署是单库。
      */
-    private static com.cairn.exec.DataSources dataSourcesFromEnv(
-            com.cairn.spec.model.SemanticModel model) {
+    /**
+     * 建数据源。
+     *
+     * <p>配置库模式下模型是动态的，所以数据源名不能从某个具体模型的
+     * dataset 推断 —— 用一个固定的通用名。
+     * 查询时需要按模型里 dataset 的 source 前缀去匹配，
+     * 而那个匹配在 {@code QueryRunner.datasourceFor} 里做。
+     */
+    private static com.cairn.exec.DataSources dataSourcesFromEnv() {
         String url = System.getenv("CAIRN_JDBC_URL");
         if (url == null || url.isBlank()) {
             return new com.cairn.exec.DataSources(java.util.List.of());
@@ -206,12 +270,10 @@ public final class Main {
         String user = System.getenv().getOrDefault("CAIRN_JDBC_USER", "");
         String pass = System.getenv().getOrDefault("CAIRN_JDBC_PASSWORD", "");
 
-        // 模型里每个 dataset 的 source 前缀都要有这个数据源，
-        // 否则 /query 会在运行时才报「数据源没配置」。
+        // 配置库模式下模型是动态的 —— 启动时不知道会有哪些 dataset，
+        // 所以用一个通配名。QueryRunner 找不到具体名字时会回落到它。
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
-        for (var d : model.datasets().values()) {
-            names.add(com.cairn.exec.DataSourceConfig.datasourceOf(d.source()));
-        }
+        names.add("*");
         // 池参数从环境变量读 —— 合适的值取决于「几个应用实例 +
         // 数据库能承受多少连接」，那不是引擎能猜的。
         var poolSettings = new com.cairn.exec.DataSourceConfig.PoolSettings(

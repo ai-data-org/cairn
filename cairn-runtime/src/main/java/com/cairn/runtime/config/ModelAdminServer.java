@@ -1,0 +1,485 @@
+package com.cairn.runtime.config;
+
+import com.cairn.spec.plan.Planner;
+import com.cairn.spec.plan.RejectionReason;
+import com.cairn.spec.ossie.ModelLint;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.concurrent.Executors;
+
+/**
+ * 配置管理的 HTTP 端点。Web 平台的后端。
+ *
+ * <h2>端点</h2>
+ *
+ * <pre>
+ *   GET  /admin/models                       列出模型
+ *   POST /admin/models                       新建模型
+ *   GET  /admin/models/{name}/versions       列出版本
+ *   POST /admin/models/{name}/versions       新建草稿
+ *   GET  /admin/versions/{id}                取版本内容
+ *   PUT  /admin/versions/{id}                更新草稿（乐观锁）
+ *   POST /admin/versions/{id}/publish        发布
+ *   POST /admin/versions/{id}/lint           体检（不发布）
+ *   POST /admin/versions/{id}/preview        预览：编译成 SQL，**不执行**
+ * </pre>
+ *
+ * <h2>为什么预览不执行</h2>
+ *
+ * <p>见 ADR-0010：草稿不能出数据。预览只告诉你「这个配置会编译成什么 SQL」，
+ * 让你验证对不对，但不返回数据 —— 一旦草稿能出数据，就有人拿它做决策，
+ * 而出错时「那是草稿」不能作为理由。
+ *
+ * <h2>与 /query 分开是刻意的</h2>
+ *
+ * <p>配置管理端点的权限模型与查询不同（前者是「谁能改模型」，
+ * 后者是「谁能查数据」）。混在一起会让两种权限纠缠。
+ *
+ * <p>现在这个端点**不做权限检查** —— 它要部署在内网，由反向代理做认证。
+ * 生产部署时必须配。这一点写在启动日志里。
+ */
+public final class ModelAdminServer {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final ModelStore store;
+    private final HttpServer server;
+
+    private ModelAdminServer(ModelStore store, HttpServer server) {
+        this.store = store;
+        this.server = server;
+    }
+
+    public static ModelAdminServer start(int port, ModelStore store) throws IOException, SQLException {
+        HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
+        ModelAdminServer s = new ModelAdminServer(store, http);
+        http.createContext("/admin/", s::handle);
+        // 静态资源：前端产物在最后才 build，所以是懒加载 + 缺少时给提示
+        http.createContext("/console/", s::handleStatic);
+        http.setExecutor(Executors.newFixedThreadPool(4));
+        http.start();
+        System.err.println("[cairn-admin] 监听 :" + s.port());
+        System.err.println("[cairn-admin] 警告：配置管理端点**不做认证**。"
+                + "必须部署在内网或反向代理认证之后。");
+        return s;
+    }
+
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    /**
+     * 托管前端产物。
+     *
+     * <p>从 classpath 的 {@code /console/} 找 —— 构建时把 dist 拷进去。
+     * 找不到时返回一句明确的提示，而不是 404 —— 那会让人以为服务挂了。
+     *
+     * <p>SPA 路由：不匹配文件的路径返回 index.html，让前端路由处理。
+     */
+    private void handleStatic(HttpExchange ex) throws IOException {
+        String raw = ex.getRequestURI().getPath();
+        String path = raw.substring("/console/".length());
+        if (path.isEmpty()) {
+            path = "index.html";
+        }
+
+        byte[] body = readResource("/console/" + path);
+        String contentType = contentTypeOf(path);
+        if (body == null) {
+            if (path.contains(".")) {
+                // 有扩展名但找不到 → 真的没有这个文件
+                respond(ex, 404, error("not_found", "静态资源不存在：" + path,
+                        java.util.Map.of()));
+                return;
+            }
+            // 没有扩展名 → SPA 路由，交给 index.html
+            body = readResource("/console/index.html");
+            contentType = "text/html; charset=utf-8";
+            if (body == null) {
+                String msg = "前端未构建。在 cairn-console 目录执行 npm run build，"
+                        + "然后把 dist 内容放到 classpath 的 /console/ 下。";
+                respond(ex, 503, error("no_console", msg, java.util.Map.of()));
+                return;
+            }
+        }
+
+        ex.getResponseHeaders().add("Content-Type", contentType);
+        ex.sendResponseHeaders(200, body.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    private static byte[] readResource(String name) {
+        try (var in = ModelAdminServer.class.getResourceAsStream(name)) {
+            return in == null ? null : in.readAllBytes();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String contentTypeOf(String path) {
+        if (path.endsWith(".html")) return "text/html; charset=utf-8";
+        if (path.endsWith(".js")) return "application/javascript; charset=utf-8";
+        if (path.endsWith(".css")) return "text/css; charset=utf-8";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".json")) return "application/json; charset=utf-8";
+        return "application/octet-stream";
+    }
+
+    public void stop() {
+        server.stop(0);
+    }
+
+    // ────────────────────────────────────────────────────────
+
+    private void handle(HttpExchange ex) throws IOException {
+        try {
+            route(ex);
+        } catch (ModelStore.ConflictException e) {
+            respond(ex, 409, error("conflict", e.getMessage(), java.util.Map.of(
+                    "expectedRev", e.expected(), "actualRev", e.actual())));
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage(), java.util.Map.<String, Object>of()));
+        } catch (IllegalStateException e) {
+            respond(ex, 409, error("invalid_state", e.getMessage(), java.util.Map.<String, Object>of()));
+        } catch (SQLException e) {
+            System.err.println("[cairn-admin] 数据库错误:" + e.getMessage());
+            respond(ex, 500, error("db_error", "数据库错误", java.util.Map.<String, Object>of()));
+        }
+    }
+
+    private void route(HttpExchange ex) throws IOException, SQLException {
+        String path = ex.getRequestURI().getPath();
+        String method = ex.getRequestMethod();
+
+        if (path.equals("/admin/models")) {
+            if ("GET".equals(method)) {
+                listModels(ex);
+            } else if ("POST".equals(method)) {
+                createModel(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.<String, Object>of()));
+            }
+            return;
+        }
+
+        // /admin/models/{name}/versions
+        if (path.matches("/admin/models/[^/]+/versions")) {
+            String name = path.split("/")[3];
+            if ("GET".equals(method)) {
+                listVersions(ex, name);
+            } else if ("POST".equals(method)) {
+                createDraft(ex, name);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.<String, Object>of()));
+            }
+            return;
+        }
+
+        // /admin/versions/{id}[/action]
+        if (path.startsWith("/admin/versions/")) {
+            String[] parts = path.substring("/admin/versions/".length()).split("/");
+            long id;
+            try {
+                id = Long.parseLong(parts[0]);
+            } catch (NumberFormatException e) {
+                respond(ex, 400, error("bad_request", "版本 id 不是数字", java.util.Map.<String, Object>of()));
+                return;
+            }
+            String action = parts.length > 1 ? parts[1] : "";
+            switch (action) {
+                case "" -> {
+                    if ("GET".equals(method)) {
+                        getVersion(ex, id);
+                    } else if ("PUT".equals(method)) {
+                        updateDraft(ex, id);
+                    } else {
+                        respond(ex, 405, error("method", "只支持 GET / PUT", java.util.Map.<String, Object>of()));
+                    }
+                }
+                case "publish" -> {
+                    if ("POST".equals(method)) {
+                        publish(ex, id);
+                    } else {
+                        respond(ex, 405, error("method", "只支持 POST", java.util.Map.<String, Object>of()));
+                    }
+                }
+                case "lint" -> lint(ex, id);
+                case "preview" -> preview(ex, id);
+                default -> respond(ex, 404, error("not_found", "未知操作：" + action, java.util.Map.<String, Object>of()));
+            }
+            return;
+        }
+
+        respond(ex, 404, error("not_found", "未知路径：" + path, java.util.Map.<String, Object>of()));
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 模型
+    // ────────────────────────────────────────────────────────
+
+    private void listModels(HttpExchange ex) throws IOException, SQLException {
+        ObjectNode out = JSON.createObjectNode();
+        ArrayNode arr = out.putArray("models");
+        for (var m : store.listModels()) {
+            ObjectNode o = arr.addObject();
+            o.put("id", m.id());
+            o.put("name", m.name());
+            o.put("description", m.description());
+            // 顺带报「有没有发布版本」—— 前端据此决定能不能点「查询」
+            var pub = store.published(m.id());
+            o.put("published", pub.isPresent());
+            pub.ifPresent(v -> {
+                o.put("publishedVersion", v.versionNo());
+                o.put("publishedVersionId", v.id());
+            });
+        }
+        respond(ex, 200, out);
+    }
+
+    private void createModel(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String name = text(body, "name");
+        String description = text(body, "description");
+        long id = store.createModel(name, description);
+        respond(ex, 201, java.util.Map.<String, Object>of("id", id, "name", name));
+    }
+
+    private void listVersions(HttpExchange ex, String modelName) throws IOException, SQLException {
+        var model = store.findModelByName(modelName).orElse(null);
+        if (model == null) {
+            respond(ex, 404, error("not_found", "模型不存在：" + modelName, java.util.Map.<String, Object>of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("modelId", model.id());
+        out.put("modelName", model.name());
+        ArrayNode arr = out.putArray("versions");
+        for (var v : store.listVersions(model.id())) {
+            ObjectNode o = arr.addObject();
+            o.put("id", v.id());
+            o.put("versionNo", v.versionNo());
+            o.put("status", v.status().name());
+            o.put("rev", v.rev());
+            o.put("createdBy", v.createdBy());
+            o.put("updatedBy", v.updatedBy());
+            // 不在这里返回 doc —— 列表可能很长，内容单独取
+        }
+        respond(ex, 200, out);
+    }
+
+    private void createDraft(HttpExchange ex, String modelName) throws IOException, SQLException {
+        var model = store.findModelByName(modelName).orElse(null);
+        if (model == null) {
+            respond(ex, 404, error("not_found", "模型不存在：" + modelName, java.util.Map.<String, Object>of()));
+            return;
+        }
+        JsonNode body = readBody(ex);
+        String doc = text(body, "doc");
+        String by = textOr(body, "by", "anonymous");
+        var v = store.createDraft(model.id(), doc, by);
+        respond(ex, 201, versionBody(v));
+    }
+
+    private void getVersion(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.<String, Object>of()));
+            return;
+        }
+        respond(ex, 200, versionBody(v));
+    }
+
+    private void updateDraft(HttpExchange ex, long id) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String doc = text(body, "doc");
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt()
+                : Integer.MIN_VALUE;
+        String by = textOr(body, "by", "anonymous");
+        var v = store.updateDraft(id, doc, rev, by);
+        respond(ex, 200, versionBody(v));
+    }
+
+    private void publish(HttpExchange ex, long id) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String by = textOr(body, "by", "anonymous");
+        String note = textOr(body, "note", null);
+        store.publish(id, by, note);
+        var v = store.byId(id).orElseThrow();
+        respond(ex, 200, versionBody(v));
+    }
+
+    private ObjectNode versionBody(ModelVersion v) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("id", v.id());
+        o.put("modelId", v.modelId());
+        o.put("versionNo", v.versionNo());
+        o.put("status", v.status().name());
+        o.put("rev", v.rev());
+        o.put("createdBy", v.createdBy());
+        o.put("updatedBy", v.updatedBy());
+        o.put("doc", v.doc());
+        return o;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 体检与预览
+    // ────────────────────────────────────────────────────────
+
+    private void lint(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.<String, Object>of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        try {
+            var model = ModelStore.validate(v.doc());
+            var findings = ModelLint.check(model);
+            out.put("ok", findings.isEmpty());
+            ArrayNode arr = out.putArray("findings");
+            for (var f : findings) {
+                ObjectNode o = arr.addObject();
+                o.put("relationship", f.relationship());
+                o.put("problem", f.problem());
+                if (f.suggested() != null) {
+                    o.put("suggested", f.suggested());
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            out.put("ok", false);
+            out.put("loadError", e.getMessage());
+        }
+        respond(ex, 200, out);
+    }
+
+    /**
+     * 预览：编译成 SQL，**不执行**。
+     *
+     * <p>见 ADR-0010：草稿不能出数据。这里只返回 SQL，让用户验证配置对不对。
+     */
+    private void preview(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.<String, Object>of()));
+            return;
+        }
+        JsonNode body = readBody(ex);
+        List<String> metrics = strings(body.get("metrics"));
+        List<String> groupBy = strings(body.get("groupBy"));
+        String dialect = textOr(body, "dialect", "postgresql");
+
+        ObjectNode out = JSON.createObjectNode();
+        try {
+            var model = ModelStore.validate(v.doc());
+            var query = new com.cairn.spec.ir.MetricQuery(metrics, groupBy, List.of(),
+                    com.cairn.spec.ir.TimeGrain.DAY, null);
+            var result = com.cairn.spec.Cairn.compile(model, query,
+                    com.cairn.spec.emit.SqlDialect.of(dialect),
+                    com.cairn.spec.auth.Policies.open(),
+                    com.cairn.spec.auth.Principal.anonymous());
+
+            if (result instanceof com.cairn.spec.plan.CompileResult.Compiled c) {
+                out.put("status", "compiled");
+                out.put("sql", c.sql());
+                // **不返回 params 与数据** —— 草稿预览只看 SQL
+            } else {
+                var r = (com.cairn.spec.plan.CompileResult.Rejected) result;
+                out.put("status", "rejected");
+                out.put("reason", r.primaryReason().name());
+                ArrayNode diags = out.putArray("diagnostics");
+                for (var d : r.diagnostics()) {
+                    diags.add(d.message());
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            out.put("status", "invalid");
+            out.put("message", e.getMessage());
+        }
+        out.put("draft", true);
+        out.put("note", "草稿预览：只有 SQL，不执行、不返回数据（ADR-0010）");
+        respond(ex, 200, out);
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 工具
+    // ────────────────────────────────────────────────────────
+
+    private static JsonNode readBody(HttpExchange ex) throws IOException {
+        try (InputStream in = ex.getRequestBody()) {
+            byte[] bytes = in.readAllBytes();
+            if (bytes.length == 0) {
+                return JSON.createObjectNode();
+            }
+            return JSON.readTree(bytes);
+        }
+    }
+
+    private static String text(JsonNode n, String key) {
+        JsonNode v = n == null ? null : n.get(key);
+        if (v == null || v.isNull() || v.asText().isBlank()) {
+            throw new IllegalArgumentException("缺少字段：" + key);
+        }
+        return v.asText();
+    }
+
+    private static String textOr(JsonNode n, String key, String fallback) {
+        JsonNode v = n == null ? null : n.get(key);
+        return v == null || v.isNull() ? fallback : v.asText();
+    }
+
+    private static List<String> strings(JsonNode n) {
+        if (n == null || !n.isArray()) {
+            return List.of();
+        }
+        List<String> out = new java.util.ArrayList<>();
+        for (JsonNode x : n) {
+            if (x.isTextual()) {
+                out.add(x.asText());
+            }
+        }
+        return out;
+    }
+
+    private static ObjectNode error(String code, String message,
+                                    java.util.Map<String, ?> extra) {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "error");
+        out.put("code", code);
+        out.put("message", message);
+        if (!extra.isEmpty()) {
+            ObjectNode ex = out.putObject("details");
+            extra.forEach((k, v) -> {
+                if (v instanceof Integer i) {
+                    ex.put(k, i);
+                } else {
+                    ex.put(k, String.valueOf(v));
+                }
+            });
+        }
+        return out;
+    }
+
+    private static void respond(HttpExchange ex, int status, Object body) throws IOException {
+        byte[] bytes = JSON.writeValueAsBytes(body);
+        ex.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+}

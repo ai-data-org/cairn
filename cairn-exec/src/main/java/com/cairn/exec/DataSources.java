@@ -54,10 +54,22 @@ public class DataSources {
     public Connection connect(String name) throws SQLException {
         DataSourceConfig c = configs.get(name);
         if (c == null) {
+            // 通配回落：配置库模式下模型是动态的，启动时不知道会有哪些
+            // dataset，所以只配一个 "*"。
+            //
+            // **这不是「猜一个库」** —— 通配名必须显式配置，
+            // 没配就是没配，仍然抛异常。它只是把「一个库服务所有模型」
+            // 这件事表达出来，而不是回落成某个真实库名。
+            c = configs.get(WILDCARD);
+        }
+        if (c == null) {
             throw new UnknownDatasourceException(name, configs.keySet());
         }
         return connect(c);
     }
+
+    /** 通配数据源名。见 {@link #connect(String)}。 */
+    public static final String WILDCARD = "*";
 
     /**
      * 实际建连接。**替换成连接池时只改这一个方法。**
@@ -71,7 +83,8 @@ public class DataSources {
     }
 
     public DataSourceConfig config(String name) {
-        return configs.get(name);
+        DataSourceConfig c = configs.get(name);
+        return c != null ? c : configs.get(WILDCARD);
     }
 
     public java.util.Set<String> names() {

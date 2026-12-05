@@ -197,6 +197,29 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
 - [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
 - [ADR 0009](docs/decisions/0009-audit-intent-not-results.md) —— 审计为什么只记意图不记数据
+- [ADR 0010](docs/decisions/0010-web-config-store.md) —— 配置存库、版本不可变、草稿不出数据
+
+## 配置管理台
+
+模型可以存在库里，用 Web 界面编辑、体检、预览、发布：
+
+```bash
+# 配置库（模型与版本）
+export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
+export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=...
+# 业务库（/query 执行）
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
+export CAIRN_JDBC_DIALECT=mysql
+
+cd cairn-console && npm run build
+cp -r dist/* ../cairn-runtime/src/main/resources/console/
+
+./bin/cairn serve --store --port 8080 --console-port 8081
+# 配置台 http://127.0.0.1:8081/console/models
+```
+
+**关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
+预览只返回 SQL 不返回数据（ADR-0010）。
 
 ## 许可
 
