@@ -15,6 +15,17 @@
   <description>Ossie 模型装载、语义图、查询编译、方言 SQL 生成。纯库，不依赖 Web 框架。</description>
 
   <dependencies>
+    <!--
+      只加 slf4j-api，不加实现。
+
+      这是一个库 —— 绑定 logback 会让嵌入方没得选。
+      它自己用 logback、用 log4j2、用 JUL 都该能正常工作，
+      只要运行时有一个 slf4j 绑定。
+    -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>

@@ -1,5 +1,6 @@
 package com.cairn.runtime.config;
 
+import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.Planner;
 import com.cairn.spec.plan.RejectionReason;
 import com.cairn.spec.ossie.ModelLint;
@@ -52,27 +53,47 @@ import java.util.concurrent.Executors;
  */
 public final class ModelAdminServer {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(ModelAdminServer.class);
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final ModelStore store;
     private final HttpServer server;
+    /** 审计库连接，用于影响面回放。**为 null 时影响面不可用**（见 ADR-0011）。 */
+    private final java.sql.Connection auditConn;
+    private final String defaultDialect;
 
-    private ModelAdminServer(ModelStore store, HttpServer server) {
+    private ModelAdminServer(ModelStore store, HttpServer server,
+                             java.sql.Connection auditConn, String defaultDialect) {
         this.store = store;
         this.server = server;
+        this.auditConn = auditConn;
+        this.defaultDialect = defaultDialect;
     }
 
     public static ModelAdminServer start(int port, ModelStore store) throws IOException, SQLException {
+        return start(port, store, null, "postgresql");
+    }
+
+    /**
+     * @param auditConn      审计库连接。**为 null 时影响面显示「不可用」**，
+     *                       而不是「无影响」—— 后者是假的安全感
+     * @param defaultDialect 影响面回放用的方言
+     */
+    public static ModelAdminServer start(int port, ModelStore store,
+                                         java.sql.Connection auditConn,
+                                         String defaultDialect)
+            throws IOException, SQLException {
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
-        ModelAdminServer s = new ModelAdminServer(store, http);
+        ModelAdminServer s = new ModelAdminServer(store, http, auditConn, defaultDialect);
         http.createContext("/admin/", s::handle);
         // 静态资源：前端产物在最后才 build，所以是懒加载 + 缺少时给提示
         http.createContext("/console/", s::handleStatic);
         http.setExecutor(Executors.newFixedThreadPool(4));
         http.start();
-        System.err.println("[cairn-admin] 监听 :" + s.port());
-        System.err.println("[cairn-admin] 警告：配置管理端点**不做认证**。"
-                + "必须部署在内网或反向代理认证之后。");
+        log.info("配置管理端点监听 :{}", s.port());
+        log.warn("配置管理端点不做认证。必须部署在内网或反向代理认证之后。");
         return s;
     }
 
@@ -156,7 +177,7 @@ public final class ModelAdminServer {
         } catch (IllegalStateException e) {
             respond(ex, 409, error("invalid_state", e.getMessage(), java.util.Map.<String, Object>of()));
         } catch (SQLException e) {
-            System.err.println("[cairn-admin] 数据库错误:" + e.getMessage());
+            log.error("配置库操作失败：{}", e.getMessage(), e);
             respond(ex, 500, error("db_error", "数据库错误", java.util.Map.<String, Object>of()));
         }
     }
@@ -219,6 +240,7 @@ public final class ModelAdminServer {
                 }
                 case "lint" -> lint(ex, id);
                 case "preview" -> preview(ex, id);
+                case "impact" -> impact(ex, id);
                 default -> respond(ex, 404, error("not_found", "未知操作：" + action, java.util.Map.<String, Object>of()));
             }
             return;
@@ -333,6 +355,103 @@ public final class ModelAdminServer {
         o.put("updatedBy", v.updatedBy());
         o.put("doc", v.doc());
         return o;
+    }
+
+    /**
+     * 发布影响面：用最近的历史查询回放这个版本。见 ADR-0011。
+     *
+     * <p>只编译不执行 —— 影响面关心「能不能查」，不是「查出什么」。
+     */
+    private void impact(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.of()));
+            return;
+        }
+
+        ObjectNode out = JSON.createObjectNode();
+
+        if (auditConn == null) {
+            // **明确说「不可用」，不说「无影响」** ——
+            // 后者会让发布者以为检查过了。
+            out.put("available", false);
+            out.put("reason", "未配置审计库（CAIRN_AUDIT_JDBC_URL），无法用历史查询做影响面分析");
+            respond(ex, 200, out);
+            return;
+        }
+
+        int days = 7;
+        int limit = 200;
+        var uri = ex.getRequestURI().getQuery();
+        if (uri != null) {
+            for (String kv : uri.split("&")) {
+                String[] p = kv.split("=", 2);
+                if (p.length == 2) {
+                    try {
+                        if (p[0].equals("days")) days = Integer.parseInt(p[1]);
+                        if (p[0].equals("limit")) limit = Integer.parseInt(p[1]);
+                    } catch (NumberFormatException ignored) {
+                        // 参数不合法时用默认值，不让整个请求失败
+                    }
+                }
+            }
+        }
+
+        try {
+            var samples = new com.cairn.runtime.config.AuditSamples(auditConn)
+                    .recent(days, limit);
+
+            if (samples.isEmpty()) {
+                out.put("available", true);
+                out.put("days", days);
+                out.put("samples", 0);
+                out.put("reason", "最近 " + days + " 天没有可回放的历史查询");
+                respond(ex, 200, out);
+                return;
+            }
+
+            var newModel = ModelStore.validate(v.doc());
+            // 当前生效版本作为对照。没有发布过时用 null ——
+            // 那说明这是首次发布，没有「旧行为」可比
+            SemanticModel oldModel = store.published(v.modelId())
+                    .map(pub -> ModelStore.validate(pub.doc()))
+                    .orElse(null);
+
+            var report = com.cairn.runtime.config.ImpactAnalysis.analyze(
+                    oldModel, newModel, samples,
+                    com.cairn.spec.emit.SqlDialect.of(defaultDialect));
+
+            out.put("available", true);
+            out.put("days", days);
+            out.put("samples", report.samples());
+            out.put("skipped", report.skipped());
+            out.put("unchanged", report.unchanged());
+            out.put("regressionQueries", report.regressionQueries());
+            out.put("fixQueries", report.fixQueries());
+            out.put("stale", oldModel == null);
+
+            ArrayNode reg = out.putArray("regressions");
+            for (var c : report.regressions()) {
+                ObjectNode o = reg.addObject();
+                o.put("shape", c.shape());
+                o.put("count", c.count());
+                o.put("reason", c.reason());
+                o.put("detail", c.detail());
+            }
+            ArrayNode fix = out.putArray("fixes");
+            for (var c : report.fixes()) {
+                ObjectNode o = fix.addObject();
+                o.put("shape", c.shape());
+                o.put("count", c.count());
+            }
+        } catch (IllegalArgumentException e) {
+            out.put("available", false);
+            out.put("reason", "模型无法加载：" + e.getMessage());
+        } catch (SQLException e) {
+            out.put("available", false);
+            out.put("reason", "读取审计失败：" + e.getMessage());
+        }
+        respond(ex, 200, out);
     }
 
     // ────────────────────────────────────────────────────────

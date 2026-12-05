@@ -31,6 +31,9 @@ import java.util.regex.Pattern;
  */
 public final class JdbcAuditSink implements AuditSink {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(JdbcAuditSink.class);
+
     /**
      * 建表语句。
      *
@@ -152,12 +155,10 @@ public final class JdbcAuditSink implements AuditSink {
         try {
             recordOrThrow(r);
         } catch (SQLException e) {
-            System.err.println("[AUDIT-FAIL] 审计写入失败 trace=" + r.traceId()
-                    + " user=" + r.userId() + ":" + e.getMessage()
-                    + " —— 这一条审计丢失，请检查审计库可用性");
+            log.error("审计写入失败 trace={} user={}：{} —— 这一条审计丢失，"
+                    + "请检查审计库可用性", r.traceId(), r.userId(), e.getMessage());
         } catch (RuntimeException e) {
-            System.err.println("[AUDIT-FAIL] 审计写入内部错误 trace=" + r.traceId()
-                    + ":" + e);
+            log.error("审计写入内部错误 trace={}", r.traceId(), e);
         }
     }
 

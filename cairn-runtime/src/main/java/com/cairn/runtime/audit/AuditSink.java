@@ -28,13 +28,17 @@ public interface AuditSink {
     }
 
     /**
-     * 写到 JDK 日志。没有审计表时的兜底 —— 它不会丢（日志会被收集），
+     * 写到日志。没有审计表时的兜底 —— 它不会丢（日志会被收集），
      * 但不能查询、不能统计。
      *
      * <p>作为默认实现而不是唯一实现：真正的审计需要能查，
      * 而「翻日志 grep」不是能查。
+     *
+     * <p>方法名保持 {@code stderr} 是历史原因（它原来打 System.err）。
+     * 现在走 slf4j，输出通道由 logback 配置决定。
      */
     static AuditSink stderr() {
+        org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger("cairn.audit");
         return r -> {
             StringBuilder sb = new StringBuilder("[AUDIT] ");
             sb.append(r.at()).append(' ');
@@ -63,7 +67,7 @@ public interface AuditSink {
             if (r.error() != null) {
                 sb.append(" error=").append(r.error());
             }
-            System.err.println(sb);
+            log.info(sb.toString());
         };
     }
 }

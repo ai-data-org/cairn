@@ -19,6 +19,10 @@
       <groupId>com.cairn</groupId>
       <artifactId>cairn-spec</artifactId>
     </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
     <!--
       连接池。DataSources 默认是每次 DriverManager.getConnection ——
       那在并发下会打爆数据库。HikariPooledDataSources 用这个。

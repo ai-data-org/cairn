@@ -152,6 +152,21 @@ export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值�
 
 审计记录**查询意图与执行事实，不记录返回数据**（ADR-0009）。
 
+**发布前的影响面分析**：用最近 N 天的历史查询回放新版本，看哪些从「能查」
+变成「被拒」（ADR-0011）。只编译不执行 —— 关心的是「能不能查」，不是「查出什么」。
+
+```
+POST /admin/versions/{id}/impact?days=7&limit=200
+→ {"regressions":[{"shape":"revenue | customers.region","count":12,
+                   "reason":"MISSING_CARDINALITY"}], "fixes":[...]}
+```
+
+日志用 slf4j + logback（ADR-0012）。级别用环境变量调：
+
+```bash
+export CAIRN_LOG_LEVEL=DEBUG   # 默认 INFO
+```
+
 连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」：
 
 ```bash
@@ -198,6 +213,8 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
 - [ADR 0009](docs/decisions/0009-audit-intent-not-results.md) —— 审计为什么只记意图不记数据
 - [ADR 0010](docs/decisions/0010-web-config-store.md) —— 配置存库、版本不可变、草稿不出数据
+- [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
+- [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
 
 ## 配置管理台
 

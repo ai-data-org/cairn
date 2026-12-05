@@ -60,6 +60,9 @@ import java.util.concurrent.Executors;
  */
 public final class CairnServer {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(CairnServer.class);
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** 模型来源。文件加载时是固定一个；Web 平台用 StoreBackedProvider（ADR-0010）。 */
@@ -149,11 +152,13 @@ public final class CairnServer {
         http.setExecutor(Executors.newFixedThreadPool(4));
         http.start();
 
-        System.err.println("[cairn] 监听 :" + s.port());
-        System.err.println("[cairn] 警告：本服务不做认证，信任 X-Cairn-* 身份头。");
-        System.err.println("[cairn]       部署时必须放在可信网关之后，否则身份可被伪造。");
+        log.info("监听 :{}", s.port());
+        // 安全提示用 WARN 而不是 INFO —— 它们说的是风险，
+        // 被默认级别藏起来就等于没说（ADR-0012）
+        log.warn("本服务不做认证，信任 X-Cairn-* 身份头。"
+                + "部署时必须放在可信网关之后，否则身份可被伪造。");
         if (policy == Policies.open() || isOpenLike(policy)) {
-            System.err.println("[cairn] 警告：当前策略可能是全放行，仅适用于本地开发。");
+            log.warn("当前策略可能是全放行，仅适用于本地开发。");
         }
         return s;
     }
@@ -180,7 +185,7 @@ public final class CairnServer {
             try {
                 poolToClose.close();
             } catch (Exception e) {
-                System.err.println("[cairn] 关闭连接池失败:" + e.getMessage());
+                log.warn("关闭连接池失败：{}", e.getMessage());
             }
         }
     }
@@ -239,8 +244,7 @@ public final class CairnServer {
         } catch (RuntimeException e) {
             // 编译期不该抛异常（拒绝是返回值）。抛了就是引擎 bug ——
             // 记下来，但对调用方只说「内部错误」，不暴露堆栈。
-            System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
-            e.printStackTrace();
+            log.error("编译内部错误 principal={}", who.userId(), e);
             auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query, null, null,
                     null, null, false, elapsedMs(start), "编译内部错误");
             respond(ex, 500, error("internal", "编译内部错误"));
@@ -313,8 +317,7 @@ public final class CairnServer {
         try {
             result = Cairn.compile(model, query, dialect, policy, who);
         } catch (RuntimeException e) {
-            System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
-            e.printStackTrace();
+            log.error("编译内部错误 principal={}", who.userId(), e);
             auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query, null, null,
                     null, null, false, elapsedMs(start), "编译内部错误");
             respond(ex, 500, error("internal", "编译内部错误"));
@@ -353,7 +356,8 @@ public final class CairnServer {
         } catch (java.sql.SQLException e) {
             // 执行失败。**不把驱动原始错误直接吐出去** ——
             // 它可能含表名、列名、甚至连接串片段。
-            System.err.println("[cairn] 执行失败 principal=" + who.userId() + ":" + e.getMessage());
+            // 不打参数值 —— 可能含敏感信息（ADR-0012）
+            log.error("执行失败 principal={}：{}", who.userId(), e.getMessage());
             auditRecord(traceId, who, AuditRecord.Outcome.FAILED, query,
                     compiled.sql(), compiled.params(), null, null, false,
                     elapsedMs(start), "执行失败");
@@ -437,7 +441,7 @@ public final class CairnServer {
                     sql, params, rowCount, truncated, elapsedMs, error));
         } catch (RuntimeException e) {
             // 连构造记录都失败了 —— 这是 bug，不是审计库的问题
-            System.err.println("[AUDIT-FAIL] 构造审计记录失败 trace=" + traceId + ":" + e);
+            log.error("构造审计记录失败 trace={}", traceId, e);
         }
     }
 

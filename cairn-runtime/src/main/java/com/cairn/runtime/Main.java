@@ -18,6 +18,9 @@ import java.nio.file.Path;
  */
 public final class Main {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(Main.class);
+
     public static void main(String[] args) throws Exception {
         if (args.length < 2 || !"serve".equals(args[0])) {
             usage();
@@ -37,22 +40,21 @@ public final class Main {
             switch (args[i]) {
                 case "--port" -> {
                     if (i + 1 >= args.length) {
-                        System.err.println("--port 缺参数");
+                        log.error("--port 缺参数");
                         System.exit(64);
                     }
                     port = Integer.parseInt(args[++i]);
                 }
                 case "--open" -> open = true;
                 default -> {
-                    System.err.println("未知参数:" + args[i]);
+                    log.error("未知参数：{}", args[i]);
                     System.exit(64);
                 }
             }
         }
 
-        System.err.println("[cairn] 模型:" + model.name()
-                + "（" + model.datasets().size() + " 张表 / "
-                + model.metrics().size() + " 个指标）");
+        log.info("模型 {}（{} 张表 / {} 个指标）",
+                model.name(), model.datasets().size(), model.metrics().size());
 
         serveWith(port, com.cairn.runtime.config.ModelProvider.of(model), open);
     }
@@ -75,21 +77,19 @@ public final class Main {
         var runner = sources.isEmpty() ? null
                 : new com.cairn.exec.QueryRunner(sources);
         if (runner == null) {
-            System.err.println("[cairn] 未配置数据源（CAIRN_JDBC_URL），"
-                    + "/query 将返回 503，只能用 /compile。");
+            log.warn("未配置数据源（CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
         }
 
         var audit = auditFromEnv();
         if (audit == null) {
-            System.err.println("[cairn] 未配置审计库（CAIRN_AUDIT_JDBC_URL），"
-                    + "审计只打到 stderr，无法查询。");
+            log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
         }
 
         var policy = open ? Policies.open() : Policies.denyAll();
         if (open) {
-            System.err.println("[cairn] 注意：--open 使用全放行策略，仅适用于本地开发。");
+            log.warn("--open 使用全放行策略，仅适用于本地开发。");
         } else {
-            System.err.println("[cairn] 使用默认的全拒策略。要放行需要自己实现 AccessPolicy。");
+            log.warn("使用默认的全拒策略。要放行需要自己实现 AccessPolicy。");
         }
 
         // 池要能被服务关掉。静态类型是 DataSources，运行时才知道是不是池。
@@ -118,7 +118,7 @@ public final class Main {
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 case "--console-port" -> consolePort = Integer.parseInt(args[++i]);
                 default -> {
-                    System.err.println("未知参数:" + args[i]);
+                    log.error("未知参数：{}", args[i]);
                     System.exit(64);
                 }
             }
@@ -126,7 +126,7 @@ public final class Main {
 
         String storeUrl = System.getenv("CAIRN_STORE_JDBC_URL");
         if (storeUrl == null || storeUrl.isBlank()) {
-            System.err.println("[cairn] --store 模式需要 CAIRN_STORE_JDBC_URL（配置库）");
+            log.error("--store 模式需要 CAIRN_STORE_JDBC_URL（配置库）");
             System.exit(64);
         }
         var storeConn = java.sql.DriverManager.getConnection(storeUrl,
@@ -137,8 +137,8 @@ public final class Main {
         store.ensureSchema();
         var provider = new com.cairn.runtime.config.StoreBackedProvider(store);
 
-        System.err.println("[cairn] 配置库模式。模型来自 cairn_model_version。");
-        System.err.println("[cairn] 提醒：没有已发布版本的模型不能被查询（ADR-0010）。");
+        log.info("配置库模式。模型来自 cairn_model_version。");
+        log.info("提醒：没有已发布版本的模型不能被查询（ADR-0010）。");
 
         var admin = com.cairn.runtime.config.ModelAdminServer.start(consolePort, store);
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
@@ -187,13 +187,13 @@ public final class Main {
 
             var sink = new com.cairn.runtime.audit.JdbcAuditSink(ds, fields);
             sink.ensureTable();
-            System.err.println("[cairn] 审计库已连接（池 4），脱敏字段:" + fields);
+            log.info("审计库已连接（池 4），脱敏字段：{}", fields);
             return new ClosableAudit(sink, ds);
         } catch (RuntimeException | java.sql.SQLException e) {
             // 审计库连不上时**不能静默降级成 stderr 就完事** ——
             // 运维以为有审计，其实没有。明确报错，让人修。
-            System.err.println("[cairn] 审计库连接失败:" + e.getMessage());
-            System.err.println("[cairn] 本次以 stderr 审计运行 —— 不可查询，请尽快修复。");
+            log.error("审计库连接失败：{}", e.getMessage());
+            log.warn("本次以日志审计运行 —— 不可查询，请尽快修复。");
             return com.cairn.runtime.audit.AuditSink.stderr();
         }
     }
@@ -239,7 +239,7 @@ public final class Main {
         try {
             return Long.parseLong(v.trim());
         } catch (NumberFormatException e) {
-            System.err.println("[cairn] 环境变量 " + key + " 不是数字，用默认值 " + fallback);
+            log.warn("环境变量 {} 不是数字，用默认值 {}", key, fallback);
             return fallback;
         }
     }
@@ -287,8 +287,7 @@ public final class Main {
                 .map(n -> new com.cairn.exec.DataSourceConfig(
                         n, dialect, url, user, pass, poolSettings))
                 .toList();
-        System.err.println("[cairn] 数据源:" + names + "（" + dialect.name()
-                + "，池 " + poolSettings.maxPoolSize() + "）");
+        log.info("数据源：{}（{}，池 {}）", names, dialect.name(), poolSettings.maxPoolSize());
         return new com.cairn.exec.HikariPooledDataSources(configs);
     }
 
