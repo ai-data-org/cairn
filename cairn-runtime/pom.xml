@@ -10,7 +10,10 @@
   </parent>
   <artifactId>cairn-runtime</artifactId>
   <name>Cairn :: Runtime</name>
-  <description>服务层：HTTP / 权限 / 审计 / 连接池。</description>
+  <description>
+    HTTP 服务层。只依赖 JDK 自带的 com.sun.net.httpserver ——
+    不需要 Spring。接入方若要嵌进自己的应用，直接调 Cairn.compile 即可。
+  </description>
   <dependencies>
     <dependency>
       <groupId>com.cairn</groupId>
@@ -19,6 +22,10 @@
     <dependency>
       <groupId>com.cairn</groupId>
       <artifactId>cairn-ontology</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
     </dependency>
   </dependencies>
 </project>

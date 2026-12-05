@@ -45,13 +45,25 @@ public final class SqlRenderer {
      */
     public static RenderedSql render(SemanticModel model, MetricQuery query,
                                      Plan plan, SqlDialect dialect) {
-        if (query.limit() != null) {
-            // 分治聚合加 LIMIT 需要包一层外层 SELECT，和单事实的 limit 位置不同。
-            // 第一版两种路径都支持，但都限制在同样语义：限制最终结果行数。
-        }
+        return render(model, query, plan, dialect, com.cairn.spec.Cairn.AccessContext.unrestricted());
+    }
+
+    /**
+     * 渲染，带权限上下文。
+     *
+     * <p>{@code access} 决定哪些列渲染成 NULL（脱敏）。行级过滤已经在
+     * {@link com.cairn.spec.Cairn} 里 AND 进 query 了 —— 这里只管列级。
+     *
+     * <p>为什么不把行级也放这里：行级条件是调用方看不到的，
+     * 必须与调用方的条件合并成同一个 WHERE；而列级只影响 SELECT 列表。
+     * 分开处理，各自的正确性更容易论证。
+     */
+    public static RenderedSql render(SemanticModel model, MetricQuery query,
+                                     Plan plan, SqlDialect dialect,
+                                     com.cairn.spec.Cairn.AccessContext access) {
         return plan.aggregateLocality()
-                ? renderAggregateLocality(model, query, plan, dialect)
-                : renderSingle(model, query, plan, dialect);
+                ? renderAggregateLocality(model, query, plan, dialect, access)
+                : renderSingle(model, query, plan, dialect, access);
     }
 
     // ────────────────────────────────────────────────────────────
@@ -59,7 +71,8 @@ public final class SqlRenderer {
     // ────────────────────────────────────────────────────────────
 
     private static RenderedSql renderSingle(SemanticModel model, MetricQuery query,
-                                            Plan plan, SqlDialect dialect) {
+                                            Plan plan, SqlDialect dialect,
+                                            com.cairn.spec.Cairn.AccessContext access) {
         Plan.AggregationUnit unit = plan.units().get(0);
         List<Object> params = new ArrayList<>();
 
@@ -78,6 +91,11 @@ public final class SqlRenderer {
         // 维度（先维度后指标：读结果时先看分组，再看数值）
         Map<String, String> dimExpressions = new LinkedHashMap<>();
         for (QueryBinder.BoundDimension d : unit.dimensions()) {
+            // 脱敏列不能当维度：渲染成 NULL 再 GROUP BY 会让所有行塌成一组，
+            // 调用方能从「一共几组」推测出总行量级。这是行级信息泄露。
+            if (access.isMasked(d.dataset(), d.field().name())) {
+                throw new MaskedDimensionException(d.dataset() + "." + d.field().name());
+            }
             String expr = fieldExpr(model, d.dataset(), d.field(), d.role(), aliases, dialect);
             if (d.field().isTime() && query.grain().truncates()) {
                 expr = dialect.dateTrunc(query.grain().name().toLowerCase(), expr);
@@ -140,7 +158,8 @@ public final class SqlRenderer {
      * 所以不可能互相乘。
      */
     private static RenderedSql renderAggregateLocality(SemanticModel model, MetricQuery query,
-                                                       Plan plan, SqlDialect dialect) {
+                                                       Plan plan, SqlDialect dialect,
+                                                       com.cairn.spec.Cairn.AccessContext access) {
         List<Object> params = new ArrayList<>();
         List<String> cteNames = new ArrayList<>();
         StringBuilder ctes = new StringBuilder();
@@ -163,6 +182,9 @@ public final class SqlRenderer {
 
             List<String> items = new ArrayList<>();
             for (QueryBinder.BoundDimension d : dims) {
+                if (access.isMasked(d.dataset(), d.field().name())) {
+                    throw new MaskedDimensionException(d.dataset() + "." + d.field().name());
+                }
                 String expr = fieldExpr(model, d.dataset(), d.field(), d.role(), aliases, dialect);
                 if (d.field().isTime() && query.grain().truncates()) {
                     expr = dialect.dateTrunc(query.grain().name().toLowerCase(), expr);
@@ -277,6 +299,20 @@ public final class SqlRenderer {
      * 这样审计时看到 {@code t1 JOIN t2} 能回答「t2 是什么角色」，
      * 而不是面对一个纯递增序号。
      */
+    /** 用脱敏列做维度。由 {@link com.cairn.spec.Cairn} 转成 MASKED_DIMENSION 诊断。 */
+    public static final class MaskedDimensionException extends RuntimeException {
+        private final String field;
+
+        public MaskedDimensionException(String field) {
+            super("不能用脱敏列做分组维度：" + field);
+            this.field = field;
+        }
+
+        public String field() {
+            return field;
+        }
+    }
+
     private static final class AliasMap {
 
         /**

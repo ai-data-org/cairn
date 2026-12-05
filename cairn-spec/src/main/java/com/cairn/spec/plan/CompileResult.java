@@ -15,9 +15,16 @@ import java.util.List;
  */
 public sealed interface CompileResult permits CompileResult.Compiled, CompileResult.Rejected {
 
-    /** 成功。SQL 与它的生成依据一起返回 —— 计划本身要能被审计。 */
+    /**
+     * 成功。SQL 与它的生成依据一起返回 —— 计划本身要能被审计。
+     *
+     * <p>{@code params} 是 SQL 里 {@code ?} 的绑定值，按出现顺序。
+     * <b>必须带出来</b>：筛选值是参数化的（防注入），
+     * 调用方只拿到 SQL 而不知道参数，就无法执行。
+     */
     record Compiled(
             String sql,
+            List<Object> params,
             QueryPlan plan,
             List<Diagnostic> notes
     ) implements CompileResult {
@@ -25,7 +32,21 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
             if (sql == null || sql.isBlank()) {
                 throw new IllegalArgumentException("编译成功却没有 SQL");
             }
+            params = params == null ? List.of() : java.util.Collections.unmodifiableList(
+                    new java.util.ArrayList<>(params));
+            // 占位符个数必须与参数个数一致。不一致会让执行时抛一个
+            // 「参数索引越界」，而那个错误不告诉你哪个筛选条件出了问题。
+            long placeholders = sql.chars().filter(c -> c == '?').count();
+            if (placeholders != params.size()) {
+                throw new IllegalStateException(
+                        "SQL 有 " + placeholders + " 个占位符，但有 " + params.size() + " 个参数");
+            }
             notes = notes == null ? List.of() : List.copyOf(notes);
+        }
+
+        /** 兼容构造器：没有参数的场景（测试与短期迁移）。 */
+        public Compiled(String sql, QueryPlan plan, List<Diagnostic> notes) {
+            this(sql, List.of(), plan, notes);
         }
 
         /** 没有警告的便捷判断。 */

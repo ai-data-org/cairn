@@ -115,7 +115,7 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 
 ## 状态
 
-**M1 完成**:加载 → 规划 → 生成 SQL。全链路可用。
+**M4 完成**:加载 → 权限 → 规划 → 生成 SQL，带 HTTP 服务。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -126,6 +126,20 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 ```
 
 `plan` 的退出码：0 规划成功，2 被拒（会打印原因与替代方案）。
+
+HTTP 服务（本地开发用 `--open`，生产需自己实现策略）：
+
+```bash
+./bin/cairn serve examples/minimal.yaml --port 8080 --open
+
+curl -X POST localhost:8080/compile \
+  -H 'Content-Type: application/json' \
+  -H 'X-Cairn-User: u1' -H 'X-Cairn-Attr-region: %E5%8D%8E%E4%B8%9C' \
+  -d '{"metrics":["revenue"],"groupBy":["customers.region"]}'
+```
+
+返回 `{"status":"compiled","sql":...,"params":[...]}` 或
+`{"status":"rejected","reason":...,"diagnostics":[...],"alternatives":[...]}`。
 
 **差分测试**在真实 MySQL 上跑，把生成的 SQL 与手写的正确 SQL 对照：
 
@@ -144,6 +158,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
 - [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真库而不是 H2
 - [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
+- [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
 
 ## 许可
 

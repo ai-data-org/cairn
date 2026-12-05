@@ -1,0 +1,401 @@
+package com.cairn.runtime;
+
+import com.cairn.spec.Cairn;
+import com.cairn.spec.auth.AccessPolicy;
+import com.cairn.spec.auth.Policies;
+import com.cairn.spec.auth.Principal;
+import com.cairn.spec.emit.SqlDialect;
+import com.cairn.spec.ir.Filter;
+import com.cairn.spec.ir.MetricQuery;
+import com.cairn.spec.ir.TimeGrain;
+import com.cairn.spec.model.SemanticModel;
+import com.cairn.spec.plan.CompileResult;
+import com.cairn.spec.plan.RejectionReason;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
+
+/**
+ * HTTP 服务：把 {@link Cairn#compile} 暴露出去。
+ *
+ * <h2>为什么不用 Spring</h2>
+ *
+ * <p>JDK 自带 {@code com.sun.net.httpserver} 够用：两个端点、JSON 进出、无状态。
+ * Spring 会带来 30MB+ 依赖与一套生命周期，而这个模块的全部价值是
+ * 「把编译结果稳定地吐给调用方」。
+ *
+ * <p>需要 Spring 的接入方可以在自己的应用里直接调 {@link Cairn#compile} ——
+ * 那才是本项目的核心，HTTP 只是众多外壳之一。
+ *
+ * <h2>两个端点</h2>
+ *
+ * <ul>
+ *   <li>{@code POST /compile} —— 编译查询，返回 SQL 或拒绝原因</li>
+ *   <li>{@code GET /health} —— 存活探针</li>
+ * </ul>
+ *
+ * <h2>身份从哪里来</h2>
+ *
+ * <p>本服务**不做认证**。它信任调用方传来的身份头
+ * （{@code X-Cairn-User}、{@code X-Cairn-Roles}、{@code X-Cairn-*}）。
+ *
+ * <p>这是刻意的：认证是网关的职责，语义层不该重新发明一套。
+ * 但**部署时必须把它放在可信网关之后** —— 否则任何人都能伪造身份头。
+ * 这一点写在 {@link #CairnServer} 的启动日志里。
+ */
+public final class CairnServer {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final SemanticModel model;
+    private final AccessPolicy policy;
+    private final HttpServer server;
+
+    private CairnServer(SemanticModel model, AccessPolicy policy, HttpServer server) {
+        this.model = model;
+        this.policy = policy;
+        this.server = server;
+    }
+
+    /**
+     * 起一个服务。
+     *
+     * @param port   端口。0 表示随机（测试用）
+     * @param model  语义模型
+     * @param policy 权限策略。**默认给 denyAll** —— 见 start 的重载
+     */
+    public static CairnServer start(int port, SemanticModel model, AccessPolicy policy)
+            throws IOException {
+        HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
+        CairnServer s = new CairnServer(model, policy, http);
+
+        http.createContext("/health", s::handleHealth);
+        http.createContext("/compile", s::handleCompile);
+        http.setExecutor(Executors.newFixedThreadPool(4));
+        http.start();
+
+        System.err.println("[cairn] 监听 :" + s.port());
+        System.err.println("[cairn] 警告：本服务不做认证，信任 X-Cairn-* 身份头。");
+        System.err.println("[cairn]       部署时必须放在可信网关之后，否则身份可被伪造。");
+        if (policy == Policies.open() || isOpenLike(policy)) {
+            System.err.println("[cairn] 警告：当前策略可能是全放行，仅适用于本地开发。");
+        }
+        return s;
+    }
+
+    /** 便捷：全拒策略。没配策略时的安全默认。 */
+    public static CairnServer start(int port, SemanticModel model) throws IOException {
+        return start(port, model, Policies.denyAll());
+    }
+
+    private static boolean isOpenLike(AccessPolicy p) {
+        // 粗略判断：对匿名主体放行 revenue 之类无从判断，这里只对比 identity
+        return p == Policies.open();
+    }
+
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    public void stop() {
+        server.stop(0);
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 端点
+    // ────────────────────────────────────────────────────────
+
+    private void handleHealth(HttpExchange ex) throws IOException {
+        if (!"GET".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 GET"));
+            return;
+        }
+        respond(ex, 200, Map.of("status", "ok"));
+    }
+
+    private void handleCompile(HttpExchange ex) throws IOException {
+        if (!"POST".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 POST"));
+            return;
+        }
+
+        JsonNode body;
+        try (InputStream in = ex.getRequestBody()) {
+            body = JSON.readTree(in);
+        } catch (IOException e) {
+            respond(ex, 400, error("bad_json", "请求体不是合法 JSON"));
+            return;
+        }
+
+        MetricQuery query;
+        SqlDialect dialect;
+        try {
+            query = parseQuery(body);
+            dialect = SqlDialect.of(textOr(body, "dialect", "postgresql"));
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage()));
+            return;
+        }
+
+        Principal who = principalFrom(ex);
+
+        CompileResult result;
+        try {
+            result = Cairn.compile(model, query, dialect, policy, who);
+        } catch (RuntimeException e) {
+            // 编译期不该抛异常（拒绝是返回值）。抛了就是引擎 bug ——
+            // 记下来，但对调用方只说「内部错误」，不暴露堆栈。
+            System.err.println("[cairn] 编译内部错误 principal=" + who.userId());
+            e.printStackTrace();
+            respond(ex, 500, error("internal", "编译内部错误"));
+            return;
+        }
+
+        if (result instanceof CompileResult.Compiled c) {
+            respond(ex, 200, compiledBody(c));
+        } else {
+            var r = (CompileResult.Rejected) result;
+            // 拒绝不是 5xx —— 它是正常结果。用 422 与「请求格式错」区分开。
+            respond(ex, 422, rejectedBody(r));
+        }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 序列化
+    // ────────────────────────────────────────────────────────
+
+    private ObjectNode compiledBody(CompileResult.Compiled c) {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "compiled");
+        out.put("sql", c.sql());
+        // 参数必须带出来：筛选值是参数化的（防注入），
+        // 调用方拿到 WHERE x = ? 却不知道 ? 是什么就没法执行。
+        ArrayNode params = out.putArray("params");
+        for (Object p : c.params()) {
+            if (p == null) {
+                params.addNull();
+            } else if (p instanceof Number n) {
+                params.add(n.doubleValue());
+            } else if (p instanceof Boolean b) {
+                params.add(b);
+            } else {
+                params.add(String.valueOf(p));
+            }
+        }
+        ObjectNode plan = out.putObject("plan");
+        plan.put("aggregateLocality", c.plan().aggregateLocality());
+        plan.put("grain", c.plan().grain());
+        ArrayNode joins = plan.putArray("joins");
+        for (var j : c.plan().joins()) {
+            ObjectNode o = joins.addObject();
+            o.put("from", j.from());
+            o.put("to", j.to());
+            o.put("cardinality", j.cardinality());
+        }
+        ArrayNode notes = out.putArray("notes");
+        for (var n : c.notes()) {
+            notes.add(n.message());
+        }
+        return out;
+    }
+
+    private ObjectNode rejectedBody(CompileResult.Rejected r) {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "rejected");
+        out.put("reason", r.primaryReason().name());
+        ArrayNode diags = out.putArray("diagnostics");
+        for (var d : r.diagnostics()) {
+            ObjectNode o = diags.addObject();
+            o.put("reason", d.reason().name());
+            o.put("severity", d.severity().name());
+            o.put("message", d.message());
+            ArrayNode rel = o.putArray("related");
+            d.related().forEach(rel::add);
+        }
+        // 替代方案：让 agent 能自我修复
+        ArrayNode alts = out.putArray("alternatives");
+        for (var a : r.alternatives()) {
+            ObjectNode o = alts.addObject();
+            o.put("description", a.description());
+            ArrayNode ms = o.putArray("metrics");
+            a.metrics().forEach(ms::add);
+            ArrayNode gb = o.putArray("groupBy");
+            a.groupBy().forEach(gb::add);
+        }
+        return out;
+    }
+
+    private static ObjectNode error(String code, String message) {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "error");
+        out.put("code", code);
+        out.put("message", message);
+        return out;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 解析
+    // ────────────────────────────────────────────────────────
+
+    private static MetricQuery parseQuery(JsonNode body) {
+        if (body == null || !body.isObject()) {
+            throw new IllegalArgumentException("请求体必须是 JSON 对象");
+        }
+        List<String> metrics = strings(body.get("metrics"));
+        if (metrics.isEmpty()) {
+            throw new IllegalArgumentException("metrics 不能为空");
+        }
+        List<String> groupBy = strings(body.get("groupBy"));
+        List<Filter> filters = new ArrayList<>();
+        JsonNode f = body.get("filters");
+        if (f != null && f.isArray()) {
+            for (JsonNode n : f) {
+                filters.add(parseFilter(n));
+            }
+        }
+        TimeGrain grain = TimeGrain.parse(textOr(body, "grain", "day"));
+        Integer limit = body.hasNonNull("limit") ? body.get("limit").asInt() : null;
+        return new MetricQuery(metrics, groupBy, filters, grain, limit);
+    }
+
+    private static Filter parseFilter(JsonNode n) {
+        String field = textOr(n, "field", null);
+        String op = textOr(n, "operator", "EQ");
+        Filter.Operator operator;
+        try {
+            operator = Filter.Operator.valueOf(op.toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("不认识的 operator：" + op);
+        }
+        if (operator == Filter.Operator.IS_NULL) {
+            return new Filter(field, operator, new Filter.Value.Null());
+        }
+        JsonNode v = n.get("value");
+        if (v == null) {
+            throw new IllegalArgumentException("筛选条件缺 value：" + field);
+        }
+        return new Filter(field, operator, valueOf(v));
+    }
+
+    private static Filter.Value valueOf(JsonNode v) {
+        if (v.isNumber()) {
+            return Filter.Value.number(v.asDouble());
+        }
+        if (v.isBoolean()) {
+            return Filter.Value.bool(v.asBoolean());
+        }
+        if (v.isArray()) {
+            List<Filter.Value> items = new ArrayList<>();
+            for (JsonNode item : v) {
+                items.add(valueOf(item));
+            }
+            return new Filter.Value.List(items);
+        }
+        return Filter.Value.text(v.asText());
+    }
+
+    /**
+     * 从请求头取身份。
+     *
+     * <p><b>不做认证</b> —— 信任上游网关注入的头。见类注释。
+     */
+    private static Principal principalFrom(HttpExchange ex) {
+        String user = header(ex, "X-Cairn-User");
+        if (user == null || user.isBlank()) {
+            return Principal.anonymous();
+        }
+        Set<String> roles = new java.util.LinkedHashSet<>();
+        String roleHeader = header(ex, "X-Cairn-Roles");
+        if (roleHeader != null) {
+            for (String r : roleHeader.split(",")) {
+                if (!r.isBlank()) {
+                    roles.add(r.trim());
+                }
+            }
+        }
+        Map<String, String> attrs = new java.util.LinkedHashMap<>();
+        for (var h : ex.getRequestHeaders().entrySet()) {
+            // JDK 的 Headers 会把头名规范化成 Xxx-Xxx 形式，而不同实现
+            // 对大小写的处理不一致。比较时统一转小写 —— 否则
+            // X-Cairn-Attr-Region 匹配不上前缀，属性静默丢失，
+            // 而丢属性的后果是「没有过滤条件」，也就是全放行。
+            String k = h.getKey();
+            if (k != null && k.toLowerCase(java.util.Locale.ROOT)
+                    .startsWith("x-cairn-attr-")) {
+                // HTTP 头只能是 ASCII（RFC 7230）。属性值里常有中文
+                // （region=华东），所以约定用 URL 编码传。
+                // 解码失败时保留原值 —— 那说明调用方直接传了 ASCII，
+                // 不该因为我们多解一次就丢掉它。
+                String raw = h.getValue().get(0);
+                attrs.put(k.substring("X-Cairn-Attr-".length())
+                                .toLowerCase(java.util.Locale.ROOT),
+                        urlDecode(raw));
+            }
+        }
+        return new Principal(user, roles, attrs);
+    }
+
+    private static String urlDecode(String s) {
+        try {
+            return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return s;
+        }
+    }
+
+    private static String header(HttpExchange ex, String name) {
+        List<String> v = ex.getRequestHeaders().get(name);
+        if (v != null && !v.isEmpty()) {
+            return v.get(0);
+        }
+        // 兜底：大小写不敏感地找一遍
+        for (var e : ex.getRequestHeaders().entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
+                List<String> vals = e.getValue();
+                return vals == null || vals.isEmpty() ? null : vals.get(0);
+            }
+        }
+        return null;
+    }
+
+    private static List<String> strings(JsonNode n) {
+        List<String> out = new ArrayList<>();
+        if (n != null && n.isArray()) {
+            for (JsonNode x : n) {
+                if (x.isTextual()) {
+                    out.add(x.asText());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static String textOr(JsonNode n, String key, String fallback) {
+        JsonNode v = n == null ? null : n.get(key);
+        return v == null || v.isNull() ? fallback : v.asText();
+    }
+
+    private static void respond(HttpExchange ex, int status, Object body) throws IOException {
+        byte[] bytes = JSON.writeValueAsBytes(body);
+        ex.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+}

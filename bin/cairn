@@ -21,8 +21,20 @@ CLASSES="cairn-spec/target/classes"
 
 if [[ ! -f "$CP_FILE" || ! -d "$CLASSES" ]]; then
   echo "首次运行,编译中…" >&2
-  JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-spec compile dependency:build-classpath \
+  JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-spec -am compile dependency:build-classpath \
     -Dmdep.outputFile=target/cp.txt >&2
+fi
+
+# serve 走 runtime 模块（需要 HttpServer 与 Jackson）
+if [[ "${1:-}" == "serve" ]]; then
+  RT_CP_FILE="cairn-runtime/target/cp.txt"
+  RT_CLASSES="cairn-runtime/target/classes"
+  if [[ ! -f "$RT_CP_FILE" || ! -d "$RT_CLASSES" ]]; then
+    echo "首次运行 serve,编译中…" >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime -am install -DskipTests \
+      dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
+  fi
+  exec "$JAVA" -cp "$RT_CLASSES:$CLASSES:$(cat "$RT_CP_FILE")" com.cairn.runtime.Main "$@"
 fi
 
 exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.cairn.spec.cli.CairnCli "$@"

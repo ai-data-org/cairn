@@ -96,6 +96,22 @@ public enum RejectionReason {
     FORBIDDEN(false),
 
     /**
+     * 权限要求的行级过滤字段在模型里不存在。
+     *
+     * <p>这是**策略配置问题**，不是查询问题。必须拒绝而不是跳过 ——
+     * 跳过等于「没有过滤」，也就是全部放行。
+     */
+    POLICY_MISCONFIGURED(false),
+
+    /**
+     * 用脱敏列做了分组维度。
+     *
+     * <p>脱敏列渲染成 NULL 后再 GROUP BY，所有行会塌成一组，
+     * 调用方能从「一共几组」推测出总行数量级。这是行级信息的泄露。
+     */
+    MASKED_DIMENSION(false),
+
+    /**
      * 查询本身在语义上无意义 —— 例如没有任何指标。
      *
      * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
@@ -134,6 +150,8 @@ public enum RejectionReason {
             case MISSING_CARDINALITY -> "模型里缺少关系基数声明，无法证明聚合正确";
             case UNREACHABLE -> "这几张表之间没有可用的关联路径";
             case FORBIDDEN -> "无权访问请求的资源";
+            case POLICY_MISCONFIGURED -> "权限策略要求的过滤字段在模型里不存在";
+            case MASKED_DIMENSION -> "不能用脱敏列做分组维度";
             case INVALID_QUERY -> "查询本身不成立";
         };
     }
@@ -150,6 +168,8 @@ public enum RejectionReason {
             case MISSING_CARDINALITY -> "在模型的关系定义里补上基数";
             case UNREACHABLE -> "为这些表配置关联关系";
             case FORBIDDEN -> "联系管理员申请权限";
+            case POLICY_MISCONFIGURED -> "联系管理员检查权限策略配置";
+            case MASKED_DIMENSION -> "换一个维度，或申请该列的完整访问权限";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
         };
     }
