@@ -184,7 +184,7 @@ watch(() => props.name, load)
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
     <div v-else-if="loading" class="note">加载中…</div>
 
-    <div v-else class="layout">
+    <div v-else class="detail-layout">
       <aside class="versions" aria-label="版本列表">
         <div class="versions-head">
           <span class="label">版本</span>
@@ -251,16 +251,16 @@ watch(() => props.name, load)
           aria-label="Ossie 本体文档"
         />
 
-        <div class="hint">
-          <h3 class="hint-title">概念层级怎么写</h3>
-          <pre class="hint-code mono">ontology:
+        <div class="panel">
+          <h3 class="panel-title">概念层级怎么写</h3>
+          <pre class="code-block">ontology:
   - {concept: Dept, type: EntityType}
   - {concept: TechDept, type: EntityType, extends: [Dept]}
   - {concept: RndDept, type: EntityType, extends: [TechDept]}</pre>
-          <p class="hint-note">
+          <p class="field-note">
             发布后，模型里声明了「概念归属」的字段可以按父概念筛选 ——
-            <code class="mono">= 'TechDept'</code> 会编译成
-            <code class="mono">IN ('TechDept', 'RndDept')</code>。
+            <code class="code-inline">= 'TechDept'</code> 会编译成
+            <code class="code-inline">IN ('TechDept', 'RndDept')</code>。
             <strong>不能有环</strong>，保存时会校验。
           </p>
         </div>
@@ -279,164 +279,3 @@ watch(() => props.name, load)
     </div>
   </section>
 </template>
-
-<style scoped>
-.crumb {
-  margin-bottom: var(--space-1);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-.crumb a { color: var(--ink-soft); text-decoration: none; }
-.crumb a:hover { color: var(--ink); }
-
-.actor { width: 180px; flex-shrink: 0; }
-
-.layout {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
-}
-
-.versions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: var(--space-2);
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-}
-
-.versions-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-}
-
-.version {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  text-align: left;
-  font-family: inherit;
-  font-size: var(--text-sm);
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.version:hover { background: var(--surface-sunk); }
-.version.active { background: var(--accent-soft); color: var(--ink); }
-.version-no { font-weight: 650; }
-
-.version-by {
-  grid-column: 1 / -1;
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-.editor-area {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.editor-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
-
-.editor-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: 650;
-}
-
-.editor-actions { display: flex; gap: var(--space-2); }
-
-.editor {
-  width: 100%;
-  min-height: 380px;
-  padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  font-size: 0.8125rem;
-  line-height: 1.7;
-  tab-size: 2;
-  resize: vertical;
-}
-
-.editor:focus {
-  outline: none;
-  border-color: var(--ink);
-  box-shadow: var(--focus-ring);
-}
-
-.editor[readonly] {
-  background: var(--surface-sunk);
-  color: var(--ink-soft);
-}
-
-/* ── 说明块 ── */
-.hint {
-  padding: var(--space-4);
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-}
-
-.hint-title {
-  margin-bottom: var(--space-3);
-  font-size: var(--text-sm);
-  font-weight: 650;
-}
-
-.hint-code {
-  margin: 0 0 var(--space-3);
-  padding: var(--space-3);
-  background: var(--surface-sunk);
-  border-radius: var(--radius);
-  font-size: 0.75rem;
-  line-height: 1.7;
-  overflow-x: auto;
-}
-
-.hint-note {
-  font-size: var(--text-xs);
-  line-height: 1.7;
-  color: var(--ink-soft);
-}
-
-.hint-note code {
-  padding: 0.1em 0.3em;
-  border-radius: 3px;
-  background: var(--surface-sunk);
-  font-family: var(--font-mono);
-}
-
-/* 空态：只有一句话的时候，用户不知道该点哪儿 */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  align-items: flex-start;
-}
-
-.empty-state p { margin: 0; }
-</style>

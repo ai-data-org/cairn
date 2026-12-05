@@ -83,9 +83,9 @@ onMounted(load)
         </thead>
         <tbody>
           <tr v-for="o in list" :key="o.id">
-            <td class="name">{{ o.name }}</td>
-            <td class="desc">{{ o.description || '—' }}</td>
-            <td>
+            <td class="name mono">{{ o.name }}</td>
+            <td class="cell-text" data-label="说明">{{ o.description || '—' }}</td>
+            <td data-label="状态">
               <span v-if="o.published" class="tag tag-published">
                 已发布 v{{ o.publishedVersion }}
               </span>
@@ -133,16 +133,3 @@ onMounted(load)
     </div>
   </section>
 </template>
-
-<style scoped>
-.name { font-family: var(--font-mono); font-weight: 600; }
-.desc { max-width: 400px; color: var(--ink-soft); }
-.col-actions { text-align: right; white-space: nowrap; }
-.form { display: flex; flex-direction: column; gap: var(--space-4); }
-
-.field-note {
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-  line-height: 1.6;
-}
-</style>

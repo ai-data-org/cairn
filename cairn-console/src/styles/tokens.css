@@ -1,34 +1,42 @@
 /* ═══════════════ 设计令牌 ═══════════════
  *
- * 方向：**配置台**。比查询端更克制 —— 这里做的是改模型，
- * 一次误操作会让所有查询出错，所以视觉上不该有任何"活泼"。
+ * 方向：**终端质感**。与 chatdata-agent 的管理台同一套视觉语言。
+ * 暖白底、等宽字体、近黑作为"强"元素。整站单色——层级靠明度差，不靠色相。
+ * 小圆角、克制的边框。
  *
  * 三条原则：
- *   1. **单色**。层级靠明度差。唯一的彩色是状态（草稿/已发布/校验失败）
- *   2. **等宽字体承载数据**。YAML、SQL、版本号都走等宽
- *   3. **危险操作要显眼**。发布是破坏性的，不能长得像"保存"
+ *   1. **没有彩色**。配置台做的是改模型，一次误操作会让所有查询出错，
+ *      视觉上不该有任何"活泼"。唯一的彩色是状态（草稿/已发布/校验失败）。
+ *   2. **强度靠明度差，不靠色相**。主按钮是近黑，不是彩色块。
+ *   3. **等宽字体承载性格**。中文由系统字体回退，拉丁字母与数字走等宽——
+ *      这是数据工具该有的样子。
+ *
+ * 令牌全部集中在 :root，改这里就等于改整站。
  */
 
 :root {
   /* ── 色彩 ── */
-  --paper:        hsl(0 20% 99%);
-  --surface:      hsl(0 0% 100%);
-  --surface-sunk: hsl(0 8% 97%);
+  --paper:        hsl(0 20% 99%);    /* 页面底，暖白（不是冷灰蓝） */
+  --surface:      hsl(0 0% 100%);    /* 卡片、弹窗 */
+  --surface-sunk: hsl(0 8% 97%);     /* 凹陷区：表头、输入框、次级块 */
 
-  --ink:          hsl(0 5% 12%);
-  --ink-soft:     hsl(0 1% 39%);
-  --ink-faint:    hsl(30 2% 62%);
+  --ink:          hsl(0 5% 12%);     /* 正文与标题，近黑 */
+  --ink-soft:     hsl(0 1% 39%);     /* 次要文字 */
+  --ink-faint:    hsl(30 2% 62%);    /* 提示、占位、表头 */
 
-  --line:         hsl(30 2% 87%);
-  --line-strong:  hsl(30 3% 74%);
+  --line:         hsl(30 2% 87%);    /* 分隔线、卡片描边 */
+  --line-strong:  hsl(30 3% 74%);    /* 输入框边界 */
 
-  /* 强调色近黑 —— 与查询端一致 */
+  /* 强调色**就是近黑**——整站单色，靠明度差建立层级。 */
   --accent:       hsl(0 5% 12%);
-  --accent-deep:  hsl(0 5% 12%);
-  --accent-soft:  hsl(0 6% 95%);
+  --accent-2:     hsl(0 5% 12%);     /* 保留变量以免调用方报错：不再有渐变 */
+  --accent-deep:  hsl(0 5% 12%);     /* 强调文字 */
+  --accent-soft:  hsl(0 6% 95%);     /* 选中/悬停底：中性浅灰 */
+
+  /* 主操作是一块近黑，不是彩色块 */
   --gradient-accent: hsl(0 5% 12%);
 
-  --off-soft:     hsl(0 6% 94%);
+  --off-soft:     hsl(0 6% 94%);     /* 停用态、中性胶囊 */
 
   /* 状态色。只在状态上出现，不当装饰。 */
   --ok:           #12b76a;
@@ -41,20 +49,26 @@
   --danger-soft:  #fef3f2;
   --danger-ink:   #b42318;
 
-  /* ── 字体 ── */
+  /* ── 字体 ──
+   * 拉丁字母与数字走等宽（性格），中文回退到系统黑体（可读性）。
+   * 顺序不能反：CJK 字体放前面会让所有拉丁字母也变成系统黑体。 */
   --font-ui: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
              "Liberation Mono", "PingFang SC", "Hiragino Sans GB",
              "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
                "Liberation Mono", monospace;
+  --font-display: var(--font-ui);
 
   /* ── 字阶 ── */
   --text-xs:   0.75rem;
   --text-sm:   0.8125rem;
-  --text-base: 0.9375rem;
-  --text-lg:   1.125rem;
-  --text-xl:   1.375rem;
-  --text-2xl:  1.75rem;
+  --text-base: clamp(0.9375rem, 0.9rem + 0.2vw, 1rem);
+  --text-lg:   clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+  --text-xl:   clamp(1.25rem, 1.1rem + 0.7vw, 1.5rem);
+  --text-2xl:  clamp(1.5rem, 1.2rem + 1.4vw, 2rem);
+  --text-display: clamp(2.2rem, 1.2rem + 4vw, 2.75rem);
+
+  --track-label: 0.07em;
 
   /* ── 间距 ── */
   --space-1: 0.25rem;
@@ -65,33 +79,57 @@
   --space-6: 2rem;
   --space-7: 3rem;
 
+  /* 小圆角。终端质感来自"方"，大圆角会把气质拉回通用 SaaS */
   --radius-sm: 4px;
   --radius:    6px;
-  --radius-lg: 10px;
+  --radius-lg: 12px;
   --radius-pill: 999px;
 
-  --shadow-sm: 0 0 0 1px var(--line), 0 1px 3px rgba(0, 0, 0, 0.03);
+  /* ── 阴影 ──
+   * 中性灰，不用蓝紫。描边负责"立住"，投影只负责层次。 */
+  --shadow-sm: 0 0 0 1px var(--line),
+               0 2px 8px rgba(0, 0, 0, 0.03);
+  --shadow:    0 0 0 1px var(--line),
+               0 8px 24px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.12);
   --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.18);
 
-  --topbar-h: 56px;
+  /* ── 布局 ──
+   * 断点常量写在这里供参考，实际媒体查询要写字面量（CSS 变量不能用在
+   * @media 条件里）。三档：
+   *   · < 640px   手机：单列、表格转卡片、导航收进抽屉
+   *   · 640–1024  平板：两列、表格仍可横向滚动
+   *   · > 1024    桌面：完整布局
+   */
+  --topbar-h: 68px;
+  --content-max: 1280px;
 
-  --duration-fast: 120ms;
-  --duration: 180ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* ── 动效 ── */
+  --duration-fast:   120ms;
+  --duration:        200ms;
+  --duration-slow:   320ms;
+  --ease-out:        cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out:     cubic-bezier(0.65, 0, 0.35, 1);
 
-  --focus-ring: 0 0 0 1px var(--ink), 0 0 0 3px rgba(0, 0, 0, 0.10);
+  /* 焦点环：近黑细边 + 中性浅灰光晕。可见性靠那条边，光晕只负责"有反应"。 */
+  --focus-ring: 0 0 0 1px var(--ink), 0 0 0 4px rgba(0, 0, 0, 0.10);
 }
 
+/* 尊重系统的减弱动效设置。 */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-fast: 1ms;
     --duration: 1ms;
+    --duration-slow: 1ms;
   }
 
   *,
   *::before,
   *::after {
     animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
   }
 }

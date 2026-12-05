@@ -1,7 +1,10 @@
 /* ═══════════════ 全局样式 ═══════════════
  *
- * 配置台的原语：按钮、输入、标签、表格、版本列表、编辑器。
- * 页面只写自己的排版。
+ * 方向：**终端质感**。与 chatdata-agent 的管理台同一套原语。
+ * 共享件放在这里（按钮、输入、标签、表格、卡片、弹窗、工具栏），
+ * 页面只写自己独有的排版。
+ *
+ * 改色请改 tokens.css，不要在这里写死色值。
  */
 
 *,
@@ -12,6 +15,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -22,6 +26,7 @@ body {
   font-size: var(--text-base);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   background-color: var(--paper);
 }
 
@@ -33,17 +38,29 @@ body {
 h1, h2, h3 {
   margin: 0;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
 }
 
-p { margin: 0; }
+p {
+  margin: 0;
+}
 
-button, input, textarea, select {
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input, textarea, select {
   font: inherit;
   color: inherit;
 }
 
-button { cursor: pointer; }
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
 
 :focus-visible {
   outline: none;
@@ -51,16 +68,70 @@ button { cursor: pointer; }
   border-radius: var(--radius-sm);
 }
 
-.mono { font-family: var(--font-mono); }
-.sub { color: var(--ink-soft); font-size: var(--text-sm); }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 
-/* ── 按钮 ── */
+/* ── 排版件 ── */
+
+.display {
+  font-family: var(--font-display);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+}
+
+/* 页眉小标：短字距的全大写标注 */
+.eyebrow {
+  display: inline-block;
+  margin: 0 0 var(--space-2);
+  font-size: 0.625rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--ink-soft);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.94em;
+  font-variant-numeric: tabular-nums;
+}
+
+.sub {
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+/* 双细线：只在需要"分隔一大块"的地方用，别当装饰 */
+.rule-double {
+  border-top: 1px solid var(--line-strong);
+  box-shadow: 0 3px 0 -2px var(--line);
+}
+
+/* ── 按钮 ──
+ * 主操作是近黑实底；次级是白底细边。按下有物理反馈。 */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: 0.5em 1em;
+  padding: 0.55em 1.05em;
   border: 1px solid transparent;
   border-radius: var(--radius);
   font-size: var(--text-sm);
@@ -80,16 +151,18 @@ button { cursor: pointer; }
   cursor: not-allowed;
 }
 
-.btn:not(:disabled):active { transform: translateY(1px); }
+.btn:not(:disabled):active {
+  transform: translateY(1px);
+}
 
 .btn-primary {
   background: var(--gradient-accent);
   color: #fff;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
 
 .btn-primary:not(:disabled):hover {
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
   transform: translateY(-1px);
 }
 
@@ -107,7 +180,7 @@ button { cursor: pointer; }
 /*
  * 发布按钮。**刻意与 btn-primary 区分** ——
  * 发布是破坏性的（错误模型会让所有后续查询受影响），
- * 长得像"保存"的话会有人随手点。
+ * 长得像"保存"的话会有人随手点。悬停时转危险色。
  */
 .btn-publish {
   background: var(--ink);
@@ -126,10 +199,14 @@ button { cursor: pointer; }
   color: var(--danger-ink);
 }
 
+.btn-danger:not(:disabled):hover {
+  border-color: var(--danger);
+}
+
 .btn-sm {
-  padding: 0.28em 0.65em;
+  padding: 0.32em 0.72em;
   border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
+  font-size: 0.6875rem;
   font-weight: 550;
 }
 
@@ -140,22 +217,23 @@ button { cursor: pointer; }
   gap: var(--space-2);
 }
 
-.label {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--ink-soft);
-}
-
 .input {
   width: 100%;
-  padding: 0.55em 0.75em;
+  padding: 0.58em 0.8em;
   background: var(--surface-sunk);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
+  /* 字号必须显式给：控件默认继承 body 的字号，比列表大一圈，
+     看起来像另一套设计 */
   font-size: var(--text-sm);
-  transition: border-color var(--duration-fast) var(--ease-out),
-              background-color var(--duration-fast) var(--ease-out);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.input:hover {
+  border-color: var(--line-strong);
 }
 
 .input:focus {
@@ -163,6 +241,26 @@ button { cursor: pointer; }
   border-color: var(--ink);
   background: var(--surface);
   box-shadow: var(--focus-ring);
+}
+
+.input::placeholder {
+  color: var(--ink-faint);
+}
+
+select.input {
+  cursor: pointer;
+}
+
+.field-note {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.field-note code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
 }
 
 /* ── 提示条 ── */
@@ -199,13 +297,38 @@ button { cursor: pointer; }
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--space-4);
+  padding-bottom: 0;
   margin-bottom: var(--space-5);
 }
 
 .page-title {
-  font-size: var(--text-xl);
+  font-family: var(--font-display);
+  font-size: clamp(1.45rem, 1.2rem + 0.6vw, 1.7rem);
   font-weight: 750;
   letter-spacing: -0.02em;
+}
+
+/*
+ * 窄屏：标题与按钮从"左右并排"改成"上下堆叠"。
+ *
+ * `align-items: flex-end` + 长描述在手机上会把按钮挤到很奇怪的位置。
+ * 手机上一律改成堆叠，按钮占满宽度——那是拇指最容易点到的形状。
+ */
+@media (max-width: 640px) {
+  .page-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+  }
+
+  .page-head .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .page-title {
+    font-size: 1.35rem;
+  }
 }
 
 .page-head .sub {
@@ -214,26 +337,109 @@ button { cursor: pointer; }
   line-height: 1.65;
 }
 
-@media (max-width: 640px) {
-  .page-head {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-3);
-  }
+/* 面包屑：详情页的返回路径 */
+.crumb {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
 }
 
-/* ── 状态标签。唯一允许出现彩色的地方。 ── */
+.crumb a {
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.crumb a:hover {
+  color: var(--ink);
+}
+
+/* ── 卡片 ── */
+.cards {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.card {
+  position: relative;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.card:hover {
+  box-shadow: var(--shadow);
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 650;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+/* 面板：编辑器下面那些功能块（体检、概念归属、预览） */
+.panel {
+  padding: var(--space-4);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.panel-title {
+  margin-bottom: var(--space-3);
+  font-size: var(--text-base);
+  font-weight: 650;
+}
+
+.panel-sub {
+  margin-left: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+/* ── 胶囊标签：角色、分类这类"名词"用它；状态用下面的变体 ── */
 .tag {
   display: inline-flex;
   align-items: center;
   gap: 0.35em;
-  padding: 0.18em 0.55em;
+  padding: 0.22em 0.62em;
+  border: none;
   border-radius: var(--radius-pill);
+  background: var(--accent-soft);
   font-size: 0.6875rem;
-  font-weight: 600;
+  font-weight: 550;
+  letter-spacing: 0;
+  color: var(--accent-deep);
   white-space: nowrap;
+  /* 单个标签限宽 + 截断：模型名可能很长，不限的话一个标签就能把整列撑开 */
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/*
+ * 标签变体。**状态是唯一允许出现彩色的地方** ——
+ * 这里每个颜色都对应一个用户必须能一眼分辨的状态。
+ */
 .tag-draft {
   background: var(--warn-soft);
   color: var(--warn-ink);
@@ -254,15 +460,17 @@ button { cursor: pointer; }
   color: var(--danger-ink);
 }
 
-/* ── 卡片 ── */
-.card {
-  padding: var(--space-4);
+/* ── 表格 ──
+ * 管理页共用；不要再在页面里复制一份。
+ */
+.table-card {
   background: var(--surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
+  /* hidden 会在圆角处裁掉滚动条；用 auto 兼顾圆角与横向滚动 */
+  overflow-x: auto;
 }
 
-/* ── 表格 ── */
 .table-wrap {
   overflow-x: auto;
   background: var(--surface);
@@ -270,30 +478,307 @@ button { cursor: pointer; }
   box-shadow: var(--shadow-sm);
 }
 
+.table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+}
+
 .data {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--text-sm);
+  table-layout: auto;
 }
 
 .data th,
 .data td {
-  padding: 0.65rem 0.9rem;
+  padding: 0.72rem 1.1rem;
   text-align: left;
   border-bottom: 1px solid var(--line);
+  /*
+   * 默认不换行：模型码、数据源 URL、时间这类内容换行后极难读
+   * （一个 id 断成三行）。**但长文本列必须覆盖它**——见 .cell-text。
+   */
+  white-space: nowrap;
 }
 
 .data th {
   background: var(--surface-sunk);
   font-size: 0.625rem;
   font-weight: 650;
-  letter-spacing: 0.07em;
+  letter-spacing: var(--track-label);
   color: var(--ink-faint);
   text-transform: uppercase;
 }
 
-.data tbody tr:last-child td { border-bottom: none; }
-.data tbody tr:hover td { background: var(--surface-sunk); }
+.data tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.data tbody tr:hover td {
+  background: var(--surface-sunk);
+}
+
+/*
+ * 长文本列：允许换行 + 限宽。
+ *
+ * 只放开换行的话，这一列会按内容撑开，把其它列挤到看不见；
+ * 所以同时给上限。用 `clamp()` 而不是固定宽度：窄屏下自动收，
+ * 宽屏下不会宽得离谱。
+ */
+.data td.cell-text {
+  white-space: normal;
+  min-width: 180px;
+  max-width: clamp(220px, 28vw, 420px);
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+/* 短列给个下限，避免被旁边的长文本挤到看不见 */
+.data td:not(.cell-text) {
+  min-width: 0;
+}
+
+/* 数字右对齐 + 等宽：让量级可以竖向比较 */
+.data td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 操作列：内容靠右 */
+.data .col-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/*
+ * grid / flex 子项默认 `min-width: auto`——它不会小于内容的最小宽度。
+ * 表格里有 `white-space: nowrap` 的单元格，于是表格撑开容器，
+ * 最后整个页面比视口还宽。`min-width: 0` 让子项可以真正收缩，
+ * 横向滚动交给 .table-card 自己的 overflow-x。
+ */
+.content,
+.table-card,
+.table-wrap,
+.shell > * {
+  min-width: 0;
+}
+
+/*
+ * 平板（641–860px）：表格横向滚动。
+ * 这个宽度还能放得下一张表，横向滚动比"每行一张卡"更省空间。
+ */
+@media (max-width: 860px) and (min-width: 641px) {
+  .table-card,
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .data {
+    min-width: 640px;
+  }
+
+  .data th,
+  .data td {
+    padding: 0.65rem 0.85rem;
+  }
+
+  .data thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+
+/*
+ * 手机（<= 640px）：每行变成一张卡片。
+ *
+ * 手机上横向滚动表格是最差的选择：用户只能看到前两列，想知道状态
+ * 得先把表拖到最右边再拖回来。而且移动端滚动条是隐藏的，
+ * 用户往往不知道右边还有内容。
+ *
+ * 纯 CSS，靠 `data-label` 属性把列名搬到每个单元格前面：
+ *   <td data-label="说明">…</td>
+ * 表格语义结构完全保留，屏幕阅读器仍按表格读，只是视觉上重排成卡片。
+ */
+@media (max-width: 640px) {
+  .table-card,
+  .table-wrap {
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .data,
+  .data tbody,
+  .data tr,
+  .data td {
+    display: block;
+    width: 100%;
+  }
+
+  .data thead {
+    display: none;
+  }
+
+  .data tr {
+    margin-bottom: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+
+  .data tr:last-child {
+    margin-bottom: 0;
+  }
+
+  /* 属性行：紧凑。去掉单元格之间的分隔线——一行一条线会让卡片
+     看起来像"缩小的表格"。层级靠"左列名淡、右值深"建立。 */
+  .data td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0.32rem 0.9rem;
+    border-bottom: none;
+    white-space: normal;
+    text-align: right;
+    font-size: 0.8125rem;
+  }
+
+  .data td::before {
+    content: attr(data-label);
+    flex: none;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--ink-faint);
+    text-align: left;
+  }
+
+  /* 第一列是卡片的标题：横跨整行、不显示列名、左对齐 */
+  .data td:first-child {
+    display: block;
+    padding: 0.7rem 0.9rem 0.5rem;
+    text-align: left;
+  }
+
+  .data td:first-child::before {
+    display: none;
+  }
+
+  /* 最后一列（操作）也横跨整行：按钮右对齐，点起来顺手 */
+  .data td:last-child {
+    display: block;
+    padding: 0.45rem 0.9rem 0.6rem;
+    border-top: 1px solid var(--line);
+    margin-top: 0.2rem;
+    text-align: right;
+  }
+
+  .data td:last-child::before {
+    display: none;
+  }
+
+  /* 卡片里的 hover 没意义（触摸屏没有 hover），去掉避免点完留底色 */
+  .data tbody tr:hover td {
+    background: transparent;
+  }
+}
+
+/* ── 行内操作：文字按钮，不是描边方块 ── */
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.acts {
+  display: flex;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.act {
+  padding: 4px 7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.act:hover {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+.act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.act-danger {
+  color: var(--danger-ink);
+}
+
+.act-danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+/* ── 分段标签页 ── */
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: var(--space-4);
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--surface-sunk);
+}
+
+.tab {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab-active {
+  background: var(--surface);
+  color: var(--accent-deep);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
 
 /* ── 弹窗 ── */
 .modal-mask {
@@ -310,26 +795,370 @@ button { cursor: pointer; }
 .modal {
   position: relative;
   width: 100%;
-  max-width: 560px;
+  max-width: 760px;
   max-height: 88dvh;
   overflow: auto;
-  padding: var(--space-5);
+  padding: 1.5rem;
   background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
 
+/*
+ * 手机上的弹窗：贴边、满高、圆角只留顶部。
+ * `place-items: center` + 88dvh 在手机上会留出很怪的上下空隙。
+ */
+@media (max-width: 640px) {
+  .modal-mask {
+    padding: 0;
+    place-items: end stretch;
+  }
+
+  .modal {
+    max-width: none;
+    max-height: 92dvh;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border-bottom: none;
+    padding: 1.25rem var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom));
+  }
+}
+
 .modal-title {
   margin-bottom: var(--space-4);
+  font-family: var(--font-display);
   font-size: var(--text-lg);
   font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
 }
 
 .modal-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: var(--space-2);
   margin-top: var(--space-5);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
+}
+
+/* ── 代码块 ── */
+.code-block {
+  overflow-x: auto;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.7;
+  white-space: pre;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 深底代码块：用于展示"这是要执行到数据库的 SQL" */
+.code-block-dark {
+  background: var(--ink);
+  color: #e8e2d8;
+  border-color: var(--ink);
+}
+
+/* 内联代码 */
+.code-inline {
+  padding: 0.1em 0.3em;
+  border-radius: 3px;
+  background: var(--surface-sunk);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+/* ── 动效 ── */
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.reveal {
+  animation: reveal var(--duration-slow) var(--ease-out) both;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+/* 平板及以下：多列表单收成一列 */
+@media (max-width: 720px) {
+  .two-col,
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ═══════════════ 版本编辑页的共享布局 ═══════════════
+ *
+ * 模型详情与本体详情是同一个形状：左版本列表 + 右编辑器 + 下面的功能面板。
+ * 之前两个页面各写一份 `.versions` / `.version` / `.editor` —— 尺寸略有
+ * 出入（min-height 420 与 380），同一个配置台里两种观感。现在统一在这里。
+ */
+
+.detail-layout {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+}
+
+/* ── 版本列表 ── */
+.versions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.versions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
+.version {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.version:hover {
+  background: var(--surface-sunk);
+}
+
+.version.active {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.version-no {
+  font-weight: 650;
+}
+
+/*
+ * 版本行里的状态标签要 `justify-self: start`。
+ *
+ * `.version` 是 grid，第二列是 1fr —— 标签默认会被拉伸填满那一列，
+ * 于是「已发布」变成一条横跨半行的绿条，看起来像个高亮块而不是标签。
+ */
+.version .tag {
+  justify-self: start;
+}
+
+.version-by {
+  grid-column: 1 / -1;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* 窄屏把版本列表横过来：一屏内能看到更多版本，
+   竖排会占掉整个首屏 */
+@media (max-width: 860px) {
+  .versions {
+    flex-direction: row;
+    overflow-x: auto;
+    align-items: stretch;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .versions-head {
+    flex: none;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: var(--space-2);
+    border-right: 1px solid var(--line);
+  }
+
+  .version {
+    flex: none;
+    min-width: 108px;
+  }
+}
+
+/* ── 编辑器区 ── */
+.editor-area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.editor-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 650;
+  font-size: var(--text-sm);
+}
+
+.editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@media (max-width: 520px) {
+  .editor-actions {
+    width: 100%;
+  }
+
+  .editor-actions .btn {
+    flex: 1;
+  }
+}
+
+/*
+ * YAML / 本体编辑器。等宽、行高放大、可纵向拉伸。
+ *
+ * 用等宽字体，且 **tab-size: 2** —— YAML 靠缩进表达结构，Tab 在这里
+ * 不只是排版问题：复制粘贴带 Tab 的片段会让文件解析失败（YAML 禁止 Tab 缩进）。
+ * 显示成 2 格只是让粘贴进来的东西看起来接近正常。
+ */
+.editor {
+  width: 100%;
+  min-height: 420px;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  tab-size: 2;
+  resize: vertical;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.editor:hover {
+  border-color: var(--line-strong);
+}
+
+.editor:focus {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: var(--focus-ring);
+}
+
+.editor[readonly] {
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+}
+
+/* ── 体检发现列表 ── */
+.findings {
+  margin: var(--space-3) 0 0;
+  padding-left: 1.2em;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.findings li {
+  margin-bottom: var(--space-3);
+}
+
+.findings li:last-child {
+  margin-bottom: 0;
+}
+
+.findings b {
+  color: var(--ink);
+  font-family: var(--font-mono);
+}
+
+.suggestion {
+  margin-top: 2px;
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+}
+
+/* ── 操作人输入：页头右侧的固定宽度字段 ── */
+.actor {
+  width: 180px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .actor {
+    width: 100%;
+  }
+}
+
+/* ── 空态：一句话 + 一个可点的入口 ── */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.empty-state p {
+  margin: 0;
+}
+
+.empty-state .btn {
+  margin-top: var(--space-1);
 }

@@ -444,7 +444,7 @@ watch(() => current.value?.id, () => {
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
     <div v-else-if="loading" class="note">加载中…</div>
 
-    <div v-else class="layout">
+    <div v-else class="detail-layout">
       <!-- 左：版本 -->
       <aside class="versions" aria-label="版本列表">
         <div class="versions-head">
@@ -660,7 +660,7 @@ watch(() => current.value?.id, () => {
             <p v-if="previewResult.status === 'compiled'" class="note note-ok">
               编译成功。下面是可以执行的 SQL —— 用它验证配置对不对，但数据不会返回。
             </p>
-            <pre v-if="previewResult.sql" class="sql mono">{{ previewResult.sql }}</pre>
+            <pre v-if="previewResult.sql" class="code-block code-block-dark">{{ previewResult.sql }}</pre>
 
             <template v-if="previewResult.status === 'rejected'">
               <p class="note note-warn">会被拒绝：{{ previewResult.reason }}</p>
@@ -789,171 +789,6 @@ watch(() => current.value?.id, () => {
 </template>
 
 <style scoped>
-.crumb {
-  margin-bottom: var(--space-1);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-.crumb a {
-  color: var(--ink-soft);
-  text-decoration: none;
-}
-
-.crumb a:hover { color: var(--ink); }
-
-.actor {
-  width: 180px;
-  flex-shrink: 0;
-}
-
-.layout {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* ── 版本列表 ── */
-.versions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: var(--space-2);
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-}
-
-.versions-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-}
-
-.version {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  text-align: left;
-  font-family: inherit;
-  font-size: var(--text-sm);
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.version:hover { background: var(--surface-sunk); }
-
-.version.active {
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
-.version-no { font-weight: 650; }
-
-.version-by {
-  grid-column: 1 / -1;
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-/* ── 编辑器区 ── */
-.editor-area {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.editor-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
-
-.editor-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: 650;
-}
-
-.editor-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.editor {
-  width: 100%;
-  min-height: 420px;
-  padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  font-size: 0.8125rem;
-  line-height: 1.7;
-  tab-size: 2;
-  resize: vertical;
-}
-
-.editor:focus {
-  outline: none;
-  border-color: var(--ink);
-  box-shadow: var(--focus-ring);
-}
-
-.editor[readonly] {
-  background: var(--surface-sunk);
-  color: var(--ink-soft);
-}
-
-/* ── 面板 ── */
-.panel {
-  padding: var(--space-4);
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-}
-
-.panel-title {
-  margin-bottom: var(--space-3);
-  font-size: var(--text-base);
-  font-weight: 650;
-}
-
-.panel-sub {
-  margin-left: var(--space-2);
-  font-size: var(--text-xs);
-  font-weight: 400;
-  color: var(--ink-faint);
-}
-
-.findings {
-  margin: var(--space-3) 0 0;
-  padding-left: 1.2em;
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
-
-.findings li { margin-bottom: var(--space-3); }
-.findings b { color: var(--ink); }
-
-.suggestion {
-  margin-top: 2px;
-  color: var(--ink-soft);
-  font-size: var(--text-xs);
-}
 
 /* ── 概念归属表单 ──
  * 核心是**把「声明了但不生效」标出来** —— 那是静默失效：
@@ -1046,18 +881,6 @@ watch(() => current.value?.id, () => {
 }
 
 .preview-result { margin-top: var(--space-4); }
-
-.sql {
-  overflow-x: auto;
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3);
-  background: var(--ink);
-  color: #e8e2d8;
-  border-radius: var(--radius);
-  font-size: 0.78rem;
-  line-height: 1.7;
-  white-space: pre;
-}
 
 .preview-note {
   margin-top: var(--space-2);
