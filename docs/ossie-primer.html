@@ -1,0 +1,909 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Ossie 语义层入门</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+<style>
+/*
+  Layout: single measure-constrained column with a persistent left index rail on wide
+  screens; content blocks are "strata" separated by a hairline, echoing a layered spec.
+  Palette: paper-warm neutral biased toward the accent (ochre), ink near-black with a
+  warm cast. Accent is used for the reject/guard marker only, never decoratively.
+*/
+:root {
+  --paper: #f6f3ec;
+  --paper-2: #ece7dc;
+  --ink: #1e1c19;
+  --ink-2: #3f3b34;
+  --ink-3: #6b655a;
+  --rule: #d7d0c2;
+  --accent: #a55a14;
+  --accent-soft: #f0e2cc;
+  --ok: #3d6b4a;
+  --ok-soft: #e2ece2;
+  --danger: #93331f;
+  --danger-soft: #f4e0da;
+  --code-bg: #efeadf;
+
+  --font-display: "Newsreader", "Songti SC", Georgia, serif;
+  --font-body: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "SF Mono", Menlo, monospace;
+
+  --measure: 68ch;
+  --gutter: 22px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #17150f;
+    --paper-2: #211e17;
+    --ink: #eee8dc;
+    --ink-2: #cdc6b7;
+    --ink-3: #9a9283;
+    --rule: #3a352b;
+    --accent: #e0a35a;
+    --accent-soft: #33281a;
+    --ok: #8fbf9b;
+    --ok-soft: #1e2a20;
+    --danger: #e08b74;
+    --danger-soft: #33201b;
+    --code-bg: #221e16;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #17150f;
+  --paper-2: #211e17;
+  --ink: #eee8dc;
+  --ink-2: #cdc6b7;
+  --ink-3: #9a9283;
+  --rule: #3a352b;
+  --accent: #e0a35a;
+  --accent-soft: #33281a;
+  --ok: #8fbf9b;
+  --ok-soft: #1e2a20;
+  --danger: #e08b74;
+  --danger-soft: #33201b;
+  --code-bg: #221e16;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.65;
+  padding-left: max(var(--gutter), env(safe-area-inset-left, 0px));
+  padding-right: max(var(--gutter), env(safe-area-inset-right, 0px));
+  padding-block: 0 5rem;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 3rem;
+  align-items: start;
+}
+
+/* ── rail ── */
+.rail {
+  position: sticky;
+  top: 1.5rem;
+  padding-top: 2rem;
+  font-size: 0.8rem;
+}
+.rail-label {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 0.66rem;
+  color: var(--ink-3);
+  margin-bottom: 0.75rem;
+}
+.rail ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.rail a {
+  display: flex;
+  gap: 0.5rem;
+  color: var(--ink-2);
+  text-decoration: none;
+  padding: 0.22rem 0.4rem;
+  border-radius: 3px;
+  line-height: 1.35;
+}
+.rail a:hover, .rail a:focus-visible { background: var(--paper-2); color: var(--ink); }
+.rail .n { font-family: var(--font-mono); font-size: 0.68rem; color: var(--ink-3); padding-top: 0.12rem; }
+
+/* ── masthead ── */
+.masthead { padding-top: 2.5rem; max-width: var(--measure); }
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 1rem;
+}
+h1 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(2.2rem, 1.3rem + 3.2vw, 3.6rem);
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+  margin: 0 0 1rem;
+  text-wrap: balance;
+}
+.lede {
+  font-family: var(--font-display);
+  font-size: clamp(1.1rem, 0.98rem + 0.5vw, 1.3rem);
+  line-height: 1.5;
+  color: var(--ink-2);
+  margin: 0 0 1.5rem;
+  max-width: 52ch;
+}
+.meta-row {
+  display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem;
+  font-size: 0.76rem; color: var(--ink-3);
+  font-family: var(--font-mono);
+  padding-bottom: 2rem;
+  border-bottom: 1px solid var(--rule);
+}
+.meta-row span { border: 1px solid var(--rule); border-radius: 999px; padding: 0.1rem 0.6rem; }
+
+/* ── sections ── */
+main { max-width: var(--measure); min-width: 0; }
+section { padding-block: 2.6rem; border-bottom: 1px solid var(--rule); }
+section:last-child { border-bottom: 0; }
+h2 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.62rem;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin: 0 0 0.35rem;
+  text-wrap: balance;
+  scroll-margin-top: 1rem;
+}
+h2 .idx {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--accent);
+  display: block;
+  letter-spacing: 0.12em;
+  margin-bottom: 0.4rem;
+  font-weight: 500;
+}
+h3 {
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: 0.98rem;
+  letter-spacing: 0.005em;
+  margin: 1.8rem 0 0.5rem;
+  color: var(--ink);
+}
+p { margin: 0 0 0.9rem; }
+strong { font-weight: 600; color: var(--ink); }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+
+.sub { color: var(--ink-3); font-size: 0.92rem; margin-bottom: 1.4rem; max-width: 62ch; }
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--code-bg);
+  padding: 0.1em 0.32em;
+  border-radius: 3px;
+  color: var(--ink);
+}
+
+pre {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.6;
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  margin: 0 0 1.1rem;
+  -webkit-overflow-scrolling: touch;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+.k { color: var(--accent); }
+.c { color: var(--ink-3); font-style: italic; }
+.s { color: var(--ok); }
+
+/* ── callout ── */
+.note {
+  border-left: 3px solid var(--rule);
+  padding: 0.1rem 0 0.1rem 1rem;
+  margin: 1.2rem 0;
+  color: var(--ink-2);
+  font-size: 0.93rem;
+}
+.note.accent { border-color: var(--accent); background: var(--accent-soft); border-radius: 0 4px 4px 0; padding: 0.85rem 1rem; color: var(--ink); }
+.note.danger { border-color: var(--danger); background: var(--danger-soft); border-radius: 0 4px 4px 0; padding: 0.85rem 1rem; color: var(--ink); }
+.note.ok { border-color: var(--ok); background: var(--ok-soft); border-radius: 0 4px 4px 0; padding: 0.85rem 1rem; color: var(--ink); }
+.note p:last-child { margin-bottom: 0; }
+.note-tag {
+  font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.1em;
+  text-transform: uppercase; display: block; margin-bottom: 0.3rem; opacity: 0.9;
+}
+
+/* ── layers table ── */
+.layers { display: flex; flex-direction: column; gap: 0; margin: 1.4rem 0 1.6rem; }
+.layer {
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr);
+  gap: 1rem;
+  padding: 0.9rem 0;
+  border-top: 1px solid var(--rule);
+}
+.layer:last-child { border-bottom: 1px solid var(--rule); }
+.layer-n {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--accent);
+  padding-top: 0.1rem;
+}
+.layer h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.layer p { margin: 0; font-size: 0.88rem; color: var(--ink-2); }
+.layer .you { display: inline-block; font-family: var(--font-mono); font-size: 0.68rem; color: var(--ink-3); margin-top: 0.3rem; }
+
+/* ── trap demo ── */
+.trap {
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 1.3rem 0 1.6rem;
+  background: var(--paper-2);
+}
+.trap-head {
+  padding: 0.65rem 1rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-bottom: 1px solid var(--rule);
+  display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  background: var(--paper);
+}
+.trap-head em { font-style: normal; color: var(--ink-3); font-weight: 400; font-family: var(--font-mono); font-size: 0.72rem; }
+.table-scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.83rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.42rem 1rem; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-weight: 600; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-family: var(--font-mono); }
+.trap-foot { padding: 0.7rem 1rem; font-size: 0.82rem; border-top: 1px solid var(--rule); background: var(--paper); }
+.trap-foot .bad { color: var(--danger); font-weight: 600; font-family: var(--font-mono); }
+.trap-foot .good { color: var(--ok); font-weight: 600; font-family: var(--font-mono); }
+
+/* ── concept chips ── */
+.chips { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.9rem 0 1.2rem; }
+.chip {
+  font-family: var(--font-mono); font-size: 0.76rem;
+  border: 1px solid var(--rule); border-radius: 3px;
+  padding: 0.22rem 0.55rem; background: var(--paper-2); color: var(--ink-2);
+}
+.chip b { color: var(--ink); font-weight: 600; }
+
+/* ── path list ── */
+path-list { display: block; }
+.steps { list-style: none; margin: 1.2rem 0 1.5rem; padding: 0; counter-reset: step; display: flex; flex-direction: column; gap: 0; }
+.steps li {
+  display: grid; grid-template-columns: 1.9rem minmax(0,1fr);
+  gap: 0.85rem; padding: 0.85rem 0; border-top: 1px solid var(--rule);
+}
+.steps li:last-child { border-bottom: 1px solid var(--rule); }
+.steps li::before {
+  counter-increment: step; content: counter(step, decimal-leading-zero);
+  font-family: var(--font-mono); font-size: 0.72rem; color: var(--accent);
+  padding-top: 0.22rem;
+}
+.steps h4 { margin: 0 0 0.22rem; font-size: 0.92rem; font-weight: 600; }
+.steps p { margin: 0 0 0.4rem; font-size: 0.88rem; color: var(--ink-2); }
+.steps p:last-child { margin-bottom: 0; }
+.steps pre { margin: 0.5rem 0 0; font-size: 0.76rem; padding: 0.7rem 0.85rem; }
+
+/* ── links ── */
+.links { display: flex; flex-direction: column; gap: 0; margin: 1rem 0 0; }
+.link-row {
+  display: grid; grid-template-columns: minmax(0,1fr) auto;
+  gap: 1rem; align-items: baseline;
+  padding: 0.7rem 0; border-top: 1px solid var(--rule);
+}
+.links .link-row:last-child { border-bottom: 1px solid var(--rule); }
+.link-row .what { font-size: 0.92rem; }
+.link-row .what small { display: block; color: var(--ink-3); font-size: 0.8rem; margin-top: 0.1rem; }
+.link-row .why {
+  font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-3);
+  text-align: right; white-space: nowrap;
+}
+
+/* ── footer ── */
+.foot { padding-block: 2.4rem 0; font-size: 0.82rem; color: var(--ink-3); max-width: var(--measure); }
+.foot a { color: var(--ink-3); }
+
+@media (max-width: 820px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .rail { position: static; padding-top: 1.5rem; border-bottom: 1px solid var(--rule); padding-bottom: 1.2rem; }
+  .rail ol { flex-direction: row; flex-wrap: wrap; gap: 0.3rem; }
+  .rail .n { display: none; }
+  .rail a { border: 1px solid var(--rule); font-size: 0.76rem; }
+  .masthead { padding-top: 1.5rem; }
+  .link-row { grid-template-columns: minmax(0,1fr); gap: 0.15rem; }
+  .link-row .why { text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+</style>
+
+<div class="wrap">
+
+  <nav class="rail" aria-label="目录">
+    <div class="rail-label">目录</div>
+    <ol>
+      <li><a href="#what"><span class="n">01</span>语义层是什么</a></li>
+      <li><a href="#trap"><span class="n">02</span>为什么需要它</a></li>
+      <li><a href="#ossie"><span class="n">03</span>Ossie 是什么</a></li>
+      <li><a href="#four"><span class="n">04</span>四层分开看</a></li>
+      <li><a href="#model"><span class="n">05</span>读懂一个模型</a></li>
+      <li><a href="#onto"><span class="n">06</span>本体那一层</a></li>
+      <li><a href="#path"><span class="n">07</span>三天路线</a></li>
+      <li><a href="#cairn"><span class="n">08</span>和 Cairn 的关系</a></li>
+      <li><a href="#src"><span class="n">09</span>资料清单</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <header class="masthead">
+      <p class="kicker">快速入门 · 首次接触</p>
+      <h1>语义层与 Ossie，从零开始</h1>
+      <p class="lede">
+        你不需要先懂数据仓库。只要知道「同一个数字在不同报表里对不上」这件事有多常见，
+        就能理解这套东西要解决什么。
+      </p>
+      <div class="meta-row">
+        <span>Apache Ossie 0.3.0.dev0</span>
+        <span>阅读约 25 分钟</span>
+        <span>附三天自学路线</span>
+      </div>
+    </header>
+
+    <section id="what">
+      <h2><span class="idx">01 — 概念</span>语义层是什么</h2>
+      <p class="sub">一句话：把「什么算营收」从每一张报表的 SQL 里抽出来，写成一份大家共用的定义。</p>
+
+      <p>
+        没有语义层的时候，营收的定义活在每个人的 SQL 里。财务写
+        <code>SUM(amount - refunded)</code> 并且只算已完成的订单，市场写
+        <code>SUM(amount)</code> 把下单的都算上。两条 SQL 各自都没错，
+        但它们都叫「营收」。开会时两张图摆在一起，数字对不上，
+        接下来两天不是在讨论业务，而是在对数。
+      </p>
+      <p>
+        语义层把这个定义搬到一处：一个叫 <code>revenue</code> 的具名对象，
+        写清楚读哪张表、怎么连、过滤什么。所有工具都来问它要数字。
+        定义改了，所有地方一起改。
+      </p>
+
+      <p>它通常只描述四样东西。这四样是后面所有内容的地基：</p>
+      <div class="chips">
+        <span class="chip"><b>dataset</b> 数据集 · 一张逻辑表</span>
+        <span class="chip"><b>field</b> 字段 · 能分组能筛的列</span>
+        <span class="chip"><b>metric</b> 指标 · 聚合出来的数</span>
+        <span class="chip"><b>relationship</b> 关系 · 表之间怎么连</span>
+      </div>
+
+      <div class="note">
+        <p>
+          容易混淆的一点：语义层不是数仓分层，也不是星型模型设计。
+          那些是「数据怎么物理存」，语义层是「存好的数据是什么意思」。
+          它最终编译成 SQL 打到你已有的表上，不改表结构。
+        </p>
+      </div>
+    </section>
+
+    <section id="trap">
+      <h2><span class="idx">02 — 动机</span>为什么这件事值得专门做一层</h2>
+      <p class="sub">因为最常见的错误，是 SQL 语法完全正确、结果也不报错，只是数字是错的。</p>
+
+      <p>
+        有两种经典陷阱，名字听着玄，实际各用一张小表就能看明白。
+        它们叫做 <strong>fan trap（扇形陷阱）</strong> 和 <strong>chasm trap（鸿沟陷阱）</strong>。
+      </p>
+
+      <h3>Fan trap：join 把行变多，SUM 跟着变大</h3>
+      <p>
+        一个订单下面有多条订单行。把订单表连到订单行表，再去
+        <code>SUM(订单金额)</code>——每条订单被重复了几次，就多加了几遍。
+      </p>
+
+      <div class="trap">
+        <div class="trap-head">
+          订单表 orders <em>1 行 = 1 个订单</em>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>order_id</th><th class="num">amount</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td class="num">150.00</td></tr>
+              <tr><td>2</td><td class="num">100.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="trap-head">
+          订单行表 order_items <em>订单 1 有 3 行</em>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>order_id</th><th>sku</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td>A</td></tr>
+              <tr><td>1</td><td>B</td></tr>
+              <tr><td>1</td><td>C</td></tr>
+              <tr><td>2</td><td>D</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="trap-foot">
+          真实营收 <span class="good">250.00</span> ·
+          join 之后 <code>SUM(orders.amount)</code> 得 <span class="bad">550.00</span> ——
+          订单 1 的 150 被算了 3 遍
+        </div>
+      </div>
+
+      <p>关键是它不报错、不警告，结果集看起来非常正常。放大到生产规模就是：</p>
+      <pre><code><span class="c">-- 1 万个订单，每个平均 8 条订单行</span>
+<span class="c">-- join 之后 8 万行，每一遍 SUM 都是真值的 8 倍</span>
+真实: 250,000      查询出的: 2,000,000</code></pre>
+
+      <h3>Chasm trap：两条互不相关的分支相乘</h3>
+      <p>
+        付款和退款都挂在同一个客户上，各自都是一对多。把三张表一次性连起来，
+        每笔付款会和每笔退款两两配对——两个指标同时被放大。
+        扇形陷阱是一条分支放大，鸿沟陷阱是两条分支相乘。
+      </p>
+
+      <div class="note danger">
+        <span class="note-tag">这就是语义层存在的理由</span>
+        <p>
+          修法都一样：<strong>先在各自的粒度上聚合，再 join</strong>。
+          手写 SQL 时你每次都得记得这件事；语义层把这件记性变成了机制——
+          它知道每个指标挂在哪个粒度上，会在 join 之前先聚合。
+        </p>
+      </div>
+
+      <p>
+        记住这个动机，后面 Ossie 规范里那些看起来啰嗦的 <code>primary_key</code>、
+        <code>cardinality</code>、<code>AGG()</code> 就都有解释了：
+        它们存在的目的就是让引擎能<em>证明</em>它没有把数字算错。
+      </p>
+    </section>
+
+    <section id="ossie">
+      <h2><span class="idx">03 — 格式</span>Apache Ossie 是什么</h2>
+      <p class="sub">一个只描述模型、不存数据也不做计算的 YAML / JSON 规范。你现有的工具通过它交换语义定义。</p>
+
+      <p>
+        Ossie 前身叫 Open Semantic Interchange（OSI），2025 年 11 月由 Snowflake 发起，
+        2026 年进入 Apache 孵化器并改名。它是 Apache 2.0 许可的开放规范，
+        由 Snowflake、dbt Labs、Databricks、AtScale、Cube、ThoughtSpot 等共同维护。
+      </p>
+
+      <p><strong>它是什么：</strong>一份 YAML 或 JSON 文档，描述数据集、字段、指标、关系。</p>
+      <p>
+        <strong>它不是什么：</strong>不是引擎，不存数据，也不算任何数。
+        它也不负责权限——谁能看什么指标，规范不管。
+        真正读这个文件的工具（BI、SQL 引擎、AI agent）把每条定义翻译成自己的 SQL。
+      </p>
+
+      <div class="note accent">
+        <p>
+          这个边界很重要。所以当你听说「我们用 Ossie 做语义层」时，
+          准确的意思是「我们用 Ossie 作为模型格式」——执行引擎是另一件事，
+          可能是一个查询引擎、一个 BI 工具，或者像本机项目那样自己实现。
+        </p>
+      </div>
+
+      <h3>最小可用文档长这样</h3>
+      <pre><code><span class="k">version</span>: "0.3.0.dev0"
+<span class="k">name</span>: sales
+<span class="k">description</span>: 销售分析
+
+<span class="k">datasets</span>:
+  - <span class="k">name</span>: orders
+    <span class="k">source</span>: sales.public.orders
+    <span class="k">primary_key</span>: [order_id]
+    <span class="k">fields</span>:
+      - <span class="k">name</span>: order_id
+        <span class="k">expression</span>: {<span class="k">sql</span>: o_orderkey}
+      - <span class="k">name</span>: order_date
+        <span class="k">expression</span>: {<span class="k">sql</span>: o_orderdate}
+        <span class="k">dimension</span>: {<span class="k">is_time</span>: true}
+    <span class="k">metrics</span>:
+      - <span class="k">name</span>: revenue
+        <span class="k">expression</span>: {<span class="k">sql</span>: SUM(amount)}
+        <span class="k">datatype</span>: Decimal</code></pre>
+
+      <p>几个容易卡住的点，先记住：</p>
+      <ul style="margin:0 0 1rem; padding-left:1.2rem; font-size:0.93rem; color:var(--ink-2);">
+        <li><code>source</code> 是物理表名，<code>name</code> 才是业务名。原始列名只出现在这里。</li>
+        <li>指标写在它所属的 <code>dataset</code> 下时，表达式里可以直接用短字段名。</li>
+        <li>表达式默认用可移植方言 <code>OSSIE_SQL_2026</code>，也可以带各方言的变体。</li>
+        <li><code>primary_key</code> 引用的是<strong>字段名</strong>，不是列名。</li>
+      </ul>
+    </section>
+
+    <section id="four">
+      <h2><span class="idx">04 — 架构</span>四层分开看</h2>
+      <p class="sub">这是最容易一头雾水的地方。规范其实分了四层，各层可以独立采用。</p>
+
+      <p>
+        官方有一份 <em>spec_layers.md</em> 专门解释层次关系。你按顺序理解，
+        就不会把「怎么定义模型」和「怎么查询模型」混成一件事。
+      </p>
+
+      <div class="layers">
+        <div class="layer">
+          <div class="layer-n">1</div>
+          <div>
+            <h4>模型定义</h4>
+            <p>模型文件的结构，加上一门可移植的 SQL 表达式子集。它只告诉你「模型是什么」。</p>
+            <span class="you">规范：spec.md + expression_language.md</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-n">2</div>
+          <div>
+            <h4>关系查询接口</h4>
+            <p>
+              用 SQL 查这个模型，但聚合要用 <code>AGG()</code> 而不是原生 <code>SUM</code>。
+              保证「不管怎么查，指标都不会被重复计算」——扇形和鸿沟陷阱在这里被机制挡住。
+            </p>
+            <span class="you">适合：会写 SQL 的人、生成 SQL 的工具</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-n">3</div>
+          <div>
+            <h4>宽表查询接口</h4>
+            <p>
+              声明式提问：给一组维度 + 指标 + 筛选，由引擎决定连哪些表、怎么连。
+              使用者不需要懂 SQL。它的正确性由第 2 层定义，所以同样的保证仍然成立。
+            </p>
+            <span class="you">适合：BI 工具、AI agent、临时分析</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-n">4</div>
+          <div>
+            <h4>本体</h4>
+            <p>
+              用概念、关系、业务规则描述企业的语义结构。SQL 天然表达不了的那部分。
+              它是独立的工作流，和查询接口解耦。
+            </p>
+            <span class="you">规范：ontology.md</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="note">
+        <p>
+          <strong>读法建议：</strong>先只读第 1 层，把模型写出来、跑通校验。
+          第 2、3 层是「谁来算」，等你有了具体工具再读。第 4 层是另一套东西，最后看。
+        </p>
+      </div>
+    </section>
+
+    <section id="model">
+      <h2><span class="idx">05 — 精读</span>读懂一个模型</h2>
+      <p class="sub">把最小例子扩到三个数据集，就能看清 <code>source</code>、<code>field</code>、<code>relationship</code>、<code>metric</code> 怎么配合。</p>
+
+      <h3>字段是接口，列只是实现</h3>
+      <p>
+        原始表里的列叫 <code>l_extendedprice</code>，模型里给它业务名
+        <code>gross_price</code>。指标只读字段，从不直接碰列。
+        这样换表、换列名时，指标不用改。
+      </p>
+
+      <h3>指标分两个层级</h3>
+      <p>
+        <strong>dataset 级指标</strong>写在某个数据集内部，只读该数据集的字段，不需要 join：</p>
+      <pre><code><span class="k">metrics</span>:
+  - <span class="k">name</span>: revenue
+    <span class="k">expression</span>: {<span class="k">sql</span>: SUM(gross_price * (1 - discount))}
+    <span class="k">datatype</span>: Decimal
+    <span class="k">ai_context</span>:
+      <span class="k">synonyms</span>: [sales, turnover, net revenue]</code></pre>
+
+      <p>
+        <strong>model 级指标</strong>放在文件顶层，跨数据集，字段一律写成 <code>dataset.field</code>。
+        要复用某个 dataset 级指标时用 <code>AGG(dataset.metric)</code>：
+      </p>
+      <pre><code><span class="k">metrics</span>:
+  - <span class="k">name</span>: avg_order_value
+    <span class="k">expression</span>: {<span class="k">sql</span>: AGG(line_items.revenue) / COUNT(DISTINCT orders.order_id)}
+    <span class="k">datatype</span>: Decimal</code></pre>
+      <p>
+        <code>AGG()</code> 只接受 dataset 级指标，而且不能带 <code>FILTER</code>。
+        这条限制听起来烦，实际是在逼你把公式只写一次。
+      </p>
+
+      <h3>关系里的 from 是「多」的那一侧</h3>
+      <pre><code><span class="k">relationships</span>:
+  - <span class="k">name</span>: line_items_orders
+    <span class="k">from</span>: line_items      <span class="c"># 多</span>
+    <span class="k">to</span>: orders            <span class="c"># 一</span>
+    <span class="k">from_columns</span>: [order_id]
+    <span class="k">to_columns</span>: [order_id]
+    <span class="k">cardinality</span>: ManyToOne</code></pre>
+      <p>
+        注意：<code>from_columns</code> / <code>to_columns</code> 里写的是<strong>字段名</strong>，
+        不是数据库列名。而且在 <code>to</code> 那一侧，它们必须构成主键或唯一键。
+      </p>
+
+      <div class="note danger">
+        <span class="note-tag">一个真实的坑</span>
+        <p>
+          规范里 <code>cardinality</code> <strong>默认是 <code>ManyToOne</code></strong>，
+          而文档明确说它「信息性的，不蕴含引用完整性、join 类型或过滤传播」。
+        </p>
+        <p>
+          也就是说：你没写基数，规范不会报错，它会替你假设「每行最多匹配一行」。
+          如果你假设错了，得到的就是一个语法正确、数字错误的查询。
+          这正是第 02 节那个陷阱。
+        </p>
+        <p>
+          本机这个项目（Cairn）在这点上刻意偏离规范：<strong>不写基数就拒绝编译</strong>，
+          而不是替你猜。读规范时要分清「规范允许什么」和「某个实现选择怎么做」。
+        </p>
+      </div>
+
+      <h3>ai_context 是给 AI 看的，不是装饰</h3>
+      <p>
+        模型、数据集、字段、关系、指标各级都能挂 <code>ai_context</code>：
+        说明、同义词、示例问题。<code>synonyms</code> 让 agent 在用户说
+        「销售额」时也能找到 <code>revenue</code>。
+      </p>
+    </section>
+
+    <section id="onto">
+      <h2><span class="idx">06 — 本体</span>本体那一层在说什么</h2>
+      <p class="sub">本体不谈表和列，只谈概念之间的层级与约束。它回答 SQL 天生答不了的问题。</p>
+
+      <p>
+        你不需要一上来就学本体。但如果只记一件事，记这个：
+        <strong>概念可以有子类型，筛选父概念时应该自动包含子类型。</strong>
+      </p>
+
+      <pre><code><span class="k">name</span>: org
+<span class="k">ontology</span>:
+  - <span class="k">concept</span>: Dept
+    <span class="k">type</span>: EntityType
+  - <span class="k">concept</span>: TechDept
+    <span class="k">type</span>: EntityType
+    <span class="k">extends</span>: [Dept]        <span class="c"># 必须是数组</span>
+  - <span class="k">concept</span>: SalesDept
+    <span class="k">type</span>: EntityType
+    <span class="k">extends</span>: [Dept]</code></pre>
+
+      <p>
+        有了这段，模型里把某个字段的归属标成 <code>Dept</code>，
+        查询时筛 <code>Dept</code> 就会自动展开成
+        <code>IN ('Dept', 'TechDept', 'SalesDept')</code>。
+        筛中间层的 <code>TechDept</code> 只会展开它自己的子树，不会带进兄弟节点。
+      </p>
+
+      <h3>两种概念类型</h3>
+      <ul style="margin:0 0 1rem; padding-left:1.2rem; font-size:0.93rem; color:var(--ink-2);">
+        <li><code>EntityType</code>——现实中的对象，需要靠别的信息才能指认（一个部门、一个人）。</li>
+        <li><code>ValueType</code>——带语义的数据类型（比如「九位数的社保号」），最终要继承到内置的
+          <code>Integer</code> / <code>String</code> 之类上。</li>
+      </ul>
+
+      <h3>其余字段先知道名字就够</h3>
+      <p>
+        概念上还能挂 <code>requires</code>（约束）、<code>derived_by</code>（怎么推导出这个概念的人群）、
+        <code>identify_by</code>（靠哪些关系唯一指认）、<code>relationships</code>（这个概念作为第一角色参与的关系）、
+        <code>iri</code>（全局标识）。关系上还有 <code>multiplicity</code> 和 <code>verbalizes</code>（怎么用自然语言描述这条关系）。
+      </p>
+      <p>
+        这些是本体工作流的深度内容。第一次读只要建立「概念是一棵树 + 一堆约束」的印象即可。
+      </p>
+    </section>
+
+    <section id="path">
+      <h2><span class="idx">07 — 行动</span>三天自学路线</h2>
+      <p class="sub">按这个顺序走，每天 1.5 到 2 小时。第 3 天你会有一个能在真库上跑出数的模型。</p>
+
+      <ol class="steps">
+        <li>
+          <div>
+            <h4>第 1 天上午：建立直觉</h4>
+            <p>读第 01、02 节的概念，重点把 fan trap 那张小表自己在纸上画一遍。</p>
+            <p>读 Metabase 的语义层词条（最短、最不卖货），确认「定义集中在一处」这个动机。</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h4>第 1 天下午：读规范第 1 层</h4>
+            <p>只看 <code>core-spec/spec.md</code> 的 Semantic Model / Datasets / Fields / Metrics / Relationships 五节。跳过查询接口和扩展。</p>
+            <p>边读边抄一份最小模型，对照 <code>examples/</code> 里的 TPC-DS 完整例子。</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h4>第 2 天：跑通官方校验</h4>
+            <p>克隆官方仓库，装好 Python 环境和校验脚本，把你抄的模型过一遍 <code>validate.py</code>。</p>
+            <pre><code>git clone https://github.com/apache/ossie
+cd ossie &amp;&amp; python3 -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -q sqlglot jsonschema pyyaml ./python
+python validation/validate.py your_model.yaml</code></pre>
+            <p>校验报错时别急着改，先弄清它说的是哪一层的问题。这一步的意义是让规范从文字变成可执行的检查。</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h4>第 3 天：让它真的出数</h4>
+            <p>
+              最省事的路是 DuckDB——不需要装数据库，官方教程 AKKO 那篇就是从
+              TPC-H 生成数据到算出指标的完整链路。或者用你本机已有的 MySQL，
+              直接接 Cairn 的配置台。
+            </p>
+            <p>
+              关键动作：<strong>把算出来的数字和直接查源表的数字对一遍</strong>。
+              对不上就是有 join 陷阱，回头查关系配置。
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h4>之后：按需要读第 2、3 层</h4>
+            <p>
+              如果你要自己实现引擎，读 <code>relational_semantics.md</code> 和
+              <code>wide_table_semantics.md</code>。如果只是用现成工具，可以跳过。
+            </p>
+            <p>本体留到最后——等你发现「筛父概念要自动含子概念」这个需求真实存在时再读。</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="cairn">
+      <h2><span class="idx">08 — 对照</span>和本机 Cairn 的关系</h2>
+      <p class="sub">你项目里的 Cairn 是 Ossie 的一个<em>实现</em>，不是规范本身。有几处刻意的偏离，读文档时别混。</p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>主题</th><th>Ossie 规范</th><th>Cairn 的选择</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>缺失的 cardinality</td>
+              <td>默认 ManyToOne，仅作信息</td>
+              <td>视为 UNKNOWN，<strong>拒绝编译</strong></td>
+            </tr>
+            <tr>
+              <td>查询方式</td>
+              <td>第 2 层 SQL+AGG，第 3 层宽表</td>
+              <td>只实现宽表式编译 + <code>/query</code></td>
+            </tr>
+            <tr>
+              <td>不可加指标</td>
+              <td>表达式层面处理</td>
+              <td>要求模型作者显式声明 <code>additive</code></td>
+            </tr>
+            <tr>
+              <td>本体范围</td>
+              <td>概念、关系、约束、IRI、verbalizes</td>
+              <td>只做 <code>concept</code> / <code>extends</code> / <code>requires</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p style="margin-top:1rem;">
+        这些偏离都写在 <code>docs/decisions/</code> 的 ADR 里，每条都给了理由和被否决的替代方案。
+        想理解「为什么 Cairn 要比规范更严格」，从
+        <a href="https://github.com/liusongboyy/cairn">ADR-0003 基数作为前置条件</a> 读起。
+      </p>
+    </section>
+
+    <section id="src">
+      <h2><span class="idx">09 — 资料</span>资料清单</h2>
+      <p class="sub">按「先读什么」排序。前四个是必读，后面按需。</p>
+
+      <div class="links">
+        <div class="link-row">
+          <div class="what">
+            <a href="https://ossie.apache.org/">Apache Ossie 官网</a>
+            <small>一页看懂定位。首页那个 YAML 例子值得抄下来对照。</small>
+          </div>
+          <div class="why">10 分钟</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://github.com/apache/ossie/blob/main/docs/index.md">docs/index.md · 规范导读</a>
+            <small>有 Construct 速查表和「文档地图」，告诉你哪个文件该在什么时候读。</small>
+          </div>
+          <div class="why">必读</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://github.com/apache/ossie/blob/main/core-spec/spec.md">core-spec/spec.md · 核心规范</a>
+            <small>第 1 层的正文。第一遍只读前六节。</small>
+          </div>
+          <div class="why">精读</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://github.com/apache/ossie/blob/main/core-spec/spec_layers.md">spec_layers.md · 四层架构</a>
+            <small>解决「这些文件之间什么关系」的困惑。很短。</small>
+          </div>
+          <div class="why">必读</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://akko-ai.com/en/blog/apache-ossie-first-model/">AKKO · 从零写第一个模型</a>
+            <small>目前最好的动手教程：DuckDB 生成 TPC-H，校验，再让 DuckDB 算指标。带可下载的脚本。</small>
+          </div>
+          <div class="why">动手</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://www.metabase.com/glossary/semantic-layer">Metabase · 语义层词条</a>
+            <small>纯概念解释，没有产品推销。适合第一天建立直觉。</small>
+          </div>
+          <div class="why">入门</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://github.com/apache/ossie/blob/main/ontology/ontology.md">ontology.md · 本体规范</a>
+            <small>概念类型、extends、关系、multiplicity。等有具体需求时再读。</small>
+          </div>
+          <div class="why">进阶</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://github.com/apache/ossie">apache/ossie 仓库</a>
+            <small>examples/ 里有 TPC-DS 完整模型；validation/ 是官方校验器；python/ 是 SDK。</small>
+          </div>
+          <div class="why">工具</div>
+        </div>
+        <div class="link-row">
+          <div class="what">
+            <a href="https://docs.exmergo.com/dex/guides/ossie-semantic-layer">dex · 端到端教程</a>
+            <small>另一个实现视角，演示从配置到查询到漂移检测的完整命令流。可选。</small>
+          </div>
+          <div class="why">选读</div>
+        </div>
+      </div>
+
+      <div class="note" style="margin-top:1.6rem;">
+        <p>
+          <strong>一个提醒：</strong>规范当前是 <code>0.3.0.dev0</code>，草案状态，
+          schema 在 0.3.0 正式发布前还可能变。官方明确说「规范每周都在动」。
+          所有教程都建议把仓库钉到某个 commit 再学，否则你看到的文档和代码可能对不上。
+        </p>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <p>
+        资料截至 2026 年 12 月。规范处于草案期，内容可能变化——以官方仓库的
+        <code>main</code> 分支为准。本页为 Cairn 项目的学习笔记整理。
+      </p>
+    </footer>
+
+  </main>
+</div>
