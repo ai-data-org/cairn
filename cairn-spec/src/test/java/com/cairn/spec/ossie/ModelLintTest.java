@@ -115,6 +115,64 @@ class ModelLintTest {
         assertThat(findings.get(0).relationship()).isEqualTo("a_to_b");
     }
 
+    // ── 概念归属（带闭包时才有这一类检查）──
+
+    private static final String CONCEPT_MODEL = """
+            version: "0.3.0.dev0"
+            name: c
+            datasets:
+              - name: orders
+                source: s.orders
+                primary_key: [id]
+                fields:
+                  - name: id
+                    expression: {sql: id}
+                  - name: root_dept
+                    expression: {sql: d1}
+                    nonportable_extensions:
+                      - vendor_name: cairn
+                        data: {concept: Dept}
+                  - name: leaf_dept
+                    expression: {sql: d2}
+                    nonportable_extensions:
+                      - vendor_name: cairn
+                        data: {concept: SalesDept}
+            """;
+
+    /** 测试用闭包：Dept -> {TechDept, SalesDept}，SalesDept 无子类型。 */
+    private static final com.cairn.spec.ir.ConceptClosure ORG = c -> switch (c) {
+        case "Dept" -> java.util.Set.of("Dept", "TechDept", "SalesDept");
+        case "TechDept" -> java.util.Set.of("TechDept");
+        default -> c == null ? java.util.Set.of() : java.util.Set.of(c);
+    };
+
+    @Test
+    @DisplayName("字段挂在叶子概念上会被提示 —— 那个概念不会展开")
+    void leafConceptOwnershipFlagged() {
+        var findings = ModelLint.check(load(CONCEPT_MODEL), ORG);
+
+        assertThat(findings)
+                .extracting(ModelLint.Finding::relationship)
+                .as("应当只点名叶子那个字段，根概念那个是对的")
+                .containsExactly("orders.leaf_dept");
+    }
+
+    @Test
+    @DisplayName("不带闭包时不查概念归属 —— 没有本体的部署不该看到这条")
+    void noClosureNoConceptFindings() {
+        assertThat(ModelLint.check(load(CONCEPT_MODEL)))
+                .as("空模型没有关系，也就没有基数问题")
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("提示里说清「不会展开」而不是含糊的「配置有问题」")
+    void findingExplainsWhy() {
+        var f = ModelLint.check(load(CONCEPT_MODEL), ORG).get(0);
+        assertThat(f.problem()).contains("不会展开");
+        assertThat(f.suggested()).as("要给出可执行的下一步").isNotBlank();
+    }
+
     private SemanticModel load(String yaml) {
         try {
             return OssieLoader.load(new java.io.ByteArrayInputStream(

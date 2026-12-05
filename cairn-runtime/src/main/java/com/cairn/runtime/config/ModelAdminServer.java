@@ -775,7 +775,8 @@ public final class ModelAdminServer {
         ObjectNode out = JSON.createObjectNode();
         try {
             var model = ModelStore.validate(v.doc());
-            var findings = ModelLint.check(model);
+            // 带本体做体检：能查出「字段挂在叶子概念上、闭包永远不展开」这类问题
+            var findings = ModelLint.check(model, activeOntology);
             out.put("ok", findings.isEmpty());
             ArrayNode arr = out.putArray("findings");
             for (var f : findings) {

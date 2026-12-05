@@ -47,7 +47,51 @@ public final class ModelLint {
      * 体检。返回全部发现,按严重程度排序(会让查询被拒的在前)。
      */
     public static List<Finding> check(SemanticModel model) {
+        return check(model, null);
+    }
+
+    /**
+     * 带概念闭包的体检。
+     *
+     * <p>多出来的那一类检查：**字段的概念归属是不是根概念**。
+     *
+     * <p>闭包展开的触发条件是「用户筛的值是这个字段概念闭包里的一个名字」。
+     * 字段归属设成叶子概念（比如 SalesDept）时，它的闭包只有它自己 ——
+     * 于是用户筛任何父概念（Dept / TechDept）都不会展开，SQL 里直接是
+     * {@code region = 'Dept'}，返回零行。看起来像「数据没有」，
+     * 实际是模型配错了。
+     *
+     * @param closure 生效的概念闭包。**null 表示没有本体**，这一类检查跳过。
+     *
+     *                <p>不能传 {@link com.cairn.spec.ir.ConceptClosure#none()} 代替：
+     *                它对任何概念都返回 {@code {自己}}，大小恒为 1 —— 于是每个
+     *                有归属的字段都会被报成「叶子概念」。没本体时「叶子」这个
+     *                判断没有依据，必须整类跳过。
+     */
+    public static List<Finding> check(SemanticModel model,
+                                      com.cairn.spec.ir.ConceptClosure closure) {
         List<Finding> findings = new ArrayList<>();
+
+        // 字段的概念归属：应当挂在有子类型的祖先上，否则闭包展开永远不触发。
+        // 没有本体时整类跳过 —— 见 closure 的 @param 说明。
+        if (closure != null) {
+            for (Dataset ds : model.datasets().values()) {
+                for (var field : ds.fields()) {
+                    if (!field.hasConcept()) {
+                        continue;
+                    }
+                    String c = field.concept();
+                    if (closure.closureOf(c).size() <= 1) {
+                        findings.add(new Finding(
+                                ds.name() + "." + field.name(),
+                                "这个概念归属「" + c + "」没有子类型，所以按它筛选时不会展开。"
+                                        + "字段通常应当归属到一个有子类型的父概念上。",
+                                "如果本意是「筛父概念时自动含子类型」，把归属改成它的祖先；"
+                                        + "如果它就该是叶子，忽略这条。"));
+                    }
+                }
+            }
+        }
 
         // 逐个关系检查基数。SemanticModel 已经把 UNKNOWN 保留下来了
         // (OssieLoader 没有替规范默认成 ManyToOne,见 ADR-0003)。

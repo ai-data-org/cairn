@@ -21,6 +21,10 @@ public final class Main {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(Main.class);
 
+    /** 方言推断的日志只打一次 —— 这个方法会被多处调用。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean LOGGED_DIALECT_ONCE =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     public static void main(String[] args) throws Exception {
         if (args.length < 2 || !"serve".equals(args[0])) {
             usage();
@@ -391,7 +395,9 @@ public final class Main {
             log.error(r.error());
             System.exit(64);
         }
-        if (r.inferred()) {
+        if (r.inferred() && LOGGED_DIALECT_ONCE.compareAndSet(false, true)) {
+            // 只打一次。这个方法在配置台、查询服务、监听三处各调一次，
+            // 三行一样的日志会让人以为「配了三个数据源」。
             log.info("方言未配置，按 JDBC URL 推断为：{}", r.dialect().name());
         }
         return r.dialect();
