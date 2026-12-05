@@ -67,8 +67,7 @@ public final class SqlRenderer {
         // 每次渲染出同样的 SQL —— 否则审计与回归测试都做不了。
         AliasMap aliases = new AliasMap(unit.factDataset());
         for (Plan.JoinStep j : plan.joins()) {
-            aliases.ensure(j.from());
-            aliases.ensure(j.to());
+            ensureJoinAliases(aliases, model, j);
         }
 
         StringBuilder sql = new StringBuilder();
@@ -79,7 +78,7 @@ public final class SqlRenderer {
         // 维度（先维度后指标：读结果时先看分组，再看数值）
         Map<String, String> dimExpressions = new LinkedHashMap<>();
         for (QueryBinder.BoundDimension d : unit.dimensions()) {
-            String expr = fieldExpr(model, d.dataset(), d.field(), aliases, dialect);
+            String expr = fieldExpr(model, d.dataset(), d.field(), d.role(), aliases, dialect);
             if (d.field().isTime() && query.grain().truncates()) {
                 expr = dialect.dateTrunc(query.grain().name().toLowerCase(), expr);
             }
@@ -159,13 +158,12 @@ public final class SqlRenderer {
             // 会让这个 CTE 出现另一个事实的表别名，生成自连接。
             AliasMap aliases = new AliasMap(unit.factDataset());
             for (Plan.JoinStep j : unit.joins()) {
-                aliases.ensure(j.from());
-                aliases.ensure(j.to());
+                ensureJoinAliases(aliases, model, j);
             }
 
             List<String> items = new ArrayList<>();
             for (QueryBinder.BoundDimension d : dims) {
-                String expr = fieldExpr(model, d.dataset(), d.field(), aliases, dialect);
+                String expr = fieldExpr(model, d.dataset(), d.field(), d.role(), aliases, dialect);
                 if (d.field().isTime() && query.grain().truncates()) {
                     expr = dialect.dateTrunc(query.grain().name().toLowerCase(), expr);
                 }
@@ -195,7 +193,7 @@ public final class SqlRenderer {
             if (!dims.isEmpty()) {
                 List<String> groupBy = new ArrayList<>();
                 for (QueryBinder.BoundDimension d : dims) {
-                    String expr = fieldExpr(model, d.dataset(), d.field(), aliases, dialect);
+                    String expr = fieldExpr(model, d.dataset(), d.field(), d.role(), aliases, dialect);
                     if (d.field().isTime() && query.grain().truncates()) {
                         expr = dialect.dateTrunc(query.grain().name().toLowerCase(), expr);
                     }
@@ -265,8 +263,34 @@ public final class SqlRenderer {
     /**
      * dataset 名 → 表别名。按需分配，顺序稳定。
      */
+    /**
+     * dataset → 别名。
+     *
+     * <h2>为什么要有「角色」这一维</h2>
+     *
+     * <p>普通关系里一个 dataset 只出现一次，别名就是 dataset 名的一对一映射。
+     * 但自关联（{@code Dept.parent}）要求同一张表在 SQL 里出现**两次**，
+     * 必须有第二个别名 —— 否则 {@code JOIN dept ON dept.parent_id = dept.id}
+     * 是自比较，永远不成立。
+     *
+     * <p>见 ADR-0006：别名的键是 {@code (dataset, 角色)}，角色由关系名派生。
+     * 这样审计时看到 {@code t1 JOIN t2} 能回答「t2 是什么角色」，
+     * 而不是面对一个纯递增序号。
+     */
     private static final class AliasMap {
-        private final Map<String, String> map = new LinkedHashMap<>();
+
+        /**
+         * 一个别名槽位。
+         *
+         * @param dataset 哪张表
+         * @param role    角色。{@code null} 表示「这张表唯一的那个实例」；
+         *                自关联时是关系名派生的角色（如 {@code dept_parent.to}）
+         */
+        record Slot(String dataset, String role) {}
+
+        private final Map<Slot, String> map = new LinkedHashMap<>();
+        /** dataset → 已分配的别名个数。自关联时用来判断要不要第二个别名。 */
+        private final Map<String, Integer> perDataset = new LinkedHashMap<>();
 
         AliasMap(String first) {
             if (first != null) {
@@ -274,18 +298,79 @@ public final class SqlRenderer {
             }
         }
 
+        /** 分配「这张表唯一的那个实例」。重复调用是幂等的。 */
         void ensure(String dataset) {
-            if (dataset != null) {
-                map.computeIfAbsent(dataset, k -> "t" + (map.size() + 1));
+            if (dataset == null) {
+                return;
             }
+            Slot s = new Slot(dataset, null);
+            map.computeIfAbsent(s, k -> allocate(dataset));
         }
 
-        String of(String dataset) {
-            String a = map.get(dataset);
-            if (a == null) {
-                throw new IllegalStateException("dataset 没有分配别名：" + dataset);
+        /**
+         * 分配一个带角色的实例。用于自关联。
+         *
+         * <p>第一次为某 dataset 调用带角色的版本时，如果它已经有「无角色」的槽位，
+         * 直接把那个槽位**升级**成这个角色 —— 否则会多出一个没人引用的别名。
+         */
+        void ensureRole(String dataset, String role) {
+            if (dataset == null || role == null) {
+                return;
             }
-            return a;
+            Slot s = new Slot(dataset, role);
+            if (map.containsKey(s)) {
+                return;
+            }
+            Slot unroled = new Slot(dataset, null);
+            String existing = map.get(unroled);
+            if (existing != null && perDataset.getOrDefault(dataset, 0) == 1) {
+                // 还没被别的角色占用过：把这个无角色槽位改名成当前角色
+                map.remove(unroled);
+                map.put(s, existing);
+                return;
+            }
+            map.put(s, allocate(dataset));
+        }
+
+        private String allocate(String dataset) {
+            int n = perDataset.merge(dataset, 1, Integer::sum);
+            // 第一个实例走全局序号；第二个起用 dataset 名 + 序号，
+            // 让「同一张表出现两次」在 SQL 里一眼看得出来。
+            return n == 1 ? "t" + (map.size() + 1) : dataset + "_" + n;
+        }
+
+        /**
+         * 这张表**主实例**的别名。
+         *
+         * <h2>自关联时「主实例」是哪个</h2>
+         *
+         * <p>{@code FROM depts t1 LEFT JOIN depts depts_2 ON t1.parent_id = depts_2.dept_id}
+         * 里，{@code t1} 是主实例（查询的起点），{@code depts_2} 是自关联的另一侧。
+         *
+         * <p>指标的表达式（{@code SUM(budget)}）作用于**主实例** ——
+         * 因为它是 FROM 那张表。所以这里如果没有「无角色」槽位，
+         * 就取**最先分配的那个**，而不是任取一个角色化槽位：
+         * 角色化槽位里既有主实例（起点侧）也有另一侧，取错了会让
+         * {@code SUM(budget)} 打到父部门上。
+         */
+        String of(String dataset) {
+            String a = map.get(new Slot(dataset, null));
+            if (a != null) {
+                return a;
+            }
+            // 没有无角色槽位：按分配顺序取第一个属于这张表的
+            return map.entrySet().stream()
+                    .filter(e -> e.getKey().dataset().equals(dataset))
+                    .map(Map.Entry::getValue)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException(
+                            "dataset 没有分配别名：" + dataset));
+        }
+
+        /** 指定角色的实例。找不到就退回唯一实例 —— 普通关系没有角色概念。 */
+        String ofRole(String dataset, String role) {
+            String a = map.get(new Slot(dataset, role));
+            return a != null ? a : of(dataset);
         }
     }
 
@@ -297,8 +382,8 @@ public final class SqlRenderer {
 
     /** 维度/筛选字段的物理表达式，带表别名。 */
     private static String fieldExpr(SemanticModel model, String dataset, Field field,
-                                    AliasMap aliases, SqlDialect dialect) {
-        String alias = aliases.of(dataset);
+                                    String role, AliasMap aliases, SqlDialect dialect) {
+        String alias = role == null ? aliases.of(dataset) : aliases.ofRole(dataset, role);
         // field.expression() 是模型作者写的物理列名（Ossie 里它指向 dataset 的 source）。
         // 简单列名加别名前缀；复杂表达式原样包起来。
         String expr = field.expression();
@@ -349,14 +434,65 @@ public final class SqlRenderer {
         return s != null && s.matches("[A-Za-z_][A-Za-z0-9_]*");
     }
 
+    /**
+     * 为一步 join 分配两侧别名。
+     *
+     * <p>普通关系：两端各一个实例，用 {@code ensure}。
+     * 自关联：同一张表要两个实例，用 {@code ensureRole}，角色由关系名派生（ADR-0006）。
+     */
+    private static void ensureJoinAliases(AliasMap aliases, SemanticModel model,
+                                          Plan.JoinStep step) {
+        var rel = findRelationship(model, step.relationship());
+        boolean selfJoin = rel != null && rel.isSelfJoin();
+        if (!selfJoin) {
+            aliases.ensure(step.from());
+            aliases.ensure(step.to());
+            return;
+        }
+        String baseRel = stripReversed(step.relationship());
+        // 起点是关系声明里的哪一侧？决定它拿 .from 还是 .to 角色
+        boolean forward = rel.from().equals(step.from());
+        aliases.ensureRole(step.from(), baseRel + (forward ? ".from" : ".to"));
+        aliases.ensureRole(step.to(), baseRel + (forward ? ".to" : ".from"));
+    }
+
+    private static String stripReversed(String name) {
+        String suffix = ":reversed";
+        return name.endsWith(suffix) ? name.substring(0, name.length() - suffix.length()) : name;
+    }
+
     private static void appendJoin(StringBuilder sql, SemanticModel model, Plan.JoinStep step,
                                    AliasMap aliases, SqlDialect dialect) {
         // INNER JOIN 是默认：ManyToOne 的语义下，left 侧每行最多匹配一行，
         // 用 INNER 会丢掉匹配不上的行。对「按维度分组」来说，
         // 匹配不上意味着维度缺失，丢掉或保留都改变结果 ——
         // 这里选 LEFT JOIN 保留事实行，让缺失维度显示为空。
-        sql.append("\nLEFT JOIN ").append(sourceOf(model, step.to()))
-                .append(" ").append(dialect.quote(aliases.of(step.to())));
+        var relForAlias = findRelationship(model, step.relationship());
+        boolean selfJoin = relForAlias != null && relForAlias.isSelfJoin();
+        String toAlias;
+        String fromAlias;
+        if (selfJoin) {
+            String baseRel = stripReversed(step.relationship());
+            boolean fwd = relForAlias.from().equals(step.from());
+            fromAlias = aliases.ofRole(step.from(), baseRel + (fwd ? ".from" : ".to"));
+            toAlias = aliases.ofRole(step.to(), baseRel + (fwd ? ".to" : ".from"));
+        } else {
+            fromAlias = aliases.of(step.from());
+            toAlias = aliases.of(step.to());
+        }
+        // LEFT vs INNER：
+        //
+        // 普通 join 用 LEFT —— 保留事实行，缺失维度显示为空，
+        // 这样「按维度分组」不会因为维度缺失而丢数据。
+        //
+        // **自关联必须用 INNER**：它连的是「另一个实例的自己」，
+        // 没有匹配意味着这个实体在自关联语义下不存在
+        // （例如没有父部门的部门，按父部门分组时不该出现）。
+        // 用 LEFT 会多出一行 NULL 分组，而且那一行还带着自己的 measure ——
+        // 数字看着像真的，实际是「少了一层的总数」。
+        sql.append(selfJoin ? "\nJOIN " : "\nLEFT JOIN ")
+                .append(sourceOf(model, step.to()))
+                .append(" ").append(dialect.quote(toAlias));
 
         // ON 条件来自 relationship 的连接字段。
         //
@@ -374,10 +510,9 @@ public final class SqlRenderer {
         var leftFields = forward ? rel.fromFields() : rel.toFields();
         var rightFields = forward ? rel.toFields() : rel.fromFields();
         for (int i = 0; i < leftFields.size(); i++) {
-            conditions.add(dialect.quote(aliases.of(step.from())) + "."
-                    + dialect.quote(leftFields.get(i)) + " = "
-                    + dialect.quote(aliases.of(step.to())) + "."
-                    + dialect.quote(rightFields.get(i)));
+            conditions.add(dialect.quote(fromAlias) + "." + dialect.quote(leftFields.get(i))
+                    + " = "
+                    + dialect.quote(toAlias) + "." + dialect.quote(rightFields.get(i)));
         }
         sql.append(" ON ").append(String.join(" AND ", conditions));
     }
@@ -411,7 +546,8 @@ public final class SqlRenderer {
                 // 规划阶段已经校验过维度；筛选字段这里是二次防线。
                 throw new IllegalStateException("筛选字段未绑定：" + f.field());
             }
-            String col = fieldExpr(model, found.dataset(), found.field(), aliases, dialect);
+            String col = fieldExpr(model, found.dataset(), found.field(), found.role(),
+                    aliases, dialect);
             switch (f.operator()) {
                 case IS_NULL -> predicates.add(col + " IS NULL");
                 case IN, NOT_IN -> {

@@ -45,7 +45,10 @@ public final class SqlExecutor {
      */
     public record Row(List<Object> values) {
         public Row {
-            values = values == null ? List.of() : List.copyOf(values);
+            // 不能用 List.copyOf：它拒绝 null 元素，而 LEFT JOIN 天然会产生 NULL。
+            // 自关联的测试第一次撞上这个 —— 子部门没有父部门时，父侧列就是 NULL。
+            values = values == null ? List.of() : java.util.Collections.unmodifiableList(
+                    new java.util.ArrayList<>(values));
         }
     }
 

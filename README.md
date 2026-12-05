@@ -142,7 +142,8 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
 - [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
 - [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
-- [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真 MySQL 而不是 H2
+- [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真库而不是 H2
+- [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
 
 ## 许可
 

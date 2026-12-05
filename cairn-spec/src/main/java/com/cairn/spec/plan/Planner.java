@@ -107,6 +107,33 @@ public final class Planner {
 
         List<CompileResult.Diagnostic> problems = new ArrayList<>();
 
+        // 自关联：带角色的维度要求同一张表出现两次，必须显式 join。
+        // 见 ADR-0006 —— 别名按 (dataset, 角色) 分配。
+        List<Plan.JoinStep> selfJoins = resolveSelfJoins(model, binding);
+        // 自关联的基数也要检查 —— ADR-0003 对所有关系一视同仁。
+        // 「自关联通常安全」不是放行理由：缺基数就是证明不了，
+        // 而证明不了就不给数字。
+        for (Plan.JoinStep sj : selfJoins) {
+            if ("UNKNOWN".equals(sj.cardinality())) {
+                problems.add(new CompileResult.Diagnostic(
+                        RejectionReason.MISSING_CARDINALITY,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "自关联「" + sj.relationship() + "」没有声明 cardinality，"
+                                + "无法证明 join 之后行数不会放大",
+                        List.of(sj.relationship())));
+            }
+        }
+        if (!selfJoins.isEmpty()) {
+            if (problems.isEmpty()) {
+                return PlanningResult.planned(new Plan(
+                        List.of(Plan.AggregationUnit.single(
+                                measureDatasetOf(groups, binding), binding.dimensions(),
+                                binding.metrics(), selfJoins)),
+                        selfJoins, false, query.grain().name()));
+            }
+            return PlanningResult.failed(problems, List.of());
+        }
+
         // 单表：没有 join，不可能放大。直接成。
         if (datasets.size() <= 1) {
             String ds = datasets.isEmpty() ? null : datasets.iterator().next();
@@ -238,6 +265,56 @@ public final class Planner {
 
         return PlanningResult.planned(new Plan(
                 units, dedupe(all), true, query.grain().name()));
+    }
+
+    /**
+     * 把「带角色的维度」翻译成自关联步骤。
+     *
+     * <p>角色来自字段引用里的 {@code dataset@role.field}（见 SemanticModel#lookupField）。
+     * 一条自关联 `dept_parent` 会产生 `.from` 与 `.to` 两个角色；
+     * 查询里引用了某个角色的字段，就要把这条关系 join 一次。
+     *
+     * <p>自关联一定是安全的吗？<b>不一定</b> —— 缺基数时仍要拒绝。
+     * 这里只负责生成 join 步骤，基数检查由调用方做。
+     */
+    static List<Plan.JoinStep> resolveSelfJoins(SemanticModel model, QueryBinder.Binding binding) {
+        List<Plan.JoinStep> steps = new ArrayList<>();
+        java.util.Set<String> seen = new LinkedHashSet<>();
+
+        for (QueryBinder.BoundDimension d : allDimsAndFilters(binding)) {
+            if (!d.hasRole()) {
+                continue;
+            }
+            // 角色形如 dept_parent.to —— 前缀是关系名
+            String role = d.role();
+            int dot = role.lastIndexOf('.');
+            String relName = dot > 0 ? role.substring(0, dot) : role;
+            if (!seen.add(relName)) {
+                continue;
+            }
+            var rel = model.relationship(relName);
+            if (rel == null) {
+                continue;
+            }
+            steps.add(new Plan.JoinStep(
+                    rel.from(), rel.to(), relName, rel.cardinality().name()));
+        }
+        return steps;
+    }
+
+    private static List<QueryBinder.BoundDimension> allDimsAndFilters(QueryBinder.Binding b) {
+        List<QueryBinder.BoundDimension> all = new ArrayList<>(b.dimensions());
+        all.addAll(b.filters());
+        return all;
+    }
+
+    private static String measureDatasetOf(Map<String, List<QueryBinder.BoundMetric>> groups,
+                                           QueryBinder.Binding binding) {
+        if (!groups.isEmpty()) {
+            return groups.keySet().iterator().next();
+        }
+        // 没有指标时，用第一个维度的 dataset
+        return binding.dimensions().isEmpty() ? null : binding.dimensions().get(0).dataset();
     }
 
     // ────────────────────────────────────────────────────────────

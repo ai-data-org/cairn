@@ -117,6 +117,18 @@ public final class SemanticModel {
      * <p>路径选择用它做决胜：同一对 dataset 之间常有多条关系，
      * 连接列多的更精确（漏一列不会报错，只会连错行）。
      */
+    /** 按名字取关系。找不到返回 null。 */
+    public Relationship relationship(String name) {
+        for (var ds : datasets.keySet()) {
+            for (var e : joinGraph.edgesFrom(ds)) {
+                if (e.relationship().name().equals(name)) {
+                    return e.relationship();
+                }
+            }
+        }
+        return null;
+    }
+
     public int relationshipColumnCount(String relationshipName) {
         return joinColumnCounts.getOrDefault(relationshipName, 0);
     }
@@ -146,7 +158,22 @@ public final class SemanticModel {
      * <p>歧义时返回 {@link FieldLookup.Ambiguous} 而不是任选一个 —— 见 ADR-0001。
      */
     public FieldLookup lookupField(String reference) {
-        int dot = reference.indexOf('.');
+        // 三种写法：
+        //   field              唯一时用
+        //   dataset.field      精确
+        //   dataset@role.field 自关联的某一侧（ADR-0006），role 由关系名派生
+        int at = reference.indexOf('@');
+        int dot = reference.lastIndexOf('.');
+        if (at > 0 && dot > at && dot < reference.length() - 1) {
+            String dsName = reference.substring(0, at);
+            String role = reference.substring(at + 1, dot);
+            String fieldName = reference.substring(dot + 1);
+            Dataset d = datasets.get(dsName);
+            Field f = d == null ? null : d.field(fieldName);
+            return f == null
+                    ? new FieldLookup.NotFound(reference)
+                    : new FieldLookup.Found(dsName, f, role);
+        }
         if (dot > 0 && dot < reference.length() - 1) {
             String dsName = reference.substring(0, dot);
             String fieldName = reference.substring(dot + 1);
@@ -157,7 +184,7 @@ public final class SemanticModel {
             Field f = d.field(fieldName);
             return f == null
                     ? new FieldLookup.NotFound(reference)
-                    : new FieldLookup.Found(dsName, f);
+                    : new FieldLookup.Found(dsName, f, null);
         }
 
         Map<String, Field> hits = new HashMap<>();
@@ -171,7 +198,7 @@ public final class SemanticModel {
             case 0 -> new FieldLookup.NotFound(reference);
             case 1 -> {
                 Map.Entry<String, Field> e = hits.entrySet().iterator().next();
-                yield new FieldLookup.Found(e.getKey(), e.getValue());
+                yield new FieldLookup.Found(e.getKey(), e.getValue(), null);
             }
             default -> new FieldLookup.Ambiguous(reference, List.copyOf(hits.keySet()));
         };
@@ -179,7 +206,18 @@ public final class SemanticModel {
 
     /** 字段查找结果。 */
     public sealed interface FieldLookup {
-        record Found(String dataset, Field field) implements FieldLookup {}
+        /**
+         * 找到了。
+         *
+         * @param role 自关联时的角色（如 {@code dept_parent.to}）；普通字段为 null。
+         *             见 ADR-0006：同一张表在 SQL 里出现两次，靠角色区分别名
+         */
+        record Found(String dataset, Field field, String role) implements FieldLookup {
+            public boolean hasRole() {
+                return role != null;
+            }
+        }
+
 
         record NotFound(String reference) implements FieldLookup {}
 

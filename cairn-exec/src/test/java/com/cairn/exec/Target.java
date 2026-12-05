@@ -21,7 +21,8 @@ import java.sql.SQLException;
  */
 public record Target(String label, SqlDialect dialect, Connector connector,
                      SchemaLoader schema, SchemaLoader schemaForComplex,
-                     SchemaLoader schemaForComposite, boolean available) {
+                     SchemaLoader schemaForComposite, SchemaLoader schemaForSelfJoin,
+                     boolean available) {
 
     /** 开连接。返回的连接由测试负责关闭。 */
     @FunctionalInterface
@@ -52,6 +53,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
                 Fixture::createSchema,
                 ComplexFixture::createSchema,
                 CompositeKeyFixture::createSchema,
+                SelfJoinFixture::createSchema,
                 probe("MySQL", url, user, pass));
     }
 
@@ -65,6 +67,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
                 Fixture::createSchema,
                 ComplexFixture::createSchema,
                 CompositeKeyFixture::createSchema,
+                SelfJoinFixture::createSchema,
                 probe("PostgreSQL", url, user, pass));
     }
 
@@ -93,6 +96,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
                 Fixture::createSchemaForDoris,
                 ComplexFixture::createSchemaForDoris,
                 CompositeKeyFixture::createSchemaForDoris,
+                SelfJoinFixture::createSchemaForDoris,
                 probeQuery("Doris", url, user, pass));
     }
 

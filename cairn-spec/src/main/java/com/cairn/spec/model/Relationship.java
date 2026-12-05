@@ -30,13 +30,11 @@ public record Relationship(
         if (from == null || from.isBlank() || to == null || to.isBlank()) {
             throw new IllegalArgumentException("关系「" + name + "」缺少 from 或 to");
         }
-        if (from.equals(to)) {
-            // 自关联在 Ossie 里是合法的（例如 Dept.parent），但第一版不支持：
-            // 它需要按角色别名区分两侧，而这会牵动整个别名分配逻辑。
-            // 明确拒绝，而不是让它在渲染阶段生成一张表 join 自己却没有别名。
-            throw new IllegalArgumentException(
-                    "关系「" + name + "」是自关联，第一版不支持");
-        }
+        // 自关联（from == to）是合法的，见 ADR-0006。
+        //
+        // 关键约束：自关联要求 SQL 里同一张表出现两次，必须用两个别名区分。
+        // 所以关系名不能与「普通关系」的解析方式混淆 —— 渲染器按
+        // (dataset, 角色) 分配别名，角色由关系名派生。见 SqlRenderer 的 AliasMap。
         fromFields = fromFields == null ? java.util.List.of() : java.util.List.copyOf(fromFields);
         toFields = toFields == null ? java.util.List.of() : java.util.List.copyOf(toFields);
         if (fromFields.isEmpty() || toFields.isEmpty()) {
@@ -54,5 +52,15 @@ public record Relationship(
     /** 反向关系：方向与基数都翻转。用于从「一」侧往「多」侧遍历。 */
     public Relationship reversed() {
         return new Relationship(name + ":reversed", to, from, toFields, fromFields, cardinality.reversed());
+    }
+
+    /**
+     * 是否自关联（两端是同一个 dataset）。
+     *
+     * <p>自关联要求渲染器为同一张表分配**两个**别名，
+     * 见 ADR-0006 与 SqlRenderer 的角色化别名。
+     */
+    public boolean isSelfJoin() {
+        return from.equals(to);
     }
 }

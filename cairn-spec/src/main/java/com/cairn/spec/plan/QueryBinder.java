@@ -55,8 +55,21 @@ public final class QueryBinder {
     public record BoundDimension(
             String name,
             String dataset,
-            Field field
-    ) {}
+            Field field,
+            /**
+             * 自关联时的角色（如 {@code dept_parent.to}）；普通维度为 null。
+             * 见 ADR-0006：同一张表出现两次时，靠它区分别名。
+             */
+            String role
+    ) {
+        public BoundDimension(String name, String dataset, Field field) {
+            this(name, dataset, field, null);
+        }
+
+        public boolean hasRole() {
+            return role != null;
+        }
+    }
 
     /**
      * 绑定结果。{@code problems} 非空时,规划器直接拒绝。
@@ -146,7 +159,7 @@ public final class QueryBinder {
             }
             switch (model.lookupField(ref)) {
                 case SemanticModel.FieldLookup.Found f ->
-                        dimensions.add(new BoundDimension(ref, f.dataset(), f.field()));
+                        dimensions.add(new BoundDimension(ref, f.dataset(), f.field(), f.role()));
                 case SemanticModel.FieldLookup.NotFound nf ->
                         problems.add(unknownField(model, ref));
                 case SemanticModel.FieldLookup.Ambiguous a ->
@@ -168,7 +181,8 @@ public final class QueryBinder {
             }
             switch (model.lookupField(f.field())) {
                 case SemanticModel.FieldLookup.Found found ->
-                        boundFilters.add(new BoundDimension(f.field(), found.dataset(), found.field()));
+                        boundFilters.add(new BoundDimension(
+                                f.field(), found.dataset(), found.field(), found.role()));
                 case SemanticModel.FieldLookup.NotFound nf ->
                         problems.add(unknownField(model, f.field()));
                 case SemanticModel.FieldLookup.Ambiguous a ->
