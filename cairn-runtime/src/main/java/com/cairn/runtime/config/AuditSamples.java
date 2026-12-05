@@ -26,6 +26,9 @@ import java.util.List;
  */
 public final class AuditSamples {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(AuditSamples.class);
+
     private final Connection auditConn;
 
     public AuditSamples(Connection auditConn) {
@@ -41,20 +44,29 @@ public final class AuditSamples {
      * @return 样本。审计表不存在或为空时返回空列表，**不抛异常**
      */
     public List<ImpactAnalysis.Sample> recent(int days, int limit) throws SQLException {
-        // 按「指标 + 维度 + outcome」去重，再取每组的一条。
-        // 这样既有成功样本也有失败样本，且不会被高频查询淹没。
+        // 按「指标 + 维度 + outcome」分组，**带上次数**。
+        //
+        // 不用 SELECT DISTINCT：那会让每条样本的次数恒为 1，
+        // 影响面里「3 次查询会受影响」就变成了「1 次」。
+        //
         // 时间窗用「参数化推算」而不是方言函数：
         // DATEADD 是 H2/SQL Server 语法，DATE_SUB 是 MySQL，PG 用 interval。
         // 与其在三种方言之间分支，不如在 Java 里算好时间点再传进去。
         var since = java.sql.Timestamp.from(
                 java.time.Instant.now().minus(java.time.Duration.ofDays(Math.abs(days))));
         String sql = """
-                SELECT DISTINCT metrics, group_by, outcome
+                SELECT metrics, group_by, outcome, COUNT(*) AS n
                 FROM cairn_audit
                 WHERE at_time >= ?
                   AND metrics IS NOT NULL
+                GROUP BY metrics, group_by, outcome
+                ORDER BY COUNT(*) DESC
                 LIMIT ?
                 """;
+        // ORDER BY 里用 COUNT(*) 而不是别名 n：MySQL 在不同版本上
+        // 对「GROUP BY 语句用 SELECT 别名排序」的支持不一致，
+        // 报的是 "Column 'n' not found"，而那条错误又很容易被
+        // 误当成「表结构不对」。
         List<ImpactAnalysis.Sample> out = new ArrayList<>();
         try (PreparedStatement ps = auditConn.prepareStatement(sql)) {
             ps.setTimestamp(1, since);
@@ -64,17 +76,21 @@ public final class AuditSamples {
                     out.add(new ImpactAnalysis.Sample(
                             split(rs.getString("metrics")),
                             split(rs.getString("group_by")),
-                            rs.getString("outcome")));
+                            rs.getString("outcome"),
+                            rs.getInt("n")));
                 }
             }
         } catch (SQLException e) {
-            // 审计表不存在（没配审计）或结构不对 —— 返回空，由调用方
-            // 明确告知「无法分析」，而不是假装「无影响」。
+            // 审计表不存在（没配审计）→ 返回空，由调用方明确告知
+            // 「无法分析」。其它错误要抛出去 —— 静默吞掉会让
+            // 「查询写错了」表现成「没有历史数据」。
             if (isMissingTable(e)) {
+                log.info("审计表不存在，影响面不可用：{}", e.getMessage());
                 return List.of();
             }
             throw e;
         }
+        log.debug("取审计样本：since={} limit={} → {} 条", since, limit, out.size());
         return out;
     }
 
@@ -103,14 +119,27 @@ public final class AuditSamples {
         }
     }
 
+    /**
+     * 是不是「审计表不存在」。
+     *
+     * <p>这个判断**必须窄**。上一版把 {@code "not found"} 也算进来，
+     * 于是任何含这个词的错误（列不存在、连接问题）都会静默返回空 ——
+     * 表现是「影响面显示样本 0 条」，而真实原因是查询错了。
+     *
+     * <p>那种失败比报错更糟：它看起来像「没有历史查询」，而那是假的信息。
+     */
     private static boolean isMissingTable(SQLException e) {
         String msg = e.getMessage();
         if (msg == null) {
             return false;
         }
         String m = msg.toLowerCase(java.util.Locale.ROOT);
-        return m.contains("doesn't exist") || m.contains("does not exist")
-                || m.contains("not found") || m.contains("unknown table");
+        // 排除「列不存在」—— 那是表结构问题，不该当成表缺失
+        if (m.contains("unknown column") || m.contains("no such column")) {
+            return false;
+        }
+        return m.contains("table") && (m.contains("doesn't exist")
+                || m.contains("does not exist") || m.contains("unknown table"));
     }
 
     private static List<String> split(String csv) {

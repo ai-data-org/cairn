@@ -51,11 +51,25 @@ public final class ImpactAnalysis {
     public record Sample(
             List<String> metrics,
             List<String> groupBy,
-            String auditOutcome
+            String auditOutcome,
+            /**
+             * 这个形状在审计里出现了多少次。
+             *
+             * <p><b>必须有</b>：审计按形状聚合后，一条样本代表 N 次真实查询。
+             * 记成 1 的话影响面会说「1 次查询会失败」，而实际是 3 次 ——
+             * 用户看到的规模被缩小了。
+             */
+            int count
     ) {
         public Sample {
             metrics = metrics == null ? List.of() : List.copyOf(metrics);
             groupBy = groupBy == null ? List.of() : List.copyOf(groupBy);
+            count = Math.max(count, 1);
+        }
+
+        /** 便捷构造：次数为 1。测试与「单条样本」场景用。 */
+        public Sample(List<String> metrics, List<String> groupBy, String auditOutcome) {
+            this(metrics, groupBy, auditOutcome, 1);
         }
 
         /** 查询形状。用于聚合 —— 两条指标维度相同的查询是同一个形状。 */
@@ -155,17 +169,19 @@ public final class ImpactAnalysis {
                     oldV.pass ? "可查" : "被拒:" + oldV.reason,
                     newV.pass ? "可查" : "被拒:" + newV.reason);
 
+            // 累加的是**次数**而不是「一条样本算一次」——
+            // 审计按形状聚合后，一条样本代表 N 次真实查询（ADR-0011）
             if (oldV.pass && newV.pass) {
-                unchanged++;
+                unchanged += s.count();
             } else if (oldV.pass && !newV.pass) {
                 String key = s.shape() + "\u0000" + newV.reason;
-                regressionCounts.computeIfAbsent(key, k -> new int[1])[0]++;
+                regressionCounts.computeIfAbsent(key, k -> new int[1])[0] += s.count();
                 regressionDetail.putIfAbsent(key,
                         new String[]{newV.reason, newV.message});
             } else if (!oldV.pass && newV.pass) {
-                fixCounts.merge(s.shape(), 1, Integer::sum);
+                fixCounts.merge(s.shape(), s.count(), Integer::sum);
             } else {
-                unchanged++;
+                unchanged += s.count();
             }
         }
 
@@ -182,13 +198,16 @@ public final class ImpactAnalysis {
         fixCounts.forEach((shape, n) -> fixes.add(new Change(shape, n, null, "现在可以查了")));
         fixes.sort((a, b) -> Integer.compare(b.count(), a.count()));
 
-        log.info("影响面回放：样本 {} 条，跳过 {} 条，回归 {} 次，修复 {} 次，不变 {} 条",
-                samples.size(), skipped,
+        // 报告里的 samples 是**查询次数**（每条样本带 count），
+        // 不是样本条数 —— 用户关心「多少真实查询受影响」
+        int totalQueries = samples.stream().mapToInt(Sample::count).sum();
+        log.info("影响面回放：{} 条查询（{} 种形状），跳过 {} 条，回归 {} 次，修复 {} 次，不变 {} 条",
+                totalQueries, samples.size(), skipped,
                 regressions.stream().mapToInt(Change::count).sum(),
                 fixCounts.values().stream().mapToInt(Integer::intValue).sum(),
                 unchanged);
 
-        return new Report(samples.size(), skipped, regressions, fixes, unchanged);
+        return new Report(totalQueries, skipped, regressions, fixes, unchanged);
     }
 
     /**

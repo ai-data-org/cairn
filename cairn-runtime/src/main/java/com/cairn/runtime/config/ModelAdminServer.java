@@ -423,7 +423,10 @@ public final class ModelAdminServer {
 
             out.put("available", true);
             out.put("days", days);
+            // samples 是**回放的查询次数**（按形状聚合后的加权和），
+            // 不是形状数 —— 前端显示「共回放 N 条」，用户理解的是查询数
             out.put("samples", report.samples());
+            out.put("shapes", samples.size());
             out.put("skipped", report.skipped());
             out.put("unchanged", report.unchanged());
             out.put("regressionQueries", report.regressionQueries());

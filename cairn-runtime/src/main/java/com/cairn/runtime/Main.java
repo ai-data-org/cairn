@@ -140,7 +140,26 @@ public final class Main {
         log.info("配置库模式。模型来自 cairn_model_version。");
         log.info("提醒：没有已发布版本的模型不能被查询（ADR-0010）。");
 
-        var admin = com.cairn.runtime.config.ModelAdminServer.start(consolePort, store);
+        // 影响面分析要读审计库。这里单独开一条连接 ——
+        // 与审计写入的池分开：影响面是低频的批量读，
+        // 混进写入池会占用写路径的连接。
+        java.sql.Connection auditReadConn = null;
+        String auditUrl = System.getenv("CAIRN_AUDIT_JDBC_URL");
+        if (auditUrl != null && !auditUrl.isBlank()) {
+            try {
+                auditReadConn = java.sql.DriverManager.getConnection(auditUrl,
+                        System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_USER", ""),
+                        System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_PASSWORD", ""));
+                log.info("影响面分析可读审计库");
+            } catch (java.sql.SQLException e) {
+                // 读不了不影响服务本身 —— 只是影响面显示「不可用」
+                log.warn("影响面无法读审计库：{}。发布页会显示「无法分析」。", e.getMessage());
+            }
+        }
+
+        var admin = com.cairn.runtime.config.ModelAdminServer.start(
+                consolePort, store, auditReadConn,
+                System.getenv().getOrDefault("CAIRN_JDBC_DIALECT", "postgresql"));
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）

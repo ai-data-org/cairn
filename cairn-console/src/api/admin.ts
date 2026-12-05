@@ -49,6 +49,33 @@ export interface PreviewResult {
   message?: string
 }
 
+/**
+ * 发布影响面。见 ADR-0011。
+ *
+ * <p>{@code available: false} 表示**做不了分析**（没配审计库、模型加载失败等），
+ * 不是「没有影响」。这两种情况前端必须显示不同的话 ——
+ * 把「不知道」显示成「没事」是最危险的。
+ */
+export interface ImpactReport {
+  available: boolean
+  reason?: string
+  days?: number
+  samples?: number
+  skipped?: number
+  unchanged?: number
+  regressionQueries?: number
+  fixQueries?: number
+  /** 首次发布：没有旧版本可对照，影响面只能参考 */
+  stale?: boolean
+  regressions?: Array<{
+    shape: string
+    count: number
+    reason: string
+    detail: string
+  }>
+  fixes?: Array<{ shape: string; count: number }>
+}
+
 export const api = {
   listModels: () => http.get<{ models: ModelSummary[] }>('/models'),
 
@@ -72,6 +99,9 @@ export const api = {
     http.post<ModelVersion>(`/versions/${id}/publish`, { by, note }),
 
   lint: (id: number) => http.post<LintResult>(`/versions/${id}/lint`),
+
+  impact: (id: number, days = 7, limit = 200) =>
+    http.get<ImpactReport>(`/versions/${id}/impact?days=${days}&limit=${limit}`),
 
   preview: (id: number, metrics: string[], groupBy: string[], dialect: string) =>
     http.post<PreviewResult>(`/versions/${id}/preview`, { metrics, groupBy, dialect }),

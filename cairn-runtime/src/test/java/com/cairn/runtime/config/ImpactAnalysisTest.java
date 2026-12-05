@@ -234,6 +234,51 @@ class ImpactAnalysisTest {
     }
 
     @Nested
+    @DisplayName("次数保真")
+    class Counts {
+
+        @Test
+        @DisplayName("样本带次数时，回归次数是加权和")
+        void regressionCountWeighted() {
+            // 一条样本代表 5 次真实查询 —— 影响面必须说「5 次」而不是「1 次」
+            var sample = new ImpactAnalysis.Sample(
+                    List.of("revenue"), List.of("customers.region"), "COMPILED", 5);
+
+            var report = ImpactAnalysis.analyze(
+                    load(GOOD), load(MISSING_CARDINALITY),
+                    List.of(sample), SqlDialect.POSTGRESQL);
+
+            assertThat(report.regressions().get(0).count()).isEqualTo(5);
+            assertThat(report.regressionQueries()).isEqualTo(5);
+        }
+
+        @Test
+        @DisplayName("samples 是查询次数，不是形状数")
+        void samplesIsQueryCount() {
+            var report = ImpactAnalysis.analyze(
+                    load(GOOD), load(GOOD),
+                    List.of(new ImpactAnalysis.Sample(
+                                    List.of("revenue"), List.of("customers.region"), "COMPILED", 3),
+                            new ImpactAnalysis.Sample(
+                                    List.of("revenue"), List.of(), "COMPILED", 7)),
+                    SqlDialect.POSTGRESQL);
+
+            assertThat(report.samples())
+                    .as("3 + 7 条查询，不是 2 种形状")
+                    .isEqualTo(10);
+            assertThat(report.unchanged()).isEqualTo(10);
+        }
+
+        @Test
+        @DisplayName("次数下限是 1 —— 0 或负数说明审计数据有问题")
+        void countFloor() {
+            var s = new ImpactAnalysis.Sample(
+                    List.of("revenue"), List.of(), "COMPILED", 0);
+            assertThat(s.count()).isEqualTo(1);
+        }
+    }
+
+    @Nested
     @DisplayName("查询形状")
     class Shape {
 

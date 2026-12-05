@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   api,
+  type ImpactReport,
   type LintResult,
   type ModelVersion,
   type PreviewResult,
@@ -44,6 +45,43 @@ const publishing = ref(false)
 const publishError = ref('')
 const showPublish = ref(false)
 const publishNote = ref('')
+
+/**
+ * 影响面。打开发布弹窗时自动算。
+ *
+ * 三态必须分清：
+ *   null            还没算出来
+ *   available=false 做不了分析（没配审计等）—— **不能说成「无影响」**
+ *   available=true  有结论，看 regressions
+ */
+const impact = ref<ImpactReport | null>(null)
+const impactLoading = ref(false)
+const impactError = ref('')
+
+async function openPublish(): Promise<void> {
+  showPublish.value = true
+  publishNote.value = ''
+  publishError.value = ''
+  impact.value = null
+  impactError.value = ''
+  if (!current.value) return
+
+  impactLoading.value = true
+  try {
+    impact.value = await api.impact(current.value.id)
+  } catch (e: unknown) {
+    // 算不出来不阻止发布，但要明确告知 —— 发布者得知道自己是在
+    // 没有影响面信息的情况下做的决定
+    impactError.value = errorMessage(e)
+  } finally {
+    impactLoading.value = false
+  }
+}
+
+/** 有回归就不能「随手点」了 —— 需要额外确认。 */
+const hasRegressions = computed(
+  () => (impact.value?.regressionQueries ?? 0) > 0,
+)
 
 /** 「我是谁」—— 现在没有登录，用一个可编辑的标识。审计与版本记录要它。 */
 const actor = ref(localStorage.getItem('cairn.actor') || 'anonymous')
@@ -262,7 +300,7 @@ watch(() => props.name, load)
               v-if="current.status === 'DRAFT'"
               class="btn btn-publish btn-sm"
               type="button"
-              @click="showPublish = true"
+              @click="openPublish"
             >
               发布
             </button>
@@ -376,6 +414,80 @@ watch(() => props.name, load)
             原本能查的请求会开始被拒绝。
           </p>
         </div>
+
+        <!-- 影响面：打开弹窗就算 -->
+        <section class="impact" aria-label="发布影响面">
+          <h3 class="impact-title">
+            影响面
+            <span v-if="impact?.available && impact.days" class="impact-scope">
+              最近 {{ impact.days }} 天
+            </span>
+          </h3>
+
+          <p v-if="impactLoading" class="note">正在用历史查询回放这个版本…</p>
+
+          <p v-else-if="impactError" class="note note-warn">
+            影响面分析失败：{{ impactError }} —— 你是在没有影响面信息的情况下发布的。
+          </p>
+
+          <!-- 做不了分析。必须与「无影响」区分 -->
+          <p v-else-if="impact && !impact.available" class="note note-warn">
+            <strong>无法分析影响面。</strong>{{ impact.reason }}
+            <br />
+            这不代表「没有影响」，只代表查不出来。发布前请自行确认。
+          </p>
+
+          <p v-else-if="impact && impact.samples === 0" class="note">
+            最近这段时间没有可回放的历史查询 —— 无法判断影响。
+          </p>
+
+          <template v-else-if="impact && impact.available">
+            <p v-if="impact.stale" class="note">
+              这是首次发布，没有旧版本可对照。下面的结论只反映新版本能否编译。
+            </p>
+
+            <!-- 有回归：这是最重要的信息 -->
+            <div v-if="hasRegressions" class="impact-block impact-bad">
+              <p class="impact-head">
+                <strong>{{ impact.regressionQueries }} 次查询会开始被拒绝</strong>
+                <span class="impact-sub">
+                  共回放 {{ impact.samples }} 条
+                  <template v-if="impact.skipped">
+                    · 跳过 {{ impact.skipped }} 条（配置已变，不代表当前行为）
+                  </template>
+                </span>
+              </p>
+              <ul class="impact-list">
+                <li v-for="(r, i) in impact.regressions" :key="i">
+                  <code class="mono">{{ r.shape }}</code>
+                  <span class="impact-count">×{{ r.count }}</span>
+                  <span class="tag tag-danger">{{ r.reason }}</span>
+                  <p class="impact-detail">{{ r.detail }}</p>
+                </li>
+              </ul>
+            </div>
+
+            <p v-else class="note note-ok">
+              没有查询会因这次发布被拒绝（回放 {{ impact.samples }} 条）。
+            </p>
+
+            <!-- 修复：证明改动是正向的 -->
+            <div v-if="impact.fixQueries" class="impact-block impact-good">
+              <p class="impact-head">
+                <strong>{{ impact.fixQueries }} 次原本被拒的查询会变得可查</strong>
+              </p>
+              <ul class="impact-list">
+                <li v-for="(f, i) in impact.fixes" :key="i">
+                  <code class="mono">{{ f.shape }}</code>
+                  <span class="impact-count">×{{ f.count }}</span>
+                </li>
+              </ul>
+            </div>
+            <p v-if="impact.unchanged" class="impact-tail">
+              其余 {{ impact.unchanged }} 条行为不变。
+            </p>
+          </template>
+        </section>
         <label class="field">
           <span class="label">发布说明（可选）</span>
           <input v-model="publishNote" class="input" placeholder="补充了 products 表的关联" />
@@ -383,8 +495,15 @@ watch(() => props.name, load)
         <p v-if="publishError" class="note note-danger" role="alert">{{ publishError }}</p>
         <div class="modal-actions">
           <button class="btn btn-quiet" type="button" @click="showPublish = false">取消</button>
-          <button class="btn btn-publish" type="button" :disabled="publishing" @click="doPublish">
-            {{ publishing ? '发布中…' : '确认发布' }}
+          <button
+            class="btn btn-publish"
+            type="button"
+            :disabled="publishing || impactLoading"
+            @click="doPublish"
+          >
+            {{ publishing ? '发布中…'
+              : hasRegressions ? `确认发布（${impact?.regressionQueries} 次查询会失败）`
+              : '确认发布' }}
           </button>
         </div>
       </div>
@@ -585,6 +704,113 @@ watch(() => props.name, load)
   margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--ink-faint);
+}
+
+/* ── 影响面 ──
+ * 这块的核心不是好看，是**不让「不知道」看起来像「没事」**。
+ * 三种状态用三种视觉：
+ *   做不了分析 → 警示色（等同警告）
+ *   有回归     → 危险色 + 具体条目
+ *   没有回归   → 绿色确认
+ */
+.impact {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  /* 与下面的「发布说明」拉开距离 —— 上一版它们挤在一起，
+     看起来像同一块内容的一部分 */
+  padding-bottom: var(--space-3);
+  margin-bottom: var(--space-2);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.impact-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.impact-scope {
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+.impact-block {
+  padding: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius);
+}
+
+/* 有回归：用危险色。这是发布者最该停下来看一眼的地方。 */
+.impact-bad {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+/* 修复：用绿色。它证明这次改动是正向的 —— 只报坏消息会让人以为
+   每次发布都是坏事。 */
+.impact-good {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.impact-head {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.impact-sub {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  opacity: 0.8;
+}
+
+/* 「其余 N 条不变」这类收尾行：与上面的块拉开，但不喧宾夺主 */
+.impact-tail {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.impact-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+}
+
+.impact-list li {
+  padding: var(--space-2) 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.impact-list li:first-child { border-top: none; }
+
+.impact-list code {
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+}
+
+.impact-count {
+  margin-left: var(--space-2);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.impact-list .tag {
+  margin-left: var(--space-2);
+}
+
+.impact-detail {
+  margin: var(--space-1) 0 0;
+  opacity: 0.85;
+  line-height: 1.55;
 }
 
 /* ── 发布警告 ── */
