@@ -22,6 +22,7 @@
 
   <modules>
     <module>cairn-spec</module>
+    <module>cairn-exec</module>
     <module>cairn-ontology</module>
     <module>cairn-runtime</module>
     <module>cairn-mcp</module>

@@ -127,6 +127,14 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 
 `plan` 的退出码：0 规划成功，2 被拒（会打印原因与替代方案）。
 
+**差分测试**在真实 MySQL 上跑，把生成的 SQL 与手写的正确 SQL 对照：
+
+```bash
+mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
+```
+
+可用 `-Dcairn.test.jdbc=... -Dcairn.test.user=... -Dcairn.test.password=...` 覆盖连接。
+
 需要 Java 21。首次运行会自动编译。
 
 - [设计稿](docs/design.md) —— 完整架构与取舍
@@ -134,6 +142,7 @@ runtime/mcp 先做到可用，本体先做子类型与约束两件事。
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
 - [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
 - [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
+- [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真 MySQL 而不是 H2
 
 ## 许可
 
