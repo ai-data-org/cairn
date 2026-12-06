@@ -96,13 +96,65 @@ public final class Cairn {
                         query.grain(), query.limit());
 
         // 行级过滤与查询条件合并。策略条件是 AND 关系，调用方无法绕过。
-        MetricQuery guarded = withRowFilters(withClosure, access);
+        //
+        // **只合并「查询会触及的表」上的策略条件。** 之前是把全模型的
+        // Restricted 都拼进来，后果是：只看 orders 的查询，会因为策略对
+        // customers 设了区域限制而被迫 join customers —— 数字对，但白连
+        // 一张表。真正的语义是「你能看哪些行」应当作用在你要读的行上，
+        // 而你要读哪些表，几个约束就已经决定了：指标、维度、筛选。
+        Set<String> candidate = datasetsNamedBy(model, withClosure);
+        RowFilters rowFilters = mergeRowFilters(withClosure, access, candidate, model);
+        if (!rowFilters.diagnostics().isEmpty()) {
+            return new CompileResult.Rejected(rowFilters.diagnostics(), List.of());
+        }
+        MetricQuery guarded = rowFilters.query();
 
-        // ③ 规划 + 渲染。
+        // ③ 规划。
         PlanningResult planned = Planner.plan(model, guarded);
         if (!(planned instanceof PlanningResult.Planned p)) {
             var failure = (PlanningResult.Failure) planned;
             return new CompileResult.Rejected(failure.diagnostics(), failure.alternatives());
+        }
+
+        // ③a 规划带进了新的表？那些表上的行级条件补上，重新规划一次。
+        // 只可能多 join、不可能少 join，所以不会漏过滤。
+        RowFilters remaining = withRemainingRowFilters(guarded, p.plan(), access, candidate, model);
+        if (!remaining.diagnostics().isEmpty()) {
+            return new CompileResult.Rejected(remaining.diagnostics(), List.of());
+        }
+        if (remaining.query() != guarded) {
+            guarded = remaining.query();
+            planned = Planner.plan(model, guarded);
+            if (!(planned instanceof PlanningResult.Planned p2)) {
+                var failure = (PlanningResult.Failure) planned;
+                return new CompileResult.Rejected(failure.diagnostics(), failure.alternatives());
+            }
+            p = p2;
+        }
+
+        // ③' 行级拒绝：在**实际会读到的表**上判 Denied。
+        //
+        // 为什么不在 checkAccess 里对全集判：模型里任何一张表没权限就
+        // 整个查询被拒，会让「一张表没配策略」变成「所有查询都不能用」——
+        // 那比不判更糟。Denied 的语义是「这张表你一行都看不到」，
+        // 所以只对查询真正触及的表生效。
+        //
+        // 触及的表 = 计划里所有聚合单元的 factDataset 与维度来源。
+        // 这里用计划而不是原始查询，因为 join 路径可能带进中间表 ——
+        // 那些表上的 Denied 如果被忽略，join 结果会缺行（更危险的是
+        // 与外连接结合时行数对不上）。所以一律检查。
+        List<CompileResult.Diagnostic> rowDenials = new ArrayList<>();
+        for (String ds : touchedDatasets(model, p.plan())) {
+            if (access.scopeOf(ds).deniesEverything()) {
+                rowDenials.add(new CompileResult.Diagnostic(
+                        RejectionReason.ROW_SCOPE_DENIED,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "策略判定你在表「" + ds + "」上没有任何可见行，无法查询",
+                        List.of(ds)));
+            }
+        }
+        if (!rowDenials.isEmpty()) {
+            return new CompileResult.Rejected(rowDenials, List.of());
         }
 
         RenderedSql sql;
@@ -121,6 +173,34 @@ public final class Cairn {
         }
         return new CompileResult.Compiled(
                 sql.sql(), sql.params(), p.plan(), toQueryPlan(p.plan()), p.warnings());
+    }
+
+    /**
+     * 计划里实际会读到的 dataset 集合。
+     *
+     * <p>取每个聚合单元的 factDataset、它的维度与筛选来源、以及 join 路径上的
+     * 所有端点。中间表也要算 —— 它被 join 进来就会影响行集。
+     */
+    private static Set<String> touchedDatasets(SemanticModel model, Plan plan) {
+        Set<String> out = new LinkedHashSet<>();
+        for (Plan.AggregationUnit u : plan.units()) {
+            if (u.factDataset() != null) {
+                out.add(u.factDataset());
+            }
+            for (com.cairn.spec.plan.QueryBinder.BoundDimension d : u.dimensions()) {
+                out.add(d.dataset());
+            }
+            for (Plan.JoinStep j : u.joins()) {
+                out.add(j.from());
+                out.add(j.to());
+            }
+        }
+        // 单元之间的 join（分治聚合时把各 CTE 连起来）也要算
+        for (Plan.JoinStep j : plan.joins()) {
+            out.add(j.from());
+            out.add(j.to());
+        }
+        return out;
     }
 
     /** 没有权限时的便捷入口：直接全拒。 */
@@ -220,6 +300,9 @@ public final class Cairn {
         // 这里用模型的全部 dataset，而不是「查询涉及的」——
         // 因为规划阶段才知道涉及哪些，而权限必须在规划之前定。
         // 代价是对未用到的表也调了策略，收益是顺序简单、不会漏。
+        //
+        // 注意：这里**只收集作用域与脱敏信息，不做拒绝判断**（Denied 稍后按
+        // 实际触及的表判定）。见下方「为什么 Denied 不能在全集上判」。
         Set<String> touched = new LinkedHashSet<>(model.datasets().keySet());
         for (String ds : touched) {
             Dataset d = model.datasets().get(ds);
@@ -232,6 +315,38 @@ public final class Cairn {
             if (m != null && !m.isEmpty()) {
                 masked.put(ds, Set.copyOf(m));
             }
+        }
+
+        // 筛选字段的脱敏检查。
+        //
+        // **必须在这里拦，不能留给渲染器**：渲染器只看到一条条的 Filter，
+        // 而脱敏列做筛选的泄露不在 SQL 形状上 —— 它生成的是完全合法的
+        // `WHERE t.x = ?`。真正的危害是调用方反复筛不同的值、看返回行数，
+        // 从而二分查找出这一列的内容。列没出现，但值被问出来了。
+        //
+        // 维度那条路径（{@link RejectionReason#MASKED_DIMENSION}）在渲染器里拦，
+        // 因为那时才知道哪些字段进了 GROUP BY。筛选在权限阶段就知道，就地拦。
+        for (com.cairn.spec.ir.Filter f : query.filters()) {
+            var lookup = model.lookupField(f.field());
+            if (!(lookup instanceof SemanticModel.FieldLookup.Found found)) {
+                // 字段不存在：交给规划器报 UNKNOWN_REFERENCE，那里的提示更准
+                // （会附相近名字）。这里不抢它的活。
+                continue;
+            }
+            Set<String> maskedInDataset = masked.getOrDefault(found.dataset(), Set.of());
+            if (maskedInDataset.contains(found.field().name())) {
+                denials.add(new CompileResult.Diagnostic(
+                        RejectionReason.MASKED_FILTER,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "字段「" + found.dataset() + "." + found.field().name()
+                                + "」对你已脱敏，不能作为筛选条件 —— "
+                                + "反复用不同的值筛选、看返回行数，就能反推出这一列的内容",
+                        List.of(found.dataset() + "." + found.field().name())));
+            }
+        }
+
+        if (!denials.isEmpty()) {
+            return new AccessContext(scopes, masked, denials);
         }
 
         return new AccessContext(scopes, masked, List.of());
@@ -257,21 +372,148 @@ public final class Cairn {
     // 行级过滤合并
     // ────────────────────────────────────────────────────────
 
+    /** 合并行级条件的结果：要么得到查询，要么得到拒绝诊断。 */
+    private record RowFilters(MetricQuery query, List<CompileResult.Diagnostic> diagnostics) {
+    }
+
     /**
-     * 把策略的行级条件 AND 进查询。
+     * 合并行级条件的**第一步**：只对候选表做。
      *
-     * <p><b>不能替换调用方的条件</b> —— 那会让调用方「用自己的筛选绕过策略」
-     * 变成可能。只能是 AND。
+     * <p>候选表 = 指标所属表、分组维度所在表、**用户自己写的筛选**所在表。
+     * 这些是「用户明确要读的数据」—— 你要看它们的行，就得按它们上能看什么来收窄。
+     *
+     * <p><b>不能等看全模型。</b> 策略对某张表设了区域限制，不代表
+     * 「问任何指标都要连那张表」。见 {@link #withRemainingRowFilters}。
      */
-    private static MetricQuery withRowFilters(MetricQuery query, AccessContext access) {
+    private static RowFilters mergeRowFilters(MetricQuery query, AccessContext access,
+                                              Set<String> candidate, SemanticModel model) {
+        List<CompileResult.Diagnostic> diagnostics = new ArrayList<>();
+        Set<String> applied = new LinkedHashSet<>();
         List<Filter> merged = new ArrayList<>(query.filters());
-        for (var e : access.rowScopes().entrySet()) {
-            if (e.getValue() instanceof RowScope.Restricted r) {
-                merged.addAll(r.filters());
+
+        for (String ds : candidate) {
+            RowScope scope = access.scopeOf(ds);
+            if (!(scope instanceof RowScope.Restricted r)) {
+                continue;
+            }
+            applied.add(ds);
+            for (Filter f : r.filters()) {
+                // 条件必须落在本表上。落在别的表上，说明策略写错了 ——
+                // 静默加进去会把一张不在规划里的表拖进 join，且条件可能错误匹配。
+                String owner = owningDataset(model, f);
+                if (owner == null) {
+                    diagnostics.add(new CompileResult.Diagnostic(
+                            RejectionReason.POLICY_MISCONFIGURED,
+                            CompileResult.Diagnostic.Severity.ERROR,
+                            "策略在表「" + ds + "」上的过滤条件引用了模型里不存在的字段："
+                                    + f.field(),
+                            List.of(ds, f.field())));
+                    continue;
+                }
+                if (!owner.equals(ds)) {
+                    diagnostics.add(new CompileResult.Diagnostic(
+                            RejectionReason.POLICY_MISCONFIGURED,
+                            CompileResult.Diagnostic.Severity.ERROR,
+                            "策略在表「" + ds + "」上的过滤条件引用了另一张表的字段："
+                                    + f.field() + "。行级条件只能按本表的字段写",
+                            List.of(ds, f.field())));
+                    continue;
+                }
+                merged.add(f);
             }
         }
-        return new MetricQuery(query.metrics(), query.groupBy(), merged,
+
+        MetricQuery q = new MetricQuery(query.metrics(), query.groupBy(), merged,
                 query.grain(), query.limit());
+        return new RowFilters(q, diagnostics);
+    }
+
+    /**
+     * 合并行级条件的**第二步**：规划之后再补剩下的。
+     *
+     * <h2>为什么分两步</h2>
+     *
+     * <p>join 路径可能带进用户没提过的中间表。那些表的行也会影响结果
+     * （尤其外连接时行数对不上），所以它们上的行级条件也必须生效。
+     * 但如果一开始就合并全模型的条件，未参与查询的表会被强行拉进 join ——
+     * 数字对，但白连一张表。
+     *
+     * <p>所以：先按「用户要读的」收窄，规划出真实触及的表，再对**多出来的**
+     * 表补条件，然后重新规划一次。这一步只可能多 join，不可能少 join，
+     * 所以不会漏掉任何该过滤的行。
+     *
+     * @param applied 第一步已经合并过的表，不再重复
+     */
+    private static RowFilters withRemainingRowFilters(MetricQuery guarded, Plan plan,
+                                                       AccessContext access,
+                                                       Set<String> applied,
+                                                       SemanticModel model) {
+        Set<String> extra = new LinkedHashSet<>();
+        for (String ds : touchedDatasets(model, plan)) {
+            if (!applied.contains(ds)
+                    && access.scopeOf(ds) instanceof RowScope.Restricted) {
+                extra.add(ds);
+            }
+        }
+        if (extra.isEmpty()) {
+            return new RowFilters(guarded, List.of());
+        }
+
+        List<CompileResult.Diagnostic> diagnostics = new ArrayList<>();
+        List<Filter> merged = new ArrayList<>(guarded.filters());
+        for (String ds : extra) {
+            var r = (RowScope.Restricted) access.scopeOf(ds);
+            for (Filter f : r.filters()) {
+                String owner = owningDataset(model, f);
+                if (owner == null || !owner.equals(ds)) {
+                    diagnostics.add(new CompileResult.Diagnostic(
+                            RejectionReason.POLICY_MISCONFIGURED,
+                            CompileResult.Diagnostic.Severity.ERROR,
+                            "策略在表「" + ds + "」上的过滤条件不能用本表的字段表达："
+                                    + f.field(),
+                            List.of(ds, f.field())));
+                    continue;
+                }
+                merged.add(f);
+            }
+        }
+        MetricQuery q = new MetricQuery(guarded.metrics(), guarded.groupBy(), merged,
+                guarded.grain(), guarded.limit());
+        return new RowFilters(q, diagnostics);
+    }
+
+    /** 一个筛选条件作用在哪张 dataset 上。字段不存在时返回 null。 */
+    private static String owningDataset(SemanticModel model, Filter f) {
+        var lookup = model.lookupField(f.field());
+        return lookup instanceof SemanticModel.FieldLookup.Found found
+                ? found.dataset() : null;
+    }
+
+    /**
+     * 查询名义上点名的表：指标所属表 + 维度所在表 + 用户自己筛选的字段所在表。
+     *
+     * <p>不含 join 中间表 —— 那些要靠规划之后才知道。
+     */
+    private static Set<String> datasetsNamedBy(SemanticModel model, MetricQuery query) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String m : query.metrics()) {
+            model.metric(m)
+                    .flatMap(metric -> model.ownerOf(metric))
+                    .ifPresent(out::add);
+        }
+        for (String ref : query.groupBy()) {
+            var lookup = model.lookupField(ref);
+            if (lookup instanceof SemanticModel.FieldLookup.Found found) {
+                out.add(found.dataset());
+            }
+        }
+        for (Filter f : query.filters()) {
+            String owner = owningDataset(model, f);
+            if (owner != null) {
+                out.add(owner);
+            }
+        }
+        return out;
     }
 
     private static com.cairn.spec.plan.QueryPlan toQueryPlan(Plan plan) {

@@ -15,6 +15,8 @@ Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它�
 |---|---|---|
 | `422 MISSING_CARDINALITY` | 你声明了两个表的关系，但没说「join 之后行数会不会放大」 | 在关系上补 `cardinality` |
 | `422 FORBIDDEN` | 当前策略不允许用这个指标/字段 | 本地加 `--open`；生产写自己的权限策略 |
+| `422 MASKED_DIMENSION` / `MASKED_FILTER` | 拿被脱敏的列做分组或筛选会泄露它的内容 | 换一列，或申请该列的完整访问权限 |
+| `422 ROW_SCOPE_DENIED` | 策略判定你在这张表上没有可见行 | 联系管理员申请数据权限 |
 | `409 model_not_published` | 模型还没有已发布版本 | 在配置台点「发布」 |
 | `503 no_datasource` | 服务没配业务库 | 设置 `CAIRN_JDBC_URL` |
 

@@ -112,6 +112,29 @@ public enum RejectionReason {
     MASKED_DIMENSION(false),
 
     /**
+     * 用脱敏列做了筛选条件。
+     *
+     * <p><b>与 {@link #MASKED_DIMENSION} 同属一类泄露，但更隐蔽。</b>
+     * 维度泄露的是「一共几组」；筛选泄露的是「这一列的值是什么」——
+     * 调用方不需要看到列，只要反复用不同的值筛选、看返回行数，
+     * 就能二分查找出手机号、身份证号这类高熵字段。
+     *
+     * <p>同样是**策略配置问题**：如果一列不该被看到，它也不该被拿来提问。
+     * 拒绝比放行可见、可修复（ADR-0007）。
+     */
+    MASKED_FILTER(false),
+
+    /**
+     * 策略对查询要读的表判定为「一行都看不到」。
+     *
+     * <p>{@link com.cairn.spec.auth.RowScope.Denied} 是**默认值**，
+     * 也是策略明确表达「这个主体在这张表上没有可见行」的方式。
+     * 它必须变成拒绝，不能变成「不过滤」—— 后者把「一行都看不到」
+     * 编译成了「全部可见」，方向恰好相反。
+     */
+    ROW_SCOPE_DENIED(false),
+
+    /**
      * 查询本身在语义上无意义 —— 例如没有任何指标。
      *
      * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
@@ -152,6 +175,8 @@ public enum RejectionReason {
             case FORBIDDEN -> "无权访问请求的资源";
             case POLICY_MISCONFIGURED -> "权限策略要求的过滤字段在模型里不存在";
             case MASKED_DIMENSION -> "不能用脱敏列做分组维度";
+            case MASKED_FILTER -> "不能用脱敏列做筛选条件";
+            case ROW_SCOPE_DENIED -> "策略判定这个主体在这些表上没有可见的数据";
             case INVALID_QUERY -> "查询本身不成立";
         };
     }
@@ -170,6 +195,8 @@ public enum RejectionReason {
             case FORBIDDEN -> "联系管理员申请权限";
             case POLICY_MISCONFIGURED -> "联系管理员检查权限策略配置";
             case MASKED_DIMENSION -> "换一个维度，或申请该列的完整访问权限";
+            case MASKED_FILTER -> "不要用这一列筛选；换一列，或申请该列的完整访问权限";
+            case ROW_SCOPE_DENIED -> "联系管理员申请这张表的数据权限";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
         };
     }

@@ -7,6 +7,7 @@ import com.cairn.spec.auth.RowScope;
 import com.cairn.spec.emit.SqlDialect;
 import com.cairn.spec.ir.Filter;
 import com.cairn.spec.ir.MetricQuery;
+import com.cairn.spec.ir.TimeGrain;
 import com.cairn.spec.model.Dataset;
 import com.cairn.spec.model.Metric;
 import com.cairn.spec.model.SemanticModel;
@@ -292,6 +293,60 @@ class AccessPolicyTest {
 
             assertThat(r).isInstanceOf(CompileResult.Compiled.class);
         }
+
+        @Test
+        @DisplayName("用脱敏列做筛选会被拒绝 —— 否则能二分查找出这一列的值")
+        void maskedFilterIsRejected() {
+            // 泄露路径：调用方看不到 phone，但反复用不同的值筛、看返回行数，
+            // 就能反推出手机号。SQL 本身完全合法，所以只能在权限阶段拦。
+            var q = new MetricQuery(List.of("revenue"), List.of("orders.order_id"),
+                    List.of(new Filter("customers.phone", Filter.Operator.EQ,
+                            Filter.Value.text("13800000000"))),
+                    TimeGrain.DAY, null);
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    regionalPolicy(), eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_FILTER);
+        }
+
+        @Test
+        @DisplayName("脱敏列做 IN 同样被拒，不只看 EQ")
+        void maskedFilterRejectedForEveryOperator() {
+            for (Filter.Operator op : List.of(Filter.Operator.EQ, Filter.Operator.IN,
+                    Filter.Operator.NE)) {
+                Filter f = op == Filter.Operator.IN
+                        ? new Filter("customers.phone", op, new Filter.Value.List(
+                                List.of(Filter.Value.text("138"), Filter.Value.text("139"))))
+                        : new Filter("customers.phone", op, Filter.Value.text("138"));
+                var q = new MetricQuery(List.of("revenue"), List.of("orders.order_id"),
+                        List.of(f), TimeGrain.DAY, null);
+
+                var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                        regionalPolicy(), eastUser());
+
+                assertThat(r).as("操作符 %s 漏拦了", op)
+                        .isInstanceOf(CompileResult.Rejected.class);
+                assertThat(((CompileResult.Rejected) r).primaryReason())
+                        .isEqualTo(RejectionReason.MASKED_FILTER);
+            }
+        }
+
+        @Test
+        @DisplayName("非脱敏列做筛选仍然可以")
+        void unmaskedFilterWorks() {
+            var q = new MetricQuery(List.of("revenue"), List.of("orders.order_id"),
+                    List.of(new Filter("customers.region", Filter.Operator.EQ,
+                            Filter.Value.text("华北"))),
+                    TimeGrain.DAY, null);
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    regionalPolicy(), eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Compiled.class);
+        }
     }
 
     @Nested
@@ -317,6 +372,195 @@ class AccessPolicyTest {
             assertThat(u.filtersAnything()).isFalse();
             assertThat(d.deniesEverything()).isTrue();
             assertThat(d.filtersAnything()).isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("行级：Denied 必须变成拒绝")
+    class DeniedScope {
+
+        /** 一张表都不让看。 */
+        private AccessPolicy allDenied() {
+            return new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Denied();
+                }
+            };
+        }
+
+        @Test
+        @DisplayName("只查一张被 Denied 的表 → 拒绝，而不是编译出「全部可见」")
+        void deniedOnTouchedTableIsRejected() {
+            // 这是最危险的一处：Denied 若被忽略，SQL 会没有任何 WHERE，
+            // 把「一行都看不到」编译成「全部可见」——方向恰好相反。
+            var q = MetricQuery.of(List.of("revenue"), List.of("orders.order_id"));
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    allDenied(), eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.ROW_SCOPE_DENIED);
+        }
+
+        @Test
+        @DisplayName("Denied 只对查询真正触及的表生效，不因模型里别的表没权限而全拒")
+        void deniedOnUntouchedTableDoesNotBlock() {
+            // 只给 orders 权限，customers 一律 Denied。查一个纯 orders 的指标
+            // 必须成功 —— 否则「一张表没配策略」会变成「所有查询都不能用」。
+            AccessPolicy onlyOrders = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return d.name().equals("orders")
+                            ? new RowScope.Unrestricted()
+                            : new RowScope.Denied();
+                }
+            };
+
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, onlyOrders, eastUser());
+
+            assertThat(r).as("没触及 customers，就不该被它拖累")
+                    .isInstanceOf(CompileResult.Compiled.class);
+        }
+
+        @Test
+        @DisplayName("查询真的触及了 Denied 的表（经 join）→ 仍然拒绝")
+        void deniedOnJoinTargetIsRejected() {
+            AccessPolicy onlyOrders = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return d.name().equals("orders")
+                            ? new RowScope.Unrestricted()
+                            : new RowScope.Denied();
+                }
+            };
+
+            // 按 customers.region 分组 → 必须 join customers → 必须拒绝
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("customers.region")),
+                    SqlDialect.POSTGRESQL, onlyOrders, eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.ROW_SCOPE_DENIED);
+        }
+    }
+
+    @Nested
+    @DisplayName("行级：条件只并入查询会读的表")
+    class RowScopeScoping {
+
+        @Test
+        @DisplayName("策略限制了 customers，但查询只读 orders → 不把 customers 拖进 join")
+        void untouchedRestrictedTableIsNotJoined() {
+            // 之前的行为：全模型的 Restricted 都拼进 WHERE，
+            // 于是只读 orders 的查询被迫 LEFT JOIN customers。
+            // 数字不会错，但在大模型上白连一张表。
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, regionalPolicy(), eastUser());
+
+            var compiled = (CompileResult.Compiled) r;
+            assertThat(compiled.plan().joins()).isEmpty();
+            assertThat(compiled.sql()).doesNotContain("dim_customers");
+            assertThat(compiled.sql()).doesNotContain("region");
+        }
+
+        @Test
+        @DisplayName("查询读了 customers → 行级条件必须生效")
+        void touchedRestrictedTableIsFiltered() {
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("customers.region")),
+                    SqlDialect.POSTGRESQL, regionalPolicy(), eastUser());
+
+            var compiled = (CompileResult.Compiled) r;
+            // 策略条件带上参数化占位符，并绑定到用户自己的 region
+            assertThat(compiled.sql()).contains("region");
+            assertThat(compiled.params()).contains("华东");
+        }
+
+        @Test
+        @DisplayName("策略条件引用另一张表的字段 → 拒绝，而不是静默拼进去")
+        void crossTablePolicyFilterIsRejected() {
+            AccessPolicy bad = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    // 在 orders 上声明一个 customers 的字段 —— 拼进 SQL 会引用
+                    // 一张不在计划里的表，甚至把不同表的同名列接错
+                    return new RowScope.Restricted(List.of(new Filter(
+                            "customers.region", Filter.Operator.EQ,
+                            Filter.Value.text("华东"))));
+                }
+            };
+
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, bad, eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.POLICY_MISCONFIGURED);
+        }
+
+        @Test
+        @DisplayName("策略条件引用不存在的字段 → 拒绝并指出是配置问题")
+        void unknownPolicyFieldIsRejected() {
+            AccessPolicy bad = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return d.name().equals("orders")
+                            ? new RowScope.Restricted(List.of(new Filter(
+                                    "orders.no_such_column", Filter.Operator.EQ,
+                                    Filter.Value.text("x"))))
+                            : new RowScope.Unrestricted();
+                }
+            };
+
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, bad, eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.POLICY_MISCONFIGURED);
         }
     }
 }
