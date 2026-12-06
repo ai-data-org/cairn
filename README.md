@@ -47,7 +47,7 @@ Cairn 的立场只有一句话：
 | **模型格式** | 直接读写 **Apache Ossie** 文档 | 已是行业标准，自造格式等于自绝于生态 |
 | **指标语义** | 遵循 Ossie 的 model / dataset / metric / field 抽象 | 与 MetricFlow、Cube、AtScale 的字段可互转 |
 | **本体层** | 实现 Ossie 第四层（ontology）的**可执行**部分 | Ossie 定义了本体格式但**没有参考引擎**，这是真空 |
-| **Agent 接入** | MCP server（`list_metrics` / `get_dimensions` / `query_metrics`） | MCP 已是 agent 接语义层的事实标准 |
+| **Agent 接入** | MCP server（`list_metrics` / `describe_metric` / `get_dimensions` / `query_metrics` / `explain_rejection`） | MCP 已是 agent 接语义层的事实标准 |
 | **正确性** | 基数感知的 join 规划 + fan/chasm trap 判定 | **这是 Cairn 的核心差异，也是唯一值得重写的部分** |
 
 Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要一个能对数字负责的
@@ -113,23 +113,25 @@ cairn/
 │                      （纯库，无 Spring，可嵌入任何 JVM 服务）
 ├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
 ├── cairn-ontology/    本体推理：子类型闭包（递归派生推迟，见 ADR-0013）
-└── cairn-mcp/         MCP server，把语义层暴露给 AI agent（尚未实现）
+└── cairn-mcp/         MCP server（stdio）：list_metrics / describe_metric /
+                       get_dimensions / query_metrics / explain_rejection
 ```
 
 第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
-runtime 与配置台已可用，本体只做子类型闭包，MCP 待做。
+runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 
 ---
 
 ## 状态
 
-**M0–M4 + 本体子类型闭包 + 配置台** 已完成：
+**M0–M5 + 本体子类型闭包 + 配置台** 已完成：
 
 - 加载 → 权限 → 规划 → 生成 SQL，带 HTTP 服务
 - 配置管理台（模型/本体编辑、体检、预览、发布、影响面回放）
 - 本体子类型闭包（`extends`），按父概念筛选自动展开
+- MCP server（stdio），5 个工具，`get_dimensions` 只返回安全维度
 
-**未完成**：M5 MCP server（`cairn-mcp` 还是空壳）、M7 递归派生（ADR-0013 主动推迟）。
+**未完成**：M7 递归派生（ADR-0013 主动推迟）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -231,6 +233,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
+- [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 
 ## 本体层
 
@@ -294,6 +297,57 @@ cp -r dist/* ../cairn-runtime/src/main/resources/console/
 
 从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
 见 [docs/sop.md](docs/sop.md)。
+
+## Agent 接入（MCP）
+
+MCP server 走 stdio，Claude Desktop / Claude Code 可直接接：
+
+```bash
+# 从文件加载模型
+./bin/cairn mcp --model examples/minimal.yaml --open
+
+# 或与配置台同一份（从配置库取「default」当前发布的版本）
+export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
+./bin/cairn mcp --store --open
+```
+
+客户端配置（Claude Desktop 的 `claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "cairn": {
+      "command": "/path/to/cairn/bin/cairn",
+      "args": ["mcp", "--model", "/path/to/model.yaml", "--open"],
+      "env": {
+        "CAIRN_JDBC_URL": "jdbc:mysql://127.0.0.1:3306/mydb",
+        "CAIRN_JDBC_USER": "root",
+        "CAIRN_JDBC_PASSWORD": "..."
+      }
+    }
+  }
+}
+```
+
+五个工具：
+
+| 工具 | 作用 | 与「只有 REST」的差异 |
+|---|---|---|
+| `list_metrics` | 列出指标 | 带所属表、可加性、是否无权限 |
+| `describe_metric` | 单个指标的完整说明 | 同时给出安全/不安全的维度与原因 |
+| `get_dimensions` | 某指标能安全组合的维度 | **只返回能编译通过的** —— 把不确定性挡在 agent 决策之前 |
+| `query_metrics` | 执行 | 拒绝时返回可重试的替代方案 |
+| `explain_rejection` | 解释上一次为什么拒绝 | Cairn 独有 |
+
+`get_dimensions` 的「安全」是**逐个维度真编译一次**得出的，
+不是另写一套判定 —— 两条规则迟早会分歧，而分歧的表现是
+「agent 被告知安全、真查却被拒绝」。
+
+`query_metrics` **不接受任意 SQL**，只有指标 + 维度 + 筛选（ADR-0008）。
+
+> stdio 模式下 stdout 是协议通道。本模块的 logback 配置把所有日志（含
+> logback 自身的状态输出）转到 stderr —— 一行日志混进去客户端就报 parse error。
+> 有一条回归测试守着这个行为。
 
 ## 许可
 

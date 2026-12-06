@@ -21,10 +21,6 @@ public final class Main {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(Main.class);
 
-    /** 方言推断的日志只打一次 —— 这个方法会被多处调用。 */
-    private static final java.util.concurrent.atomic.AtomicBoolean LOGGED_DIALECT_ONCE =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
-
     public static void main(String[] args) throws Exception {
         if (args.length < 2 || !"serve".equals(args[0])) {
             usage();
@@ -61,7 +57,7 @@ public final class Main {
                 model.name(), model.datasets().size(), model.metrics().size());
 
         serveWith(port, com.cairn.runtime.config.ModelProvider.of(model), open,
-                loadOntologyFromEnv());
+                RuntimeConfig.ontologyFromFile());
     }
 
     /**
@@ -181,59 +177,10 @@ public final class Main {
         admin.onOntologyChanged(queryServer::swapOntology);
     }
 
-    /**
-     * 取生效本体：**先库后文件**。
-     *
-     * <p>库里有已发布版本时用库里的（配置台能改）；没有才回落到文件
-     * （兼容旧部署）。两者都没有就是空本体 —— 闭包展开不启用。
-     *
-     * <p>顺序不能反：文件优先的话，配置台里改了本体但不生效，
-     * 而用户以为生效了。
-     */
+    /** 委托给 {@link RuntimeConfig} —— 与 MCP 入口共用同一套「先库后文件」顺序。 */
     private static com.cairn.ontology.Ontology loadOntology(
             com.cairn.runtime.config.ModelStore store) {
-        try {
-            var os = new com.cairn.runtime.config.OntologyStore(store.connection());
-            var all = os.list();
-            for (var summary : all) {
-                var pub = os.published(summary.id());
-                if (pub.isPresent()) {
-                    var o = com.cairn.runtime.config.OntologyStore.toOntology(pub.get().doc());
-                    log.info("本体从配置库加载：{} v{}（{} 个概念）",
-                            summary.name(), pub.get().versionNo(), o.concepts().size());
-                    return o;
-                }
-            }
-            log.info("配置库里没有已发布的本体，回落到文件");
-        } catch (Exception e) {
-            log.warn("读取配置库本体失败：{}，回落到文件", e.getMessage());
-        }
-        return loadOntologyFromEnv();
-    }
-
-    /**
-     * 从 {@code CAIRN_ONTOLOGY_FILE} 加载本体。
-     *
-     * <p>不配就是没有本体 —— 那时概念闭包展开退化成恒等变换，
-     * 行为与 M4 之前完全一致。**不因为「没配本体」而改变查询结果。**
-     */
-    private static com.cairn.ontology.Ontology loadOntologyFromEnv() {
-        String path = System.getenv("CAIRN_ONTOLOGY_FILE");
-        if (path == null || path.isBlank()) {
-            log.info("未配置本体（CAIRN_ONTOLOGY_FILE），概念闭包展开不启用");
-            return com.cairn.ontology.Ontology.empty();
-        }
-        try {
-            var o = com.cairn.ontology.Ontology.load(java.nio.file.Path.of(path));
-            log.info("本体已加载：{}（{} 个概念，其中 {} 个有子类型）",
-                    o.name(), o.concepts().size(), o.conceptsWithChildren());
-            return o;
-        } catch (Exception e) {
-            // 本体加载失败**不阻止启动** —— 但要说清楚「展开没生效」。
-            // 静默降级成空本体会让用户以为筛选含子类型了，而实际没有。
-            log.error("本体加载失败：{}。概念闭包展开**不启用**。", e.getMessage());
-            return com.cairn.ontology.Ontology.empty();
-        }
+        return RuntimeConfig.ontology(store);
     }
 
     /**
@@ -333,122 +280,18 @@ public final class Main {
         }
     }
 
-    /**
-     * 从环境变量建数据源。
-     *
-     * <p>一个数据源覆盖模型里所有 dataset —— 用它的 source 前缀作为名字。
-     * 多数据源支持留到需要时再加；现在硬塞进来会让配置格式复杂化，
-     * 而绝大多数部署是单库。
-     */
-    /**
-     * 建数据源。
-     *
-     * <p>配置库模式下模型是动态的，所以数据源名不能从某个具体模型的
-     * dataset 推断 —— 用一个固定的通用名。
-     * 查询时需要按模型里 dataset 的 source 前缀去匹配，
-     * 而那个匹配在 {@code QueryRunner.datasourceFor} 里做。
-     */
+    /** 委托给 {@link RuntimeConfig}。 */
     private static com.cairn.exec.DataSources dataSourcesFromEnv() {
-        String url = System.getenv("CAIRN_JDBC_URL");
-        if (url == null || url.isBlank()) {
-            return new com.cairn.exec.DataSources(java.util.List.of());
-        }
-        // 见下方 return：有 URL 时返回 HikariPooledDataSources（它是 AutoCloseable）
-        var dialect = datasourceDialect();
-        String user = System.getenv().getOrDefault("CAIRN_JDBC_USER", "");
-        String pass = System.getenv().getOrDefault("CAIRN_JDBC_PASSWORD", "");
-
-        // 配置库模式下模型是动态的 —— 启动时不知道会有哪些 dataset，
-        // 所以用一个通配名。QueryRunner 找不到具体名字时会回落到它。
-        java.util.Set<String> names = new java.util.LinkedHashSet<>();
-        names.add("*");
-        // 池参数从环境变量读 —— 合适的值取决于「几个应用实例 +
-        // 数据库能承受多少连接」，那不是引擎能猜的。
-        var poolSettings = new com.cairn.exec.DataSourceConfig.PoolSettings(
-                (int) envLong("CAIRN_POOL_SIZE", 10),
-                (int) envLong("CAIRN_POOL_MIN_IDLE", 2),
-                envLong("CAIRN_POOL_CONNECTION_TIMEOUT_MS", 10_000),
-                envLong("CAIRN_POOL_IDLE_TIMEOUT_MS", 600_000),
-                envLong("CAIRN_POOL_MAX_LIFETIME_MS", 1_800_000));
-
-        var configs = names.stream()
-                .map(n -> new com.cairn.exec.DataSourceConfig(
-                        n, dialect, url, user, pass, poolSettings))
-                .toList();
-        log.info("数据源：{}（{}，池 {}）", names, dialect.name(), poolSettings.maxPoolSize());
-        return new com.cairn.exec.HikariPooledDataSources(configs);
+        return RuntimeConfig.dataSources();
     }
 
-    /**
-     * 数据源方言。
-     *
-     * <p><b>默认不再是 postgresql。</b> 之前无论配的是 MySQL 还是 Doris，只要没写
-     * {@code CAIRN_JDBC_DIALECT} 就一律当 PostgreSQL —— 生成的双引号标识符在
-     * MySQL 里是语法错误，而启动日志还打印「postgresql」，看不出问题出在哪。
-     * 现在按 JDBC URL 推断。
-     *
-     * <p>推断不出来时**报错退出**，不落到某个默认值 —— 猜错方言的后果是
-     * 查询全部失败，或者更糟：标识符被宽松模式当字面量，数字还在但不对。
-     */
     static com.cairn.spec.emit.SqlDialect datasourceDialect() {
-        String configured = System.getenv("CAIRN_JDBC_DIALECT");
-        String url = System.getenv("CAIRN_JDBC_URL");
-        var r = resolveDialect(configured, url);
-        if (r.error() != null) {
-            log.error(r.error());
-            System.exit(64);
-        }
-        if (r.inferred() && LOGGED_DIALECT_ONCE.compareAndSet(false, true)) {
-            // 只打一次。这个方法在配置台、查询服务、监听三处各调一次，
-            // 三行一样的日志会让人以为「配了三个数据源」。
-            log.info("方言未配置，按 JDBC URL 推断为：{}", r.dialect().name());
-        }
-        return r.dialect();
+        return RuntimeConfig.dialect();
     }
 
-    /**
-     * 方言解析结果。{@code inferred} 只用于决定要不要打日志。
-     */
-    record DialectResolution(
-            com.cairn.spec.emit.SqlDialect dialect, boolean inferred, String error) {
-    }
-
-    /**
-     * 方言解析的纯函数版本 —— 好测。
-     *
-     * <p>规则：显式配置优先；没配置按 JDBC URL 前缀推断；推断不出来就报错。
-     *
-     * <p>**最后一步不能落到默认值。** 之前无条件默认 postgresql，
-     * 连 MySQL 数据源都当 PG 处理 —— 生成的 {@code "col"} 在 MySQL 里
-     * 只是字符串字面量，查询全部失败，而日志显示「postgresql」，
-     * 排查的人根本想不到问题在方言上。
-     */
-    static DialectResolution resolveDialect(String configured, String url) {
-        if (configured != null && !configured.isBlank()) {
-            try {
-                return new DialectResolution(
-                        com.cairn.spec.emit.SqlDialect.of(configured), false, null);
-            } catch (IllegalArgumentException e) {
-                return new DialectResolution(null, false, e.getMessage());
-            }
-        }
-        if (url == null || url.isBlank()) {
-            // 没有数据源：方言用不到，给个值让调用方不必判空
-            return new DialectResolution(
-                    com.cairn.spec.emit.SqlDialect.POSTGRESQL, false, null);
-        }
-        String lower = url.toLowerCase(java.util.Locale.ROOT);
-        String inferred = lower.startsWith("jdbc:mysql:") ? "mysql"
-                : lower.startsWith("jdbc:postgresql:") ? "postgresql"
-                : lower.startsWith("jdbc:doris:") ? "doris"
-                : null;
-        if (inferred == null) {
-            return new DialectResolution(null, false,
-                    "无法从 CAIRN_JDBC_URL 推断方言。"
-                            + "请显式设置 CAIRN_JDBC_DIALECT（mysql / postgresql / doris）");
-        }
-        return new DialectResolution(
-                com.cairn.spec.emit.SqlDialect.of(inferred), true, null);
+    /** 保留签名给测试用，实现委托给 {@link RuntimeConfig#resolveDialect}。 */
+    static RuntimeConfig.DialectResolution resolveDialect(String configured, String url) {
+        return RuntimeConfig.resolveDialect(configured, url);
     }
 
     private static void usage() {

@@ -1,0 +1,453 @@
+package com.cairn.mcp;
+
+import com.cairn.spec.auth.AccessPolicy;
+import com.cairn.spec.auth.Principal;
+import com.cairn.spec.emit.SqlDialect;
+import com.cairn.spec.ir.ConceptClosure;
+import com.cairn.spec.ir.Filter;
+import com.cairn.spec.ir.MetricQuery;
+import com.cairn.spec.ir.TimeGrain;
+import com.cairn.spec.model.SemanticModel;
+import com.cairn.spec.plan.CompileResult;
+import com.cairn.spec.tool.Toolbox;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MCP 工具的**实现**，与协议层分离。
+ *
+ * <h2>为什么和 MCP 协议层分开</h2>
+ *
+ * <p>这一层是纯逻辑：输入 JSON 形状的参数，输出 JSON 形状的结果。
+ * 它不知道 MCP 的 JSON-RPC、stdio、session —— 所以可以脱开协议
+ * 直接做单元测试，而协议层的问题（序列化、传输、并发）也只会在协议层。
+ *
+ * <p>这个项目上一个教训正是耦合的反面：<b>测试看着绿，实际没验到</b>。
+ * 把工具逻辑与传输层混在一起，就只能靠起一个真进程来测，
+ * 而那种测试慢、脆、报错难看。分开之后，每个工具的边界条件
+ * 都能在毫秒级用例里穷举。
+ *
+ * <h2>身份</h2>
+ *
+ * <p>标准输入是本地可信通道（客户端就是发起方），所以 MCP 模式下
+ * 默认用 {@link Principal#anonymous()}。若部署方需要区分身份，
+ * 由外层（网关或客户端配置）注入 —— 本层只接受已经解析好的
+ * {@link Principal}，不解析任何身份字符串。
+ */
+public final class CairnTools {
+
+    private final SemanticModel model;
+    private final AccessPolicy policy;
+    private final SqlDialect dialect;
+    private final ConceptClosure closure;
+    /**
+     * 执行器。为 null 时 {@code query_metrics} 只编译不执行，
+     * 并在结果里明说「未配置数据源」—— 不假装执行了。
+     */
+    private final com.cairn.exec.QueryRunner runner;
+
+    public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
+                      ConceptClosure closure, com.cairn.exec.QueryRunner runner) {
+        this.model = model;
+        this.policy = policy;
+        this.dialect = dialect;
+        this.closure = closure == null ? ConceptClosure.none() : closure;
+        this.runner = runner;
+    }
+
+    public SemanticModel model() {
+        return model;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // list_metrics
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 列出指标。
+     *
+     * @param who 谁在查 —— 决定哪些指标会被标成 forbidden
+     */
+    public List<Map<String, Object>> listMetrics(Principal who) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Toolbox.MetricSummary m : Toolbox.listMetrics(model, policy, who)) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("name", m.name());
+            o.put("description", m.description());
+            o.put("dataset", m.dataset());
+            o.put("additive", m.additive());
+            o.put("datatype", m.datatype());
+            o.put("forbidden", m.forbidden());
+            out.add(o);
+        }
+        return out;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // describe_metric
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 单个指标的说明，含安全维度与已知的坑。
+     *
+     * <p>这里把「不安全的维度」也带出来 —— 与 {@code get_dimensions} 不同。
+     * 区别是用途：{@code get_dimensions} 是给 agent 选维度用的，只给安全的；
+     * 而 {@code describe_metric} 是解释性工具，agent 已经拿着一个指标了，
+     * 它需要知道「为什么某个维度不行」才好回答用户。
+     */
+    public Map<String, Object> describeMetric(String name, Principal who) {
+        Toolbox.MetricDetail d = Toolbox.describeMetric(
+                model, name, policy, who, closure, dialect);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("name", d.summary().name());
+        out.put("description", d.summary().description());
+        out.put("expression", d.expression());
+        out.put("dataset", d.summary().dataset());
+        out.put("additive", d.summary().additive());
+        out.put("forbidden", d.summary().forbidden());
+        out.put("safeDimensions", safeDims(d.safeDimensions()));
+        out.put("unsafeDimensions", unsafeDims(d.unsafeDimensions()));
+        return out;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // get_dimensions —— 只给安全维度
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 某个指标能安全组合的维度名。
+     *
+     * <p>这是 Cairn 在 agent 场景下最关键的一个工具：把不确定性挡在
+     * agent 决策之前。agent 根本看不到会出错的组合（设计文档 5.2）。
+     */
+    public List<String> getDimensions(String metric, Principal who) {
+        return Toolbox.safeDimensionNames(model, metric, policy, who, closure, dialect);
+    }
+
+    // ────────────────────────────────────────────────────────
+    // query_metrics —— 编译并（若配了数据源）执行
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 执行一次指标查询，返回结构化结果。
+     *
+     * <p>成功与拒绝都是**正常返回**，用 {@code status} 区分 ——
+     * 不抛异常。原因见 {@link CompileResult} 的类注释：
+     * 拒绝是这个项目的产品，不是故障。
+     *
+     * @param metrics  指标名
+     * @param groupBy  维度名
+     * @param filters  筛选。每个元素是一张 map（field/operator/value），可为 null
+     * @param grain    day/month/year，可为 null
+     * @param limit    行数上限，可为 null
+     */
+    public Map<String, Object> queryMetrics(List<String> metrics, List<String> groupBy,
+                                            List<Map<String, Object>> filters, String grain,
+                                            Integer limit, Principal who) {
+        MetricQuery query;
+        try {
+            query = new MetricQuery(
+                    metrics,
+                    groupBy,
+                    parseFilters(filters),
+                    parseGrain(grain),
+                    limit);
+        } catch (IllegalArgumentException e) {
+            return error("bad_request", e.getMessage());
+        }
+
+        CompileResult result;
+        try {
+            result = com.cairn.spec.Cairn.compile(model, query, dialect, policy, who, closure);
+        } catch (RuntimeException e) {
+            // 编译期不该抛异常。抛了就是引擎 bug —— 不把堆栈泄给 agent，
+            // 但要能追查，所以带上消息。
+            return error("internal", "编译内部错误：" + e.getClass().getSimpleName());
+        }
+
+        if (result instanceof CompileResult.Rejected r) {
+            return rejectedBody(r);
+        }
+
+        var compiled = (CompileResult.Compiled) result;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "compiled");
+        out.put("sql", compiled.sql());
+        out.put("params", compiled.params());
+        out.put("plan", planBody(compiled));
+
+        if (runner == null) {
+            // 没配数据源：明说只编译了。**不返回一个空的 rows 假装执行过** ——
+            // 那会让 agent 以为「查询成功，但没数据」。
+            out.put("executed", false);
+            out.put("note", "未配置数据源，只生成 SQL 未执行。设置 CAIRN_JDBC_URL 后可执行。");
+            return out;
+        }
+
+        try {
+            var outcome = runner.run(model, compiled.executionPlan(),
+                    compiled.sql(), compiled.params());
+            out.put("status", "executed");
+            out.put("executed", true);
+            out.put("columns", outcome.columns());
+            out.put("rows", outcome.rows());
+            out.put("rowCount", outcome.rowCount());
+            out.put("truncated", outcome.truncated());
+            if (outcome.truncated()) {
+                out.put("rowLimit", outcome.rowLimit());
+            }
+            out.put("elapsedMs", outcome.elapsedMs());
+            return out;
+        } catch (com.cairn.exec.DataSources.UnknownDatasourceException e) {
+            // 模型引用了未配置的数据源 —— 配置问题，不是 agent 的错
+            return error("datasource_missing", e.getMessage());
+        } catch (IllegalStateException e) {
+            // 跨库查询等不支持的情况
+            return error("unsupported", e.getMessage());
+        } catch (java.sql.SQLException e) {
+            // 不把驱动原始错误吐出去：可能含表名、列名、连接串片段
+            return error("execution_failed", "查询执行失败（详见服务端日志）");
+        }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // explain_rejection —— 解释上一次为什么拒绝
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 重放一次查询并解释拒绝原因。
+     *
+     * <p>为什么需要它：agent 拿到 {@code status=rejected} 之后，
+     * 光看 {@code reason} 枚举往往不知道下一步怎么办。
+     * 这个工具把 {@link Toolbox.Explanation} 展开成
+     * 「原因 + 建议 + 可直接重试的替代方案」。
+     *
+     * <p>参数与 {@code query_metrics} 相同 —— agent 可以把上一个失败的
+     * 参数原样传进来。
+     */
+    public Map<String, Object> explainRejection(List<String> metrics, List<String> groupBy,
+                                                List<Map<String, Object>> filters, String grain,
+                                                Principal who) {
+        MetricQuery query;
+        try {
+            query = new MetricQuery(metrics, groupBy, parseFilters(filters),
+                    parseGrain(grain), null);
+        } catch (IllegalArgumentException e) {
+            return error("bad_request", e.getMessage());
+        }
+
+        CompileResult result;
+        try {
+            result = com.cairn.spec.Cairn.compile(model, query, dialect, policy, who, closure);
+        } catch (RuntimeException e) {
+            return error("internal", "编译内部错误：" + e.getClass().getSimpleName());
+        }
+
+        if (result instanceof CompileResult.Compiled) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "ok");
+            out.put("note", "这个查询能编译，没有被拒绝。");
+            return out;
+        }
+
+        Toolbox.Explanation ex = Toolbox.explain((CompileResult.Rejected) result);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "rejected");
+        out.put("reason", ex.reason());
+        out.put("explain", ex.explain());
+        out.put("suggestion", ex.suggestion());
+        out.put("recoverable", ex.recoverable());
+
+        List<Map<String, Object>> diags = new ArrayList<>();
+        for (Toolbox.DiagnosticView d : ex.diagnostics()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("reason", d.reason());
+            o.put("severity", d.severity());
+            o.put("message", d.message());
+            o.put("related", d.related());
+            diags.add(o);
+        }
+        out.put("diagnostics", diags);
+
+        List<Map<String, Object>> alts = new ArrayList<>();
+        for (Toolbox.AlternativeView a : ex.alternatives()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("description", a.description());
+            o.put("metrics", a.metrics());
+            o.put("groupBy", a.groupBy());
+            alts.add(o);
+        }
+        out.put("alternatives", alts);
+        return out;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 辅助
+    // ────────────────────────────────────────────────────────
+
+    private static List<Map<String, Object>> safeDims(List<Toolbox.DimensionOption> dims) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (var d : dims) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("name", d.name());
+            o.put("concept", d.concept());
+            o.put("isTime", d.isTime());
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> unsafeDims(List<Toolbox.UnsafeDimension> dims) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (var d : dims) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("name", d.name());
+            o.put("reason", d.reason().name());
+            o.put("why", d.why());
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static Map<String, Object> planBody(CompileResult.Compiled c) {
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("aggregateLocality", c.plan().aggregateLocality());
+        plan.put("grain", c.plan().grain());
+        List<Map<String, Object>> joins = new ArrayList<>();
+        for (var j : c.plan().joins()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("from", j.from());
+            o.put("to", j.to());
+            o.put("cardinality", j.cardinality());
+            joins.add(o);
+        }
+        plan.put("joins", joins);
+        List<String> notes = new ArrayList<>();
+        for (var n : c.notes()) {
+            notes.add(n.message());
+        }
+        plan.put("notes", notes);
+        return plan;
+    }
+
+    private static Map<String, Object> rejectedBody(CompileResult.Rejected r) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "rejected");
+        out.put("reason", r.primaryReason().name());
+        out.put("explain", r.primaryReason().explain());
+        out.put("suggestion", r.primaryReason().suggestionTemplate());
+        out.put("recoverable", r.primaryReason().isRecoverable());
+
+        List<Map<String, Object>> diags = new ArrayList<>();
+        for (var d : r.diagnostics()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("reason", d.reason().name());
+            o.put("severity", d.severity().name());
+            o.put("message", d.message());
+            o.put("related", d.related());
+            diags.add(o);
+        }
+        out.put("diagnostics", diags);
+
+        List<Map<String, Object>> alts = new ArrayList<>();
+        for (var a : r.alternatives()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("description", a.description());
+            o.put("metrics", a.metrics());
+            o.put("groupBy", a.groupBy());
+            alts.add(o);
+        }
+        out.put("alternatives", alts);
+        return out;
+    }
+
+    private static Map<String, Object> error(String code, String message) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "error");
+        out.put("code", code);
+        out.put("message", message);
+        return out;
+    }
+
+    /**
+     * 解析筛选参数。
+     *
+     * <p>每个元素形如 {@code {"field": "orders.region", "operator": "EQ", "value": "华东"}}。
+     * 值按 JSON 类型映射：数字 → Number，布尔 → Bool，其余 → Text，null 且
+     * 操作符是 IS_NULL → Null。
+     *
+     * <p><b>未知的操作符一律报错</b>，不猜。猜错的表现是
+     * 「以为筛了 A，实际筛了 B」—— 用户拿到的是全量数据还以为筛过了。
+     */
+    static List<Filter> parseFilters(List<Map<String, Object>> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return List.of();
+        }
+        List<Filter> out = new ArrayList<>();
+        for (Map<String, Object> f : filters) {
+            if (f == null) {
+                throw new IllegalArgumentException("筛选条件不能为 null");
+            }
+            Object field = f.get("field");
+            if (field == null || String.valueOf(field).isBlank()) {
+                throw new IllegalArgumentException("筛选条件缺 field");
+            }
+            String opName = f.get("operator") == null ? "EQ" : String.valueOf(f.get("operator"));
+            Filter.Operator op;
+            try {
+                op = Filter.Operator.valueOf(opName.toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "未知的筛选操作符：" + opName + "。可用："
+                                + java.util.Arrays.toString(Filter.Operator.values()));
+            }
+
+            Object raw = f.get("value");
+            Filter.Value value;
+            if (op == Filter.Operator.IS_NULL) {
+                // 带了值就报错，不静默丢弃 —— 「传了但没生效」正是本项目在防的失败模式。
+                // 客户端以为在按某个值筛，实际只判了个空。
+                if (raw != null) {
+                    throw new IllegalArgumentException(
+                            "操作符 IS_NULL 不接受值（字段 " + field + "）");
+                }
+                value = new Filter.Value.Null();
+            } else if (raw instanceof List<?> list) {
+                List<Filter.Value> items = new ArrayList<>();
+                for (Object item : list) {
+                    items.add(scalar(item));
+                }
+                value = new Filter.Value.List(items);
+            } else {
+                value = scalar(raw);
+            }
+            out.add(new Filter(String.valueOf(field), op, value));
+        }
+        return out;
+    }
+
+    private static Filter.Value scalar(Object raw) {
+        if (raw == null) {
+            throw new IllegalArgumentException("筛选值不能为 null；判断空请用 IS_NULL");
+        }
+        if (raw instanceof Number n) {
+            return Filter.Value.number(n.doubleValue());
+        }
+        if (raw instanceof Boolean b) {
+            return Filter.Value.bool(b);
+        }
+        return Filter.Value.text(String.valueOf(raw));
+    }
+
+    /**
+     * 解析粒度。复用 {@link TimeGrain#parse}，不另写一套映射 ——
+     * 它的周/季度拒绝消息与 HTTP 端点保持一字不差。
+     */
+    private static TimeGrain parseGrain(String grain) {
+        return TimeGrain.parse(grain);
+    }
+}

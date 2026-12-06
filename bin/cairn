@@ -41,4 +41,19 @@ if [[ "${1:-}" == "serve" ]]; then
     com.cairn.runtime.Main "$@"
 fi
 
+# mcp 走 MCP 模块（stdio 协议）。stdout 是协议通道 —— 这里的提示全部走 stderr。
+if [[ "${1:-}" == "mcp" ]]; then
+  MCP_CP_FILE="cairn-mcp/target/cp.txt"
+  MCP_CLASSES="cairn-mcp/target/classes"
+  if [[ ! -f "$MCP_CP_FILE" || ! -d "$MCP_CLASSES" ]]; then
+    echo "首次运行 mcp,编译中…" >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-mcp -am install -DskipTests >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-mcp \
+      dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
+  fi
+  # 剥掉 "mcp" 子命令，剩下的 --model/--store/--open 交给 Main
+  shift
+  exec "$JAVA" -cp "$MCP_CLASSES:$(cat "$MCP_CP_FILE")" com.cairn.mcp.Main "$@"
+fi
+
 exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.cairn.spec.cli.CairnCli "$@"

@@ -1,0 +1,230 @@
+package com.cairn.spec.tool;
+
+import com.cairn.spec.auth.Policies;
+import com.cairn.spec.auth.Principal;
+import com.cairn.spec.emit.SqlDialect;
+import com.cairn.spec.ir.ConceptClosure;
+import com.cairn.spec.ir.Filter;
+import com.cairn.spec.ossie.OssieLoader;
+import com.cairn.spec.plan.CompileResult;
+import com.cairn.spec.plan.RejectionReason;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@link Toolbox} 的边界：安全维度判定必须与真编译**逐条一致**。
+ *
+ * <h2>这组测试守的是什么</h2>
+ *
+ * <p>{@code get_dimensions} 的承诺是「返回的维度拿去查一定能编译」。
+ * 如果它另写一套判定逻辑，就会有两条规则，而两条规则的分歧表现是
+ * <b>agent 被告知安全、真查却被拒绝</b>。
+ *
+ * <p>所以这里的核心断言是：安全列表里的每一项都真能编译；
+ * 不安全列表里的每一项都真被拒绝，且拒绝原因就是报告的那个。
+ */
+@DisplayName("Toolbox：给 agent 的视图")
+class ToolboxTest {
+
+    private static final String MODEL = """
+            version: "0.3.0.dev0"
+            name: toolbox_fixture
+            datasets:
+              - name: orders
+                source: fact_orders
+                primary_key: [order_id]
+                fields:
+                  - name: order_id
+                    expression: {sql: order_id}
+                  - name: region
+                    expression: {sql: region}
+                    datatype: String
+                metrics:
+                  - name: revenue
+                    expression: {sql: SUM(amount)}
+                    datatype: Decimal
+              - name: order_items
+                source: fact_items
+                primary_key: [item_id]
+                fields:
+                  - name: item_id
+                    expression: {sql: item_id}
+                  - name: order_id
+                    expression: {sql: order_id}
+                  - name: qty
+                    expression: {sql: qty}
+                    datatype: Integer
+                metrics:
+                  - name: item_qty
+                    expression: {sql: SUM(qty)}
+                    datatype: Integer
+            relationships:
+              - name: items_to_orders
+                from: order_items
+                to: orders
+                from_columns: [order_id]
+                to_columns: [order_id]
+                cardinality: MANY_TO_ONE
+            """;
+
+    private com.cairn.spec.model.SemanticModel model;
+    private final Principal who = Principal.anonymous();
+
+    @BeforeEach
+    void setUp() throws Exception {
+        model = OssieLoader.load(
+                new ByteArrayInputStream(MODEL.getBytes(StandardCharsets.UTF_8)),
+                "<toolbox-test>");
+    }
+
+    @Nested
+    @DisplayName("listMetrics")
+    class ListMetrics {
+
+        @Test
+        @DisplayName("列出全部指标并带所属表；可加性如实反映")
+        void lists() {
+            var metrics = Toolbox.listMetrics(model, Policies.open(), who);
+
+            assertThat(metrics).hasSize(2);
+            assertThat(metrics).extracting(Toolbox.MetricSummary::name)
+                    .containsExactlyInAnyOrder("revenue", "item_qty");
+            assertThat(metrics).allSatisfy(m -> {
+                assertThat(m.dataset()).isNotNull();
+                assertThat(m.forbidden()).isFalse();
+            });
+        }
+
+        @Test
+        @DisplayName("全拒策略下仍然列出，但标记 forbidden")
+        void denied() {
+            var metrics = Toolbox.listMetrics(model, Policies.denyAll(), who);
+
+            assertThat(metrics).isNotEmpty();
+            assertThat(metrics).allSatisfy(m -> assertThat(m.forbidden()).isTrue());
+        }
+    }
+
+    @Nested
+    @DisplayName("scanDimensions —— 安全判定必须等于真编译")
+    class ScanDimensions {
+
+        @Test
+        @DisplayName("每个安全维度都真能编译通过")
+        void safeImpliesCompiles() {
+            var scan = Toolbox.scanDimensions(model, model.metric("revenue").orElseThrow(),
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+
+            assertThat(scan.safe()).isNotEmpty();
+            for (var dim : scan.safe()) {
+                var r = com.cairn.spec.Cairn.compile(model,
+                        new com.cairn.spec.ir.MetricQuery(
+                                java.util.List.of("revenue"), java.util.List.of(dim.name()),
+                                java.util.List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                        SqlDialect.MYSQL, Policies.open(), who, ConceptClosure.none());
+                assertThat(r).as("安全列表里的 %s 编译失败了", dim.name())
+                        .isInstanceOf(CompileResult.Compiled.class);
+            }
+        }
+
+        @Test
+        @DisplayName("每个不安全维度：真被拒绝，且报告的原因就是主拒绝原因")
+        void unsafeImpliesRejectedWithSameReason() {
+            var scan = Toolbox.scanDimensions(model, model.metric("revenue").orElseThrow(),
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+
+            assertThat(scan.unsafe()).isNotEmpty();
+            for (var dim : scan.unsafe()) {
+                var r = com.cairn.spec.Cairn.compile(model,
+                        new com.cairn.spec.ir.MetricQuery(
+                                java.util.List.of("revenue"), java.util.List.of(dim.name()),
+                                java.util.List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                        SqlDialect.MYSQL, Policies.open(), who, ConceptClosure.none());
+                assertThat(r).as("不安全列表里的 %s 居然编译过了", dim.name())
+                        .isInstanceOf(CompileResult.Rejected.class);
+                var rejected = (CompileResult.Rejected) r;
+                assertThat(rejected.primaryReason())
+                        .as("报告的原因与真编译不一致：%s", dim.name())
+                        .isEqualTo(dim.reason());
+            }
+        }
+
+        @Test
+        @DisplayName("安全 + 不安全 = 全部字段，没有维度被静默吞掉")
+        void nothingSilentlyDropped() {
+            var scan = Toolbox.scanDimensions(model, model.metric("revenue").orElseThrow(),
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+
+            long total = model.datasets().values().stream()
+                    .mapToLong(d -> d.fields().size()).sum();
+            assertThat(scan.safe().size() + scan.unsafe().size())
+                    .as("有维度既不在安全也不在不安全里 —— 那会让 agent 以为它不存在")
+                    .isEqualTo((int) total);
+        }
+    }
+
+    @Nested
+    @DisplayName("safeDimensionNames")
+    class SafeNames {
+
+        @Test
+        @DisplayName("只含安全维度名；未知指标抛异常而不是返回空")
+        void names() {
+            var names = Toolbox.safeDimensionNames(model, "revenue",
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+
+            assertThat(names).contains("orders.region");
+            assertThat(names).doesNotContain("order_items.qty");
+
+            assertThatThrownBy(() -> Toolbox.safeDimensionNames(model, "ghost",
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("ghost");
+        }
+    }
+
+    @Nested
+    @DisplayName("safeFilterFields")
+    class SafeFilters {
+
+        @Test
+        @DisplayName("筛选字段只含能编译的，且同样是逐个试出来的")
+        void filters() {
+            var fields = Toolbox.safeFilterFields(model, "revenue",
+                    Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+
+            assertThat(fields).contains("orders.region");
+        }
+    }
+
+    @Nested
+    @DisplayName("explain")
+    class Explain {
+
+        @Test
+        @DisplayName("拒绝解释带原因、建议与可恢复性")
+        void explains() {
+            var rejected = (CompileResult.Rejected) com.cairn.spec.Cairn.compile(model,
+                    new com.cairn.spec.ir.MetricQuery(
+                            java.util.List.of("revenue"), java.util.List.of("order_items.qty"),
+                            java.util.List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                    SqlDialect.MYSQL, Policies.open(), who, ConceptClosure.none());
+
+            var ex = Toolbox.explain(rejected);
+
+            assertThat(ex.reason()).isEqualTo(RejectionReason.UNSAFE_FANOUT.name());
+            assertThat(ex.explain()).isNotBlank();
+            assertThat(ex.suggestion()).isNotBlank();
+            assertThat(ex.recoverable()).isTrue();
+            assertThat(ex.diagnostics()).isNotEmpty();
+        }
+    }
+}
