@@ -316,12 +316,18 @@ public final class Cairn {
             // 有指标读这张表 → 走带上下文的重载；没有（只提供维度）→ 走按表的重载。
             // 分开调用是刻意的：空 metrics 若也走上下文入口，策略容易误读成
             // 「本次查询没有敏感指标」。见 AccessPolicy 的方法注释。
+            //
+            // 行级与列级都用同一个 ctx —— 它们回答的是同一个问题
+            // 「这次查询在这个主体眼里是什么样」，不该有两套上下文。
             AccessPolicy.MetricContext ctx = metricsReading(model, query.metrics(), ds);
-            RowScope scope = ctx.metrics().isEmpty()
-                    ? policy.rowScope(who, model, d)
-                    : policy.rowScope(who, model, d, ctx);
+            boolean hasMetrics = !ctx.metrics().isEmpty();
+            RowScope scope = hasMetrics
+                    ? policy.rowScope(who, model, d, ctx)
+                    : policy.rowScope(who, model, d);
             scopes.put(ds, scope);
-            Set<String> m = policy.maskedFields(who, model, d);
+            Set<String> m = hasMetrics
+                    ? policy.maskedFields(who, model, d, ctx)
+                    : policy.maskedFields(who, model, d);
             if (m != null && !m.isEmpty()) {
                 masked.put(ds, Set.copyOf(m));
             }

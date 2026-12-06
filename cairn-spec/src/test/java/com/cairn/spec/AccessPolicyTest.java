@@ -803,4 +803,165 @@ class AccessPolicyTest {
                     && s.contains("SUM"));
         }
     }
+
+    @Nested
+    @DisplayName("列级：按指标收窄脱敏")
+    class PerMetricMasking {
+
+        /**
+         * 成本列只在问毛利时敏感：单独看成本没意义，但配上营收就能算出毛利。
+         * 所以只在查询含 margin 时把 cost 遮掉。
+         */
+        private AccessPolicy maskCostWithMargin() {
+            return new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Unrestricted();
+                }
+
+                @Override
+                public Set<String> maskedFields(Principal p, SemanticModel m, Dataset d,
+                                                MetricContext ctx) {
+                    if (d.name().equals("orders") && ctx.has("margin")) {
+                        return Set.of("cost");
+                    }
+                    return Set.of();
+                }
+            };
+        }
+
+        @Test
+        @DisplayName("查 margin 时 cost 被遮住 —— 拿它做维度会被拒")
+        void maskedOnlyWhenSensitiveMetricPresent() {
+            var withMargin = Cairn.compile(model(),
+                    MetricQuery.of(List.of("margin"), List.of("orders.cost")),
+                    SqlDialect.POSTGRESQL, maskCostWithMargin(), eastUser());
+
+            assertThat(withMargin).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) withMargin).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_DIMENSION);
+        }
+
+        @Test
+        @DisplayName("查 revenue 时 cost 不被遮 —— 同一列、不同指标")
+        void notMaskedForOtherMetric() {
+            var withRevenue = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.cost")),
+                    SqlDialect.POSTGRESQL, maskCostWithMargin(), eastUser());
+
+            assertThat(withRevenue).as("revenue 不涉及成本，cost 没必要遮")
+                    .isInstanceOf(CompileResult.Compiled.class);
+        }
+
+        @Test
+        @DisplayName("按指标收窄的脱敏同样要拦筛选 —— 撤回那句「只能靠维度」的假设")
+        void maskedFilterAlsoBlockedPerMetric() {
+            var q = new MetricQuery(List.of("margin"), List.of("orders.order_id"),
+                    List.of(new Filter("orders.cost", Filter.Operator.GT,
+                            Filter.Value.number(0))),
+                    TimeGrain.DAY, null);
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    maskCostWithMargin(), eastUser());
+
+            assertThat(r).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_FILTER);
+        }
+
+        @Test
+        @DisplayName("只提供维度的表走按表的旧入口，不收到空上下文")
+        void dimensionOnlyTableUsesLegacyMasking() {
+            var calls = new java.util.ArrayList<String>();
+            AccessPolicy spy = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Unrestricted();
+                }
+
+                @Override
+                public Set<String> maskedFields(Principal p, SemanticModel m, Dataset d) {
+                    calls.add("table:" + d.name());
+                    return Set.of();
+                }
+
+                @Override
+                public Set<String> maskedFields(Principal p, SemanticModel m, Dataset d,
+                                                MetricContext ctx) {
+                    calls.add("metric:" + d.name() + "=" + ctx.metrics());
+                    return Set.of();
+                }
+            };
+
+            Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("calendar.fiscal_month")),
+                    SqlDialect.POSTGRESQL, spy, eastUser());
+
+            assertThat(calls).contains("table:calendar")
+                    .noneMatch(c -> c.startsWith("metric:calendar"));
+        }
+
+        @Test
+        @DisplayName("不覆写带上下文的重载 → 回落到按表的方法，旧策略零改动")
+        void defaultDelegatesToTableLevel() {
+            AccessPolicy legacy = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Unrestricted();
+                }
+
+                @Override
+                public Set<String> maskedFields(Principal p, SemanticModel m, Dataset d) {
+                    return d.name().equals("orders") ? Set.of("cost") : Set.of();
+                }
+            };
+
+            // 无论查哪个指标，cost 都被遮
+            var r1 = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.cost")),
+                    SqlDialect.POSTGRESQL, legacy, eastUser());
+            var r2 = Cairn.compile(model(),
+                    MetricQuery.of(List.of("margin"), List.of("orders.cost")),
+                    SqlDialect.POSTGRESQL, legacy, eastUser());
+
+            assertThat(((CompileResult.Rejected) r1).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_DIMENSION);
+            assertThat(((CompileResult.Rejected) r2).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_DIMENSION);
+        }
+
+        @Test
+        @DisplayName("同一查询含 margin → cost 被遮，即便同时查 revenue")
+        void anySensitiveMetricInQueryTriggersMasking() {
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue", "margin"), List.of("orders.cost")),
+                    SqlDialect.POSTGRESQL, maskCostWithMargin(), eastUser());
+
+            assertThat(r).as("查询里有 margin，cost 就必须遮")
+                    .isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) r).primaryReason())
+                    .isEqualTo(RejectionReason.MASKED_DIMENSION);
+        }
+    }
 }

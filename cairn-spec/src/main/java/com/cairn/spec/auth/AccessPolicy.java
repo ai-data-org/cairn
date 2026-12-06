@@ -123,9 +123,40 @@ public interface AccessPolicy {
      *
      * <p>返回空集表示没有列需要脱敏。注意这与「能看全部列」是一回事 ——
      * 列级权限只有「可见 / 脱敏」两态，不需要第三态。
+     *
+     * <h2>按指标收窄：重载 {@link #maskedFields(Principal, SemanticModel, Dataset, MetricContext)}</h2>
+     *
+     * <p>这个方法只有「表」这一层粒度。若一列只在查询某类指标时才敏感
+     * （例如成本列只在问毛利时脱敏），覆写带上下文的重载。规则与
+     * {@link #rowScope(Principal, SemanticModel, Dataset, MetricContext)} 一致：
+     * 默认委托、只在有指标读这张表时调用、两者只覆写一个。
      */
     default Set<String> maskedFields(Principal principal, SemanticModel model, Dataset dataset) {
         return Set.of();
+    }
+
+    /**
+     * 哪些列需要脱敏 —— 带**本次查询的指标上下文**。
+     *
+     * <h2>语义：返回的是「本次查询要遮住的列」</h2>
+     *
+     * <p>与行级不同，列级的暴露面更广：被脱敏的列**既不能做分组维度，
+     * 也不能做筛选条件**。后者是隐蔽的泄露 —— 列不出现，但反复筛不同的值、
+     * 看返回行数就能反推出内容（见 {@link com.cairn.spec.plan.RejectionReason#MASKED_FILTER}）。
+     *
+     * <p>所以这里的判断要更保守：**拿不准就纳入脱敏**。多遮一列只会让
+     * 某些查询被拒（可见、可修复）；少遮一列是静默的越权。
+     *
+     * <h2>只在有指标读这张表时调用</h2>
+     *
+     * <p>规则与行级一致：表只提供维度时走按表的重载，避免策略把空的
+     * {@code metrics} 误读成「本次查询没有敏感指标」。
+     *
+     * @param metrics 本次查询要读这张表的指标。**不会为空**
+     */
+    default Set<String> maskedFields(Principal principal, SemanticModel model, Dataset dataset,
+                                     MetricContext metrics) {
+        return maskedFields(principal, model, dataset);
     }
 
     /** 判定结果。只有两态 —— 不带理由，理由会泄露资源是否存在。 */

@@ -148,6 +148,21 @@ RowScope rowScope(Principal p, SemanticModel m, Dataset d, MetricContext metrics
 这个能力不能替代对象级权限：`canUseMetric` 回答「能不能用这个指标」，
 它是全有或全无；按指标收窄回答「能用这个指标时看到哪些行」。
 
+### 列级脱敏同样按指标收窄
+
+规则一模一样，入口是：
+
+```java
+Set<String> maskedFields(Principal p, SemanticModel m, Dataset d, MetricContext metrics);
+```
+
+典型场景：成本列**只在问毛利时敏感** —— 单独看成本没意义，配上营收
+就能算出毛利。只在查询含 `margin` 时遮住它。
+
+有一处比行级更严：被脱敏的列既不能做维度，也不能做筛选（筛选泄露
+见上文）。所以**拿不准就纳入脱敏**：多遮一列是可见的拒绝，少遮一列
+是静默的越权。
+
 ## 后果
 
 ### 好的
