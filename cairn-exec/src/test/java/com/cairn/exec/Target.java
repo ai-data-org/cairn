@@ -43,13 +43,81 @@ public record Target(String label, SqlDialect dialect, Connector connector,
 
     // ── 内置目标 ──
 
+    /**
+     * 建连接超时（秒）。
+     *
+     * <p><b>必须有。JDBC 默认的 TCP 连接超时是无限的。</b> 实测踩过：
+     * Docker daemon 停掉之后容器处于半死状态 —— 端口还在监听，
+     * 但握手包没人应答。{@code DriverManager.getConnection} 就这样挂了
+     * <b>2 小时 22 分钟</b>才报错，整个测试套件被一个不存在的库卡住。
+     *
+     * <p>5 秒足够本机/局域网的库握手；连不上就该跳过，不该等。
+     */
+    static final int CONNECT_TIMEOUT_SECONDS = 5;
+
+    /** 握手后的读超时（秒）。连上了但不说话，靠它兜底。 */
+    static final int READ_TIMEOUT_SECONDS = 30;
+
+    /**
+     * 开一条测试连接。**所有测试连接都走这里**，别直接调
+     * {@code DriverManager.getConnection} —— 那条路没有超时。
+     */
+    static Connection connect(String url, String user, String pass) throws SQLException {
+        return connectWithTimeouts(url, user, pass, CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS);
+    }
+
+    /**
+     * 同上，但超时可指定。抽出来是为了让测试能用**秒级**超时去验行为 ——
+     * 否则每跑一次测试就得等默认的几十秒。
+     *
+     * <p>生产路径 {@link #connect} 与测试路径共用这段，所以这里验到的
+     * 参数拼接与驱动行为就是实际生效的那一份。
+     */
+    static Connection connectWithTimeouts(String url, String user, String pass,
+                                          int connectSeconds, int readSeconds)
+            throws SQLException {
+        return java.sql.DriverManager.getConnection(
+                withTimeoutParams(url, connectSeconds, readSeconds), user, pass);
+    }
+
+    /**
+     * 给 URL 加上超时参数。抽成独立方法是为了**能被直接断言** ——
+     * 超时行为依赖驱动内部实现，光靠「连接很快失败」验不准
+     * （连一个关着的端口也会很快失败，那和超时无关）。
+     *
+     * <p>MySQL 系的 {@code connectTimeout} 是毫秒且同时约束握手读；
+     * PostgreSQL 的 {@code connectTimeout} 只约束 TCP 建连（秒），
+     * 握手读靠 {@code socketTimeout} —— 两个参数缺一不可。
+     */
+    static String withTimeoutParams(String url, int connectTimeoutSeconds) {
+        return withTimeoutParams(url, connectTimeoutSeconds, READ_TIMEOUT_SECONDS);
+    }
+
+    static String withTimeoutParams(String url, int connectTimeoutSeconds, int readTimeoutSeconds) {
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("jdbc:postgresql:")) {
+            String u = withParam(url, "connectTimeout", String.valueOf(connectTimeoutSeconds));
+            return withParam(u, "socketTimeout", String.valueOf(readTimeoutSeconds));
+        }
+        // mysql / doris 走 MySQL 协议
+        String u = withParam(url, "connectTimeout",
+                String.valueOf(connectTimeoutSeconds * 1000));
+        return withParam(u, "socketTimeout", String.valueOf(readTimeoutSeconds * 1000));
+    }
+
+    /** 给 JDBC URL 追加查询参数，正确区分「已有 ?」与「已有 &」。 */
+    private static String withParam(String url, String key, String value) {
+        String sep = url.contains("?") ? "&" : "?";
+        return url + sep + key + "=" + value;
+    }
+
     public static Target mysql() {
         String url = System.getProperty("cairn.test.mysql.jdbc",
                 "jdbc:mysql://127.0.0.1:3306/chatdata_eval?allowPublicKeyRetrieval=true&useSSL=false");
         String user = System.getProperty("cairn.test.mysql.user", "root");
         String pass = System.getProperty("cairn.test.mysql.password", "root");
         return new Target("MySQL", SqlDialect.MYSQL,
-                () -> java.sql.DriverManager.getConnection(url, user, pass),
+                () -> connect(url, user, pass),
                 Fixture::createSchema,
                 ComplexFixture::createSchema,
                 CompositeKeyFixture::createSchema,
@@ -63,7 +131,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
         String user = System.getProperty("cairn.test.pg.user", "postgres");
         String pass = System.getProperty("cairn.test.pg.password", "postgres");
         return new Target("PostgreSQL", SqlDialect.POSTGRESQL,
-                () -> java.sql.DriverManager.getConnection(url, user, pass),
+                () -> connect(url, user, pass),
                 Fixture::createSchema,
                 ComplexFixture::createSchema,
                 CompositeKeyFixture::createSchema,
@@ -92,7 +160,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
         String user = System.getProperty("cairn.test.doris.user", "root");
         String pass = System.getProperty("cairn.test.doris.password", "");
         return new Target("Doris", SqlDialect.DORIS,
-                () -> java.sql.DriverManager.getConnection(url, user, pass),
+                () -> connect(url, user, pass),
                 Fixture::createSchemaForDoris,
                 ComplexFixture::createSchemaForDoris,
                 CompositeKeyFixture::createSchemaForDoris,
@@ -106,8 +174,8 @@ public record Target(String label, SqlDialect dialect, Connector connector,
      * <p>不抛异常:一个库没起，不该让另一个库的测试也跑不了。
      */
     private static boolean probe(String label, String url, String user, String pass) {
-        try (Connection c = java.sql.DriverManager.getConnection(url, user, pass)) {
-            return c.isValid(2);
+        try (Connection c = connect(url, user, pass)) {
+            return c.isValid(CONNECT_TIMEOUT_SECONDS);
         } catch (SQLException e) {
             System.err.println("[差分测试跳过 · " + label + "] 连不上 " + url + ":" + e.getMessage());
             return false;
@@ -120,7 +188,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
      * <p>用于 Doris —— 它的「能连上」与「能查」是两回事（见 {@link #doris()}）。
      */
     private static boolean probeQuery(String label, String url, String user, String pass) {
-        try (Connection c = java.sql.DriverManager.getConnection(url, user, pass);
+        try (Connection c = connect(url, user, pass);
              var st = c.createStatement()) {
             st.setQueryTimeout(5);
             theQuery(st);
