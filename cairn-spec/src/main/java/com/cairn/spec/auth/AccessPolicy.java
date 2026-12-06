@@ -4,6 +4,8 @@ import com.cairn.spec.model.Dataset;
 import com.cairn.spec.model.Metric;
 import com.cairn.spec.model.SemanticModel;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -47,8 +49,74 @@ public interface AccessPolicy {
      *
      * <p>**默认应当是 {@link RowScope.Denied}。** 返回 {@code Unrestricted}
      * 是一个有意的决定，不是省略的结果。
+     *
+     * <h2>按指标收窄：重载 {@link #rowScope(Principal, SemanticModel, Dataset, MetricContext)}</h2>
+     *
+     * <p>这个方法只有「表」这一层粒度，做不到「revenue 对所有地区开放、
+     * margin 只开放华东」—— 同一张表上不同指标的可见行可以不同。
+     *
+     * <p>需要那种粒度时覆写带 {@link MetricContext} 的重载。**两者只能用一个**：
+     * 编译器只调用带上下文的那一个，它的默认实现委托给本方法。
+     * 同时覆写两个会让「哪个生效」变得依赖继承顺序，那是 bug 温床。
      */
     RowScope rowScope(Principal principal, SemanticModel model, Dataset dataset);
+
+    /**
+     * 能看到这张表里的哪些行 —— 带**本次查询的指标上下文**。
+     *
+     * <h2>什么时候需要覆写它</h2>
+     *
+     * <p>当同一张表上不同指标的可见范围不同时。典型场景：
+     * 毛利率这类敏感指标只对某些地区开放，而营收对所有地区开放，
+     * 但两者都读 {@code orders} 表。按表的粒度只能一刀切。
+     *
+     * <h2>语义：必须对本次查询的每个指标都成立</h2>
+     *
+     * <p>一个查询可能同时要 {@code revenue} 与 {@code margin}。
+     * 返回的条件会限制这次查询读到的所有行，所以它必须是
+     * <b>对每个指标都合法的收窄</b> —— 如果做不到，返回
+     * {@link RowScope.Denied} 而不是只按宽松的那个指标返回。
+     *
+     * <p>拿不准时的正确做法是拒绝：那是可见的失败，而放行是不可见的越权。
+     *
+     * <h2>只在有指标读这张表时调用</h2>
+     *
+     * <p>表可能只提供维度（本次查询没有任何指标读它）。那时编译器会调用
+     * {@link #rowScope(Principal, SemanticModel, Dataset)}，**不会**调用本方法。
+     *
+     * <p>这样规定是因为：若在「没有指标」时也调用本方法，策略会收到一个空
+     * {@code metrics}，很容易被误读成「本次查询没有敏感指标，放行」——
+     * 而实际上只是这张表没被指标读。让两种情形走不同入口，就不会混淆。
+     *
+     * @param metrics 本次查询要读这张表的指标。**不会为空**
+     */
+    default RowScope rowScope(Principal principal, SemanticModel model, Dataset dataset,
+                              MetricContext metrics) {
+        return rowScope(principal, model, dataset);
+    }
+
+    /**
+     * 本次查询里读某张表的指标。
+     *
+     * @param metrics       指标名。不可变
+     * @param definitions   指标定义，按名字可查。策略可能需要看表达式或可加性
+     */
+    record MetricContext(List<String> metrics, Map<String, Metric> definitions) {
+
+        public MetricContext {
+            metrics = metrics == null ? List.of() : List.copyOf(metrics);
+            definitions = definitions == null ? Map.of() : Map.copyOf(definitions);
+        }
+
+        public static MetricContext empty() {
+            return new MetricContext(List.of(), Map.of());
+        }
+
+        /** 本次查询是否包含某个指标。 */
+        public boolean has(String metricName) {
+            return metrics.contains(metricName);
+        }
+    }
 
     /**
      * 哪些列需要脱敏（渲染成 NULL）。

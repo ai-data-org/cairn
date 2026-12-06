@@ -54,12 +54,18 @@ class AccessPolicyTest {
                   - name: amount
                     expression: {sql: amount}
                     datatype: Decimal
+                  - name: cost
+                    expression: {sql: cost}
+                    datatype: Decimal
                   - name: secret_note
                     expression: {sql: secret_note}
                     datatype: String
                 metrics:
                   - name: revenue
                     expression: {sql: SUM(amount)}
+                    datatype: Decimal
+                  - name: margin
+                    expression: {sql: SUM(amount) - SUM(cost)}
                     datatype: Decimal
                   - name: secret_total
                     expression: {sql: COUNT(secret_note)}
@@ -76,12 +82,29 @@ class AccessPolicyTest {
                   - name: phone
                     expression: {sql: phone}
                     datatype: String
+              # 只提供维度、没有任何指标读它的表 —— 用来验「没有指标上下文时
+              # 走按表的那个重载」
+              - name: calendar
+                source: dim_calendar
+                primary_key: [id]
+                fields:
+                  - name: id
+                    expression: {sql: id}
+                  - name: fiscal_month
+                    expression: {sql: fiscal_month}
+                    datatype: String
             relationships:
               - name: order_to_customer
                 from: orders
                 to: customers
                 from_columns: [customer_id]
                 to_columns: [customer_id]
+                cardinality: ManyToOne
+              - name: order_to_calendar
+                from: orders
+                to: calendar
+                from_columns: [order_id]
+                to_columns: [id]
                 cardinality: ManyToOne
             """;
 
@@ -561,6 +584,223 @@ class AccessPolicyTest {
             assertThat(r).isInstanceOf(CompileResult.Rejected.class);
             assertThat(((CompileResult.Rejected) r).primaryReason())
                     .isEqualTo(RejectionReason.POLICY_MISCONFIGURED);
+        }
+    }
+
+    @Nested
+    @DisplayName("行级：按指标收窄")
+    class PerMetricScope {
+
+        /**
+         * 一个真实的业务规则：营收对所有人开放，毛利只对华东开放。
+         * 两者都读 orders 表 —— 按表的粒度做不到。
+         */
+        private AccessPolicy marginOnlyEast() {
+            List<String> calls = new java.util.ArrayList<>();
+            return new MarginPolicy(calls);
+        }
+
+        /** 记录调用过哪个入口，用来断言「只提供维度的表不走上下文重载」。 */
+        private static final class MarginPolicy implements AccessPolicy {
+            private final List<String> calls;
+
+            MarginPolicy(List<String> calls) {
+                this.calls = calls;
+            }
+
+            @Override
+            public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                return Verdict.ALLOW;
+            }
+
+            @Override
+            public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                return Verdict.ALLOW;
+            }
+
+            @Override
+            public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                calls.add("table:" + d.name());
+                return new RowScope.Unrestricted();
+            }
+
+            @Override
+            public RowScope rowScope(Principal p, SemanticModel m, Dataset d,
+                                     MetricContext ctx) {
+                calls.add("metric:" + d.name() + "=" + ctx.metrics());
+                if (d.name().equals("orders") && ctx.has("margin")) {
+                    return new RowScope.Restricted(List.of(new Filter(
+                            "orders.customer_id", Filter.Operator.GT,
+                            Filter.Value.number(0))));
+                }
+                return new RowScope.Unrestricted();
+            }
+        }
+
+        @Test
+        @DisplayName("revenue 不受限，margin 被收窄 —— 同一张表、不同指标")
+        void narrowsOnlyForSensitiveMetric() {
+            var revenue = (CompileResult.Compiled) Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, marginOnlyEast(), eastUser());
+
+            var margin = (CompileResult.Compiled) Cairn.compile(model(),
+                    MetricQuery.of(List.of("margin"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, marginOnlyEast(), eastUser());
+
+            assertThat(revenue.sql()).as("revenue 不该被毛利规则牵连")
+                    .doesNotContain("customer_id");
+            assertThat(margin.sql()).as("margin 必须带上收窄条件")
+                    .contains("customer_id");
+        }
+
+        @Test
+        @DisplayName("同一查询里既有 revenue 又有 margin → 两个指标都满足，取严")
+        void bothMetricsInOneQueryTakesStrict() {
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue", "margin"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, marginOnlyEast(), eastUser());
+
+            var compiled = (CompileResult.Compiled) r;
+            assertThat(compiled.sql())
+                    .as("查询里含 margin，就必须按 margin 的规则收窄")
+                    .contains("customer_id");
+        }
+
+        @Test
+        @DisplayName("上下文里带的是「读这张表的指标」，不是全部指标")
+        void contextOnlyContainsMetricsReadingThatTable() {
+            var calls = new java.util.ArrayList<String>();
+            var policy = new MarginPolicy(calls);
+
+            Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, policy, eastUser());
+
+            assertThat(calls)
+                    .as("orders 上只有 revenue 读它；customers/calendar 上没有指标")
+                    .contains("metric:orders=[revenue]");
+        }
+
+        @Test
+        @DisplayName("只提供维度的表走按表的旧入口，不收到空上下文")
+        void dimensionOnlyTableUsesLegacyEntry() {
+            var calls = new java.util.ArrayList<String>();
+            var policy = new MarginPolicy(calls);
+
+            // 按 calendar.fiscal_month 分组：calendar 只提供维度
+            Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("calendar.fiscal_month")),
+                    SqlDialect.POSTGRESQL, policy, eastUser());
+
+            assertThat(calls)
+                    .as("calendar 没有指标读它，必须走 table: 入口")
+                    .contains("table:calendar");
+            assertThat(calls)
+                    .as("calendar 不该收到空上下文 —— 那会被误读成「没有敏感指标」")
+                    .noneMatch(c -> c.startsWith("metric:calendar"));
+        }
+
+        @Test
+        @DisplayName("不覆写带上下文的重载 → 自动回落到按表的方法，行为不变")
+        void defaultDelegatesToTableLevel() {
+            // 只实现按表的方法（现有策略都是这样）——
+            // 带上下文的重载应当等价于它，旧接入方零改动
+            AccessPolicy legacy = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return d.name().equals("orders")
+                            ? new RowScope.Restricted(List.of(new Filter(
+                                    "orders.customer_id", Filter.Operator.GT,
+                                    Filter.Value.number(0))))
+                            : new RowScope.Unrestricted();
+                }
+            };
+
+            var r = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, legacy, eastUser());
+
+            assertThat(((CompileResult.Compiled) r).sql()).contains("customer_id");
+        }
+
+        @Test
+        @DisplayName("策略按指标返回 Denied → 该查询被拒")
+        void deniedForSpecificMetric() {
+            AccessPolicy denyMargin = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Unrestricted();
+                }
+
+                @Override
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d,
+                                         MetricContext ctx) {
+                    return ctx.has("margin") ? new RowScope.Denied() : new RowScope.Unrestricted();
+                }
+            };
+
+            var margin = Cairn.compile(model(),
+                    MetricQuery.of(List.of("margin"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, denyMargin, eastUser());
+            assertThat(margin).isInstanceOf(CompileResult.Rejected.class);
+            assertThat(((CompileResult.Rejected) margin).primaryReason())
+                    .isEqualTo(RejectionReason.ROW_SCOPE_DENIED);
+
+            var revenue = Cairn.compile(model(),
+                    MetricQuery.of(List.of("revenue"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, denyMargin, eastUser());
+            assertThat(revenue).as("只禁 margin，不该影响 revenue")
+                    .isInstanceOf(CompileResult.Compiled.class);
+        }
+
+        @Test
+        @DisplayName("MetricContext 的 has/definitions 能被策略用来做判断")
+        void contextExposesDefinitions() {
+            var seen = new java.util.ArrayList<String>();
+            AccessPolicy byExpression = new AccessPolicy() {
+                public Verdict canUseMetric(Principal p, SemanticModel m, Metric x) {
+                    return Verdict.ALLOW;
+                }
+
+                public Verdict canUseDataset(Principal p, SemanticModel m, Dataset d) {
+                    return Verdict.ALLOW;
+                }
+
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d) {
+                    return new RowScope.Unrestricted();
+                }
+
+                @Override
+                public RowScope rowScope(Principal p, SemanticModel m, Dataset d,
+                                         MetricContext ctx) {
+                    for (String name : ctx.metrics()) {
+                        seen.add(name + " => " + ctx.definitions().get(name).expression());
+                    }
+                    return new RowScope.Unrestricted();
+                }
+            };
+
+            Cairn.compile(model(),
+                    MetricQuery.of(List.of("margin"), List.of("orders.order_id")),
+                    SqlDialect.POSTGRESQL, byExpression, eastUser());
+
+            assertThat(seen).anyMatch(s -> s.startsWith("margin =>")
+                    && s.contains("SUM"));
         }
     }
 }

@@ -303,13 +303,23 @@ public final class Cairn {
         //
         // 注意：这里**只收集作用域与脱敏信息，不做拒绝判断**（Denied 稍后按
         // 实际触及的表判定）。见下方「为什么 Denied 不能在全集上判」。
+        //
+        // 传指标上下文：同一张表上不同指标的可见范围可以不同（例如
+        // revenue 对所有人、margin 只对华东）。读这张表的指标由表达式里的
+        // 引用算出 —— 见 {@link #metricsReading}。
         Set<String> touched = new LinkedHashSet<>(model.datasets().keySet());
         for (String ds : touched) {
             Dataset d = model.datasets().get(ds);
             if (d == null) {
                 continue;
             }
-            RowScope scope = policy.rowScope(who, model, d);
+            // 有指标读这张表 → 走带上下文的重载；没有（只提供维度）→ 走按表的重载。
+            // 分开调用是刻意的：空 metrics 若也走上下文入口，策略容易误读成
+            // 「本次查询没有敏感指标」。见 AccessPolicy 的方法注释。
+            AccessPolicy.MetricContext ctx = metricsReading(model, query.metrics(), ds);
+            RowScope scope = ctx.metrics().isEmpty()
+                    ? policy.rowScope(who, model, d)
+                    : policy.rowScope(who, model, d, ctx);
             scopes.put(ds, scope);
             Set<String> m = policy.maskedFields(who, model, d);
             if (m != null && !m.isEmpty()) {
@@ -487,6 +497,50 @@ public final class Cairn {
         var lookup = model.lookupField(f.field());
         return lookup instanceof SemanticModel.FieldLookup.Found found
                 ? found.dataset() : null;
+    }
+
+    /**
+     * 本次查询里读某张表的指标。
+     *
+     * <h2>怎么判定「读这张表」</h2>
+     *
+     * <p>指标可能在表达式里读多张表（model-scoped 的跨表指标），所以不能只看 owner：
+     *
+     * <ul>
+     *   <li>dataset-scoped 指标：owner 就是它读的表</li>
+     *   <li>model-scoped 指标：看表达式里出现了哪些 {@code dataset.} 前缀
+     *       （{@link com.cairn.spec.model.ExpressionInspector#referencedDatasets}）。
+     *       两边都算 —— 宁可多算一个指标进上下文，让策略更保守</li>
+     * </ul>
+     *
+     * <p>返回空表示**没有指标读这张表**（它只提供维度）。那时策略应当
+     * 走不带上下文的那个重载 —— 默认实现就是这么委托的。
+     */
+    private static AccessPolicy.MetricContext metricsReading(SemanticModel model,
+                                                             List<String> metricNames,
+                                                             String dataset) {
+        List<String> names = new ArrayList<>();
+        java.util.Map<String, Metric> defs = new java.util.LinkedHashMap<>();
+        for (String name : metricNames) {
+            Metric m = model.metric(name).orElse(null);
+            if (m == null) {
+                // 指标不存在时 checkAccess 已经记过拒绝，这里不重复报
+                continue;
+            }
+            boolean reads;
+            if (m.isDatasetScoped()) {
+                reads = dataset.equals(m.owner());
+            } else {
+                reads = com.cairn.spec.model.ExpressionInspector
+                        .referencedDatasets(m.expression(), model.datasets().keySet())
+                        .contains(dataset);
+            }
+            if (reads) {
+                names.add(name);
+                defs.put(name, m);
+            }
+        }
+        return new AccessPolicy.MetricContext(names, defs);
     }
 
     /**
