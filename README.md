@@ -208,13 +208,18 @@ curl -X POST localhost:8080/compile \
 返回 `{"status":"compiled","sql":...,"params":[...]}` 或
 `{"status":"rejected","reason":...,"diagnostics":[...],"alternatives":[...]}`。
 
-**差分测试**在真实 MySQL 上跑，把生成的 SQL 与手写的正确 SQL 对照：
+**差分测试**在真实 MySQL / PostgreSQL 上跑，把生成的 SQL 与手写的正确 SQL 对照：
 
 ```bash
-mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
+mvn verify   # 跑测试 + 覆盖率门禁。没有真库时差分测试自动跳过并打印原因
+mvn test     # 只跑测试，不查覆盖率
 ```
 
-可用 `-Dcairn.test.jdbc=... -Dcairn.test.user=... -Dcairn.test.password=...` 覆盖连接。
+连接参数用 `-Dcairn.test.mysql.jdbc=...` / `-Dcairn.test.pg.jdbc=...` 覆盖，
+见 [docs/local-dev.md](docs/local-dev.md)。
+
+CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没被跳过** ——
+「绿着什么都没验」是这里要防的事（ADR-0017）。
 
 需要 Java 21。首次运行会自动编译。
 
@@ -234,6 +239,7 @@ mvn test   # 没有 MySQL 时这组自动跳过，并打印原因
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
+- [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
 
 ## 本体层
 

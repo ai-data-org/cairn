@@ -145,8 +145,46 @@
             <phase>test</phase>
             <goals><goal>report</goal></goals>
           </execution>
+          <!--
+            覆盖率门禁。见 ADR-0001：正确性是这个项目的卖点，测试是唯一证据 ——
+            没有门禁的「80% 目标」只是注释。
+
+            阈值按模块分别设，不是统一 80%：
+              - ontology 纯计算，能给 75%
+              - spec 是内核，70%
+              - runtime / exec / mcp 有大量 IO 编排与入口代码（main、启动、
+                进程生命周期），这些行天然难测，60~65%
+            统一 80% 的结果要么是虚设（大家往 pom 里加 exclude），
+            要么逼出一堆断言覆盖率而非行为的测试。
+
+            数字要往上抬时可以抬 —— 抬之前先看是不是真的补了行为测试。
+          -->
+          <execution>
+            <id>check</id>
+            <phase>verify</phase>
+            <goals><goal>check</goal></goals>
+            <configuration>
+              <rules>
+                <rule>
+                  <element>BUNDLE</element>
+                  <limits>
+                    <limit>
+                      <counter>LINE</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.line.coverage}</minimum>
+                    </limit>
+                  </limits>
+                </rule>
+              </rules>
+            </configuration>
+          </execution>
         </executions>
       </plugin>
     </plugins>
   </build>
+
+  <!--
+    各模块的覆盖率阈值。子模块引用的属性在后代里覆盖。
+    放在 profiling 之外，随构建生效。
+  -->
 </project>

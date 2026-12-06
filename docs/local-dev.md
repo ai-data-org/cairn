@@ -52,3 +52,22 @@ docker run -d --name cairn-pg -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgre
 
 连不上的库会**整组跳过**并打印原因，不会假装通过。两个库都没起时
 `cairn-exec` 一个测试都不跑，但会明确告诉你为什么。
+
+## CI
+
+`.github/workflows/ci.yml` 在 push / PR 时跑 `mvn verify`，
+起 MySQL 8.4 与 PostgreSQL 17 的 service container，让差分测试真跑。
+
+它比本地多做两件事：
+
+1. **覆盖率门禁**（`mvn verify`，不是 `mvn test`）—— 见 ADR-0017
+2. **检查差分测试没被跳过**：库在 CI 里一定在，若还是跳过说明连接配置坏了。
+   只查依赖真库的四个类，Doris 例外（见下）
+
+Doris 不进 CI：集群要 `--privileged` 改内核参数、跑 8–15 分钟、
+失败多半是环境问题。合并涉及方言渲染的改动前，本地跑一次：
+
+```bash
+./bin/doris-up.sh
+mvn -pl cairn-exec test
+```

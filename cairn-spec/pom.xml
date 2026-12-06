@@ -14,6 +14,11 @@
   <name>Cairn :: Spec</name>
   <description>Ossie 模型装载、语义图、查询编译、方言 SQL 生成。纯库，不依赖 Web 框架。</description>
 
+  <properties>
+    <!-- 覆盖率门禁，见根 pom 的 jacoco check 与 ADR-0001。按模块设定，理由见根 pom。 -->
+    <jacoco.line.coverage>0.70</jacoco.line.coverage>
+  </properties>
+
   <dependencies>
     <!--
       只加 slf4j-api，不加实现。

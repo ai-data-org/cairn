@@ -11,6 +11,11 @@
   <artifactId>cairn-ontology</artifactId>
   <name>Cairn :: Ontology</name>
   <description>Ossie 本体层推理：子类型闭包、约束求值、派生关系。不生成 SQL。</description>
+  <properties>
+    <!-- 覆盖率门禁，见根 pom 的 jacoco check 与 ADR-0001。按模块设定，理由见根 pom。 -->
+    <jacoco.line.coverage>0.75</jacoco.line.coverage>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>com.cairn</groupId>

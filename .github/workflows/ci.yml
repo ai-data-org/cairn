@@ -1,0 +1,153 @@
+name: CI
+
+# 为什么要有这个文件：
+#
+# 项目的全部卖点是「只输出可证明正确的数字」，而证明靠差分测试 ——
+# 在**真库**上把手写 SQL 与 Cairn 生成的 SQL 结果对照（ADR-0005）。
+# 在本机跑意味着「谁的机器上 MySQL 没起就跳过」，那等于自适应跳过
+# 最关键的验证。CI 里起真库，让差分测试真正执行。
+#
+# Doris 暂时不上：单机集群要 --privileged + 改内核参数，跑 8~15 分钟，
+# 而且失败常常是环境问题而非语义问题。本地用 bin/doris-up.sh 跑。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # 同一分支的新推送取消旧的运行 —— 差分测试要真库，别让队列堆起来
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build & test (MySQL + PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: cairn_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # 测试默认连 5433（见 docs/local-dev.md，避免与本机 PG 冲突）
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build, test, verify coverage gates
+        # verify 而不是 test：覆盖率门禁绑在 verify 阶段（见根 pom 的 jacoco check）。
+        # 用 test 的话门禁不会执行 —— 那就变成了「配了但没用」。
+        run: >
+          mvn -B -ntp verify
+          -Dcairn.test.mysql.jdbc='jdbc:mysql://127.0.0.1:3306/cairn_test?allowPublicKeyRetrieval=true&useSSL=false'
+          -Dcairn.test.mysql.user=root
+          -Dcairn.test.mysql.password=root
+          -Dcairn.test.pg.jdbc='jdbc:postgresql://127.0.0.1:5433/postgres'
+          -Dcairn.test.pg.user=postgres
+          -Dcairn.test.pg.password=postgres
+
+      - name: Fail if differential tests were skipped
+        # 差分测试连不上库时用 assumeTrue 跳过并打印原因。CI 里库一定在，
+        # 如果还是跳过了，说明配置或连接有问题 —— 不能让它「绿着跳过」。
+        #
+        # 只查**依赖真库的那几个类**，不查全局：Doris 没起，它的用例本来就会跳过。
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          # 这几个类必须真跑 —— 它们都依赖 MySQL / PostgreSQL
+          must_run = [
+              "DifferentialTest",
+              "PathPlanningTest",
+              "CompositeKeyTest",
+              "SelfJoinTest",
+          ]
+          reports = glob.glob("cairn-exec/target/surefire-reports/TEST-*.xml")
+          if not reports:
+              print("::error::cairn-exec 没有测试报告，测试可能根本没跑")
+              sys.exit(1)
+
+          seen, bad = set(), []
+          for f in reports:
+              root = ET.parse(f).getroot()
+              # surefire 的 XML 根节点是 <testsuite>，name 形如 com.cairn.exec.DifferentialTest
+              cls = (root.get("name") or "").split(".")[-1].split("$")[0]
+              if cls not in must_run:
+                  continue
+              seen.add(cls)
+              run = int(root.get("tests", 0))
+              skipped = int(root.get("skipped", 0))
+              # 一个类里 MySQL/PG/Doris 三组用例：至少要有非 Doris 的跑过
+              print(f"{cls}: run={run} skipped={skipped}")
+              if run == 0:
+                  bad.append(f"{cls}: 0 个用例")
+              elif skipped >= run:
+                  bad.append(f"{cls}: 全部 {run} 个被跳过")
+
+          # 类整个没出现也要报 —— 否则重命名后会「永远绿」
+          for cls in must_run:
+              if cls not in seen:
+                  bad.append(f"{cls}: 报告里找不到这个类")
+
+          if bad:
+              for b in bad:
+                  print(f"::error::{b}")
+              print("::error::真库差分测试没有执行 —— MySQL/PostgreSQL 的连接配置有问题")
+              sys.exit(1)
+          print("差分测试确实在真库上跑过了")
+          PY
+
+      - name: Console type-check & build
+        # 前端产物不进版本库（见 .gitignore），但类型错误必须拦在合并前
+        working-directory: cairn-console
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '*/target/surefire-reports/**'
+          retention-days: 7
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: '*/target/site/jacoco/**'
+          retention-days: 14

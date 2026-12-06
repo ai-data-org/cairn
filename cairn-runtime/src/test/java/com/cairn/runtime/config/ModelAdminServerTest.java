@@ -1,0 +1,366 @@
+package com.cairn.runtime.config;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 配置管理端点的端到端测试：**真起 HTTP 服务**，用 HttpClient 打。
+ *
+ * <h2>为什么值得真起服务</h2>
+ *
+ * <p>这个端点有 2599 行、此前 0 覆盖。里面最容易错的不是业务逻辑
+ * （那部分 {@link ModelStoreTest} 覆盖了），而是**协议层**：
+ *
+ * <ul>
+ *   <li>哪个方法 + 哪个路径落到哪个分支</li>
+ *   <li>状态码：404 / 405 / 409 / 400 分别对应什么情况</li>
+ *   <li>乐观锁冲突返回 409 而不是 500</li>
+ *   <li>预览**不返回数据**（ADR-0010）</li>
+ * </ul>
+ *
+ * <p>这些只有走一遍 HTTP 才能验到。用 H2 内存库起真栈，比 mock
+ * 更接近生产 —— 而 mocks 在这里验证不了「路由对不对」。
+ */
+@DisplayName("配置管理端点")
+class ModelAdminServerTest {
+
+    private static final String MODEL = """
+            version: "0.3.0.dev0"
+            name: m
+            datasets:
+              - name: orders
+                source: dw.orders
+                primary_key: [id]
+                fields:
+                  - name: id
+                    expression: {sql: id}
+                  - name: region
+                    expression: {sql: region}
+                    datatype: String
+                  - name: amount
+                    expression: {sql: amount}
+                    datatype: Decimal
+                metrics:
+                  - name: revenue
+                    expression: {sql: SUM(amount)}
+                    datatype: Decimal
+            """;
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private Connection conn;
+    private ModelStore store;
+    private ModelAdminServer admin;
+    private final HttpClient http = HttpClient.newHttpClient();
+    private String base;
+
+    @BeforeEach
+    void start() throws Exception {
+        conn = DriverManager.getConnection(
+                "jdbc:h2:mem:admin" + System.nanoTime()
+                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
+        store = new ModelStore(conn);
+        store.ensureSchema();
+        // 端口 0 让系统分配，避免与其他测试冲突
+        admin = ModelAdminServer.start(0, store, null, "mysql");
+        base = "http://127.0.0.1:" + admin.port();
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        admin.stop();
+        conn.close();
+    }
+
+    // ── HTTP 辅助 ──
+
+    private HttpResponse<String> get(String path) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private HttpResponse<String> post(String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Content-Type", "application/json");
+        var req = body == null ? b.POST(HttpRequest.BodyPublishers.noBody())
+                : b.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        return http.send(req.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private HttpResponse<String> put(String path, String body) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base + path))
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private JsonNode json(HttpResponse<String> r) throws Exception {
+        return JSON.readTree(r.body());
+    }
+
+    @Nested
+    @DisplayName("基础路由")
+    class Routing {
+
+        @Test
+        @DisplayName("/admin/meta 返回方言")
+        void meta() throws Exception {
+            var r = get("/admin/meta");
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("dialect").asText()).isEqualTo("mysql");
+        }
+
+        @Test
+        @DisplayName("GET /admin/models 列出初始的 default 模型")
+        void listModels() throws Exception {
+            var r = get("/admin/models");
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(r.body()).contains("default");
+        }
+
+        @Test
+        @DisplayName("方法不对返回 405，而不是静默当 GET 处理")
+        void wrongMethod() throws Exception {
+            var r = http.send(HttpRequest.newBuilder(URI.create(base + "/admin/meta"))
+                            .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+            assertThat(r.statusCode()).isEqualTo(405);
+        }
+
+        @Test
+        @DisplayName("未知路径返回 404")
+        void unknownPath() throws Exception {
+            assertThat(get("/admin/nope").statusCode()).isEqualTo(404);
+        }
+    }
+
+    @Nested
+    @DisplayName("建模型 → 建草稿 → 编辑 → 预览 → 发布")
+    class Lifecycle {
+
+        /** 建草稿后的句柄：id 与当前 rev。**rev 必须跟踪** —— 每次写都会变。 */
+        private record Draft(long id, int rev) {
+        }
+
+        /** 建一个新模型并返回它第一个草稿。 */
+        private Draft newDraft(String name) throws Exception {
+            var created = post("/admin/models",
+                    "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).isEqualTo(201);
+            // 建草稿需要初始 doc；乐观锁字段叫 rev（不是 expectedRev）
+            String seed = "version: \"0.3.0.dev0\"\nname: " + name
+                    + "\ndatasets:\n  - name: seed\n    source: dw.seed\n"
+                    + "    primary_key: [id]\n    fields:\n      - name: id\n"
+                    + "        expression: {sql: id}\n";
+            var seedBody = JSON.createObjectNode().put("doc", seed);
+            var versions = post("/admin/models/" + name + "/versions", seedBody.toString());
+            assertThat(versions.statusCode()).as("建草稿失败：%s", versions.body())
+                    .isEqualTo(201);
+            var vj = json(versions);
+            return new Draft(vj.get("id").asLong(), vj.get("rev").asInt());
+        }
+
+        /** 把草稿内容替换成给定模型，返回新 rev。 */
+        private int write(Draft d, String doc) throws Exception {
+            var body = JSON.createObjectNode()
+                    .put("doc", doc)
+                    .put("rev", d.rev());
+            var r = put("/admin/versions/" + d.id(), body.toString());
+            assertThat(r.statusCode()).as("更新草稿失败：%s", r.body()).isEqualTo(200);
+            return json(r).get("rev").asInt();
+        }
+
+        @Test
+        @DisplayName("完整流程：草稿 → 编辑 → 预览出 SQL → 发布后才有已发布版本")
+        void fullFlow() throws Exception {
+            var draft = newDraft("sales");
+            write(draft, MODEL);
+
+            // 预览：编译成 SQL，但**没有数据**
+            var preview = post("/admin/versions/" + draft.id() + "/preview",
+                    "{\"metrics\":[\"revenue\"],\"groupBy\":[\"orders.region\"]}");
+            assertThat(preview.statusCode()).isEqualTo(200);
+            var pj = json(preview);
+            assertThat(pj.get("draft").asBoolean()).isTrue();
+            assertThat(pj.get("status").asText()).isEqualTo("compiled");
+            assertThat(pj.get("sql").asText()).contains("SELECT");
+            assertThat(pj.has("rows"))
+                    .as("草稿预览绝不能返回数据 —— 见 ADR-0010")
+                    .isFalse();
+
+            // 发布
+            var published = post("/admin/versions/" + draft.id() + "/publish", null);
+            assertThat(published.statusCode()).isEqualTo(200);
+
+            var versions = get("/admin/models/sales/versions");
+            assertThat(json(versions).toString()).contains("PUBLISHED");
+        }
+
+        @Test
+        @DisplayName("乐观锁冲突返回 409，不是 500")
+        void optimisticLockConflict() throws Exception {
+            var draft = newDraft("lock");
+            int rev = write(draft, MODEL);
+
+            // 用已经过期的 rev 再写一次
+            var body = JSON.createObjectNode().put("doc", MODEL).put("rev", rev - 1);
+            var r = put("/admin/versions/" + draft.id(), body.toString());
+
+            assertThat(r.statusCode()).isEqualTo(409);
+        }
+
+        @Test
+        @DisplayName("体检能指出缺基数的关系，而不是笼统说「有问题」")
+        void lintFindsProblems() throws Exception {
+            var draft = newDraft("lintme");
+            String bad = """
+                    version: "0.3.0.dev0"
+                    name: bad
+                    datasets:
+                      - name: a
+                        source: dw.a
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                      - name: b
+                        source: dw.b
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                      - name: c
+                        source: dw.c
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                    relationships:
+                      - name: a_b
+                        from: a
+                        to: b
+                        from_columns: [id]
+                        to_columns: [id]
+                        cardinality: MANY_TO_ONE
+                      - name: b_c
+                        from: b
+                        to: c
+                        from_columns: [id]
+                        to_columns: [id]
+                    """;
+            write(draft, bad);
+
+            var lint = post("/admin/versions/" + draft.id() + "/lint", null);
+
+            assertThat(lint.statusCode()).isEqualTo(200);
+            var lj = json(lint);
+            assertThat(lj.get("ok").asBoolean()).isFalse();
+            assertThat(lj.get("findings").toString()).contains("b_c");
+        }
+
+        @Test
+        @DisplayName("加载不了的空模型连保存都过不去 —— 坏东西进不了库")
+        void invalidModelRejectedAtSave() throws Exception {
+            var draft = newDraft("broken");
+
+            var body = JSON.createObjectNode()
+                    .put("doc", "version: \"0.3.0.dev0\"\nname: broken\n")
+                    .put("rev", draft.rev());
+            var r = put("/admin/versions/" + draft.id(), body.toString());
+
+            assertThat(r.statusCode()).isEqualTo(400);
+            assertThat(r.body()).contains("datasets 不能为空");
+        }
+
+        @Test
+        @DisplayName("不存在的版本返回 404")
+        void missingVersion() throws Exception {
+            assertThat(get("/admin/versions/99999").statusCode()).isEqualTo(404);
+        }
+
+        @Test
+        @DisplayName("未经预览直接发布也可以 —— 预览不是发布的前置条件")
+        void publishWithoutPreview() throws Exception {
+            var draft = newDraft("direct");
+            write(draft, MODEL);
+
+            assertThat(post("/admin/versions/" + draft.id() + "/publish", null).statusCode())
+                    .isEqualTo(200);
+        }
+    }
+
+    @Nested
+    @DisplayName("本体端点")
+    class Ontology {
+
+        private static final String ONTOLOGY = """
+                ontology:
+                  - {concept: Dept, type: EntityType}
+                  - {concept: TechDept, type: EntityType, extends: [Dept]}
+                """;
+
+        @Test
+        @DisplayName("建本体 → 建草稿 → 发布 → 概念树可查")
+        void flow() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"org\",\"description\":\"t\"}");
+
+            String seed = "ontology:\n  - {concept: Root, type: EntityType}\n";
+            var seedBody = JSON.createObjectNode().put("doc", seed);
+            var draft = post("/admin/ontologies/org/versions", seedBody.toString());
+            assertThat(draft.statusCode()).as("建本体草稿失败：%s", draft.body()).isEqualTo(201);
+            long id = json(draft).get("id").asLong();
+            int rev = json(draft).get("rev").asInt();
+
+            var body = JSON.createObjectNode().put("doc", ONTOLOGY).put("rev", rev);
+            assertThat(put("/admin/ontology-versions/" + id, body.toString()).statusCode())
+                    .isEqualTo(200);
+
+            assertThat(post("/admin/ontology-versions/" + id + "/publish", null).statusCode())
+                    .isEqualTo(200);
+
+            var concepts = get("/admin/concepts");
+            assertThat(concepts.statusCode()).isEqualTo(200);
+            assertThat(concepts.body()).contains("TechDept");
+        }
+
+        @Test
+        @DisplayName("循环的 extends 被拒绝，不会死循环")
+        void cycleRejected() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"cyc\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Root, type: EntityType}\n";
+            var seedBody = JSON.createObjectNode().put("doc", seed);
+            long id = json(post("/admin/ontologies/cyc/versions", seedBody.toString()))
+                    .get("id").asLong();
+
+            String cyclic = """
+                    ontology:
+                      - {concept: A, type: EntityType, extends: [B]}
+                      - {concept: B, type: EntityType, extends: [A]}
+                    """;
+            // 草稿已有种子内容，rev 不是 0 —— 从刚建好的草稿里读
+            int seedRev = json(get("/admin/ontology-versions/" + id)).get("rev").asInt();
+            var body = JSON.createObjectNode().put("doc", cyclic).put("rev", seedRev);
+            var r = put("/admin/ontology-versions/" + id, body.toString());
+
+            assertThat(r.statusCode()).isGreaterThanOrEqualTo(400);
+        }
+    }
+}

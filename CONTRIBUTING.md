@@ -5,11 +5,22 @@
 需要 Java 21。
 
 ```bash
-mvn -q test          # 全部测试
+mvn verify               # 全部测试 + 覆盖率门禁（提交前跑这个）
+mvn test                 # 只跑测试，不查覆盖率
 mvn -pl cairn-spec test  # 只测编译内核
 ```
 
-覆盖率报告在 `*/target/site/jacoco/index.html`。
+**`mvn test` 不会查覆盖率。** 门禁绑在 `verify` 阶段（ADR-0017），
+所以提交前用 `mvn verify`。覆盖率报告在 `*/target/site/jacoco/index.html`。
+
+覆盖率阈值按模块设、不统一 80%，理由见 ADR-0017。抬阈值时先确认真补了
+行为测试，而不是加 exclude。
+
+## 差分测试需要真库
+
+`cairn-exec` 的差分测试跑真库，本地没起库时会跳过（打印原因）。
+CI 里起 MySQL 与 PostgreSQL 的 service container，并且**检查它们没被跳过** ——
+「绿着什么都没验」是这里要防的事。详见 [docs/local-dev.md](docs/local-dev.md)。
 
 ## 最重要的约定
 

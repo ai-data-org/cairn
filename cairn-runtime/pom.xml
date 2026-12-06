@@ -14,6 +14,11 @@
     HTTP 服务层。只依赖 JDK 自带的 com.sun.net.httpserver ——
     不需要 Spring。接入方若要嵌进自己的应用，直接调 Cairn.compile 即可。
   </description>
+  <properties>
+    <!-- 覆盖率门禁，见根 pom 的 jacoco check 与 ADR-0001。按模块设定，理由见根 pom。 -->
+    <jacoco.line.coverage>0.60</jacoco.line.coverage>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>com.cairn</groupId>
