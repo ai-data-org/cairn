@@ -455,6 +455,42 @@ public final class ModelAdminServer {
         JsonNode body = readBody(ex);
         String by = textOr(body, "by", "anonymous");
         String note = textOr(body, "note", null);
+        // 发布前拦「概念归属指向本体里不存在的概念」。
+        //
+        // 这类配置不会报错：编译期闭包展开退化成恒等变换，查询照跑，
+        // 只是「筛父概念自动含子类型」悄悄失效。用户拿到「只筛了一个值」的
+        // 结果却以为是整棵子树 —— 正是本项目一直在防的那类失败。
+        //
+        // 放在发布这一步而不是存草稿：草稿可以带着这个错误存在（用户在改），
+        // 但**不能**带着它生效。
+        var version = store.byId(id).orElseThrow(
+                () -> new IllegalArgumentException("版本不存在：" + id));
+        var model = ModelStore.validate(version.doc());
+        // 空本体 = 没有本体，不校验（由 ConceptReferences.dangling 统一处理）
+        var dangling = com.cairn.spec.ossie.ConceptReferences.dangling(
+                model, activeOntology.concepts());
+        if (!dangling.isEmpty()) {
+            ObjectNode out = JSON.createObjectNode();
+            out.put("status", "error");
+            out.put("code", "dangling_concept");
+            out.put("message", "模型里有字段挂在生效本体中不存在的概念上。"
+                    + "发布出去后，按这些概念筛选不会展开子类型 —— "
+                    + "查询照常返回，但结果是「只筛了这一个值」，不是整棵子树。");
+            ArrayNode arr = out.putArray("fields");
+            for (var r : dangling) {
+                ObjectNode n = arr.addObject();
+                n.put("field", r.name());
+                n.put("concept", model.datasets().get(r.dataset())
+                        .field(r.field()).concept());
+            }
+            ObjectNode hint = out.putObject("hint");
+            hint.put("fix", "先在「本体」里定义这些概念并发布，或把字段的归属"
+                    + "改成本体中已有的概念。");
+            hint.put("bypass", "确实要发布，请先修好概念归属；这不能绕过 —— "
+                    + "绕过等于发布一个会静默出错的模型。");
+            respond(ex, 422, out);
+            return;
+        }
         store.publish(id, by, note);
         var v = store.byId(id).orElseThrow();
         respond(ex, 200, versionBody(v));
@@ -677,7 +713,43 @@ public final class ModelAdminServer {
      * <p>没配本体时返回空数组而非错误：**那是合法状态**，
      * 只是概念归属功能用不了。
      */
-    private void listConcepts(HttpExchange ex) throws IOException {
+    private void listConcepts(HttpExchange ex) throws IOException, SQLException {
+        // 引用计数：把当前**所有已发布模型**里声明了各概念的字段扫一遍。
+        //
+        // 为什么不在发布时存一张引用表：那样要维护一致性（模型回滚、
+        // 本体回滚、并发发布），而这里是一次全表扫描能算出来的事。
+        // 模型数量是个位数到几十个，发布版本各一份，成本可接受。
+        //
+        // 用「已发布」而不是「全部版本」：草稿里的归属还没生效，
+        // 把它算进引用数会让用户以为删概念会破坏已经在用的东西。
+        var counts = new java.util.LinkedHashMap<String, Integer>();
+        var refsByConcept = new java.util.LinkedHashMap<String,
+                java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>();
+        var danglingCount = 0;
+        for (var summary : store.listModels()) {
+            var published = store.published(summary.id()).orElse(null);
+            if (published == null) {
+                continue;
+            }
+            SemanticModel m;
+            try {
+                m = ModelStore.validate(published.doc());
+            } catch (IllegalArgumentException e) {
+                // 库里的已发布版本坏了（手改过）—— 不影响这页的其它内容
+                log.warn("模型「{}」的已发布版本无法解析，跳过引用统计：{}",
+                        summary.name(), e.getMessage());
+                continue;
+            }
+            var byConcept = com.cairn.spec.ossie.ConceptReferences.byConcept(m);
+            for (var e : byConcept.entrySet()) {
+                counts.merge(e.getKey(), e.getValue().size(), Integer::sum);
+                refsByConcept.computeIfAbsent(e.getKey(), k -> new java.util.ArrayList<>())
+                        .addAll(e.getValue());
+            }
+            danglingCount += com.cairn.spec.ossie.ConceptReferences
+                    .dangling(m, activeOntology.concepts()).size();
+        }
+
         ObjectNode out = JSON.createObjectNode();
         out.put("ontologyName", activeOntology.name());
         out.put("empty", activeOntology.concepts().isEmpty());
@@ -692,7 +764,16 @@ public final class ModelAdminServer {
             c.children().forEach(children::add);
             ArrayNode requires = n.putArray("requires");
             c.requires().forEach(requires::add);
+            // 引用计数：有多少个已发布模型字段声明了「属于这个概念」
+            n.put("refCount", counts.getOrDefault(c.concept(), 0));
+            ArrayNode refs = n.putArray("refs");
+            for (var r : refsByConcept.getOrDefault(c.concept(), java.util.List.of())) {
+                refs.add(r.name());
+            }
         }
+        // 库里已发布模型里、指向本体中**不存在**的概念的字段数。
+        // 正常应当是 0；非 0 说明有模型发布时本体里还有这个概念，之后被删了。
+        out.put("danglingRefCount", danglingCount);
         respond(ex, 200, out);
     }
 
@@ -813,8 +894,10 @@ public final class ModelAdminServer {
         ObjectNode out = JSON.createObjectNode();
         try {
             var model = ModelStore.validate(v.doc());
-            // 带本体做体检：能查出「字段挂在叶子概念上、闭包永远不展开」这类问题
-            var findings = ModelLint.check(model, activeOntology);
+            // 带本体做体检：能查出「字段挂在叶子概念上」与「概念在本体里不存在」
+            // 两类问题。两个参数都要传 —— 闭包能判「有没有子类型」，
+            // 概念清单能判「存不存在」，缺一个都会漏掉一类。
+            var findings = ModelLint.check(model, activeOntology, activeOntology.concepts());
             out.put("ok", findings.isEmpty());
             ArrayNode arr = out.putArray("findings");
             for (var f : findings) {

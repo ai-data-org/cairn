@@ -1,0 +1,148 @@
+package com.cairn.spec.ossie;
+
+import com.cairn.spec.ir.ConceptClosure;
+import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.Field;
+import com.cairn.spec.model.SemanticModel;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * 概念与模型字段之间的**引用关系** —— 本体看不到模型，这份关系只能扫模型得到。
+ *
+ * <h2>为什么单独一个类</h2>
+ *
+ * <p>概念归属记录在模型上（{@link Field#concept()}，来自
+ * {@code nonportable_extensions}），本体对它一无所知。于是「这个概念被谁用了」
+ * 只能扫模型。散在 UI 与发布流程里各写一遍，迟早会有一处漏扫。
+ *
+ * <p>它有两个消费方，语义不同但算的是同一张表：
+ *
+ * <ul>
+ *   <li><b>配置台</b>要「这个概念有多少字段在用」—— 纯读，用于删除前提示</li>
+ *   <li><b>发布</b>要「模型声明的概念在本体里都存在吗」—— 门禁，不存在就拒</li>
+ * </ul>
+ *
+ * <h2>它不解析本体</h2>
+ *
+ * <p>只回答「模型声明了哪些概念」。这些概念在本体里是否存在，由调用方传
+ * 概念清单或闭包来判断 —— 依赖方向不能让 spec 反过来依赖 ontology。
+ */
+public final class ConceptReferences {
+
+    private ConceptReferences() {
+    }
+
+    /**
+     * 一个字段的概念归属。
+     *
+     * @param dataset 字段所在 dataset
+     * @param field   字段名
+     */
+    public record Reference(String dataset, String field) {
+        /** 给用户看的全名。 */
+        public String name() {
+            return dataset + "." + field;
+        }
+    }
+
+    /**
+     * 模型里所有「字段 → 概念」的归属，按概念名分组（键有序，输出稳定）。
+     *
+     * <p>每个概念下的引用也排序 —— 否则 UI 每次刷新顺序都变。
+     */
+    public static Map<String, List<Reference>> byConcept(SemanticModel model) {
+        Map<String, List<Reference>> out = new TreeMap<>();
+        if (model == null) {
+            return out;
+        }
+        for (Dataset ds : model.datasets().values()) {
+            for (Field f : ds.fields()) {
+                if (!f.hasConcept()) {
+                    continue;
+                }
+                out.computeIfAbsent(f.concept(), k -> new ArrayList<>())
+                        .add(new Reference(ds.name(), f.name()));
+            }
+        }
+        out.replaceAll((k, v) -> v.stream()
+                .sorted(Comparator.comparing(Reference::name))
+                .toList());
+        return out;
+    }
+
+    /** 概念名 → 引用它的字段数。UI 的计数列用它。 */
+    public static Map<String, Integer> counts(SemanticModel model) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        byConcept(model).forEach((concept, refs) -> out.put(concept, refs.size()));
+        return out;
+    }
+
+    /**
+     * 模型声明了、但本体里**不存在**的概念。
+     *
+     * <h2>为什么这必须拦住</h2>
+     *
+     * <p>拼错一个概念名不会有任何报错。编译期 {@code closureOf(未知)} 返回
+     * {@code {自己}}，展开退化成恒等变换 —— 查询照跑，只是「筛父概念自动含
+     * 子类型」悄悄失效。用户拿到「只筛了一个值」的结果，却以为是整棵子树。
+     *
+     * <p>这正是项目一直在防的那类失败：看起来正常的错答案。所以发布时拦。
+     *
+     * @param knownConcepts 本体里**真实存在**的概念名。
+     *                      **不能用 {@code closureOf} 的结果代替** ——
+     *                      窄接口对未知概念返回 {@code {自己}}，与「声明了但没
+     *                      子类型」无法区分，用它判断会永远得出「都存在」。
+     *
+     *                      <p>**传空集视为「没有本体」**，返回空。项目里没有本体
+     *                      与本体为空都用空概念集表示，按空集去比会让「没用本体」
+     *                      变成「所有归属都悬空」。
+     * @return 悬空的引用，按概念名与字段名排序。空表示没有悬空
+     */
+    public static List<Reference> dangling(SemanticModel model, Set<String> knownConcepts) {
+        if (model == null || knownConcepts == null || knownConcepts.isEmpty()) {
+            // 没有本体是**合法状态**：模型可以不用本体。不该因此拒绝发布。
+            return List.of();
+        }
+        List<Reference> out = new ArrayList<>();
+        byConcept(model).forEach((concept, refs) -> {
+            if (!knownConcepts.contains(concept)) {
+                out.addAll(refs);
+            }
+        });
+        out.sort(Comparator.comparing(Reference::name));
+        return out;
+    }
+
+    /**
+     * 模型声明了、但闭包不认识的概念。
+     *
+     * <p><b>已知局限：</b> {@link ConceptClosure} 的窄接口无法区分「未知概念」
+     * 与「已知但无子类型」—— 两者都返回 {@code {自己}}。所以本方法只能
+     * 用「闭包>1」判断「这个概念有子类型」，做不到「这个概念不存在」。
+     *
+     * <p>要检查存在性，用 {@link #dangling(SemanticModel, Set)} 并传概念清单。
+     * 保留这个重载是为了让调用方在只拿到闭包时不至于无从下手 ——
+     * 它返回的是「声明了但没有子类型的字段」，那是另一类提示，不是错误。
+     */
+    public static List<Reference> withoutSubtypes(SemanticModel model,
+                                                  ConceptClosure closure) {
+        if (model == null || closure == null) {
+            return List.of();
+        }
+        List<Reference> out = new ArrayList<>();
+        byConcept(model).forEach((concept, refs) -> {
+            if (closure.closureOf(concept).size() <= 1) {
+                out.addAll(refs);
+            }
+        });
+        out.sort(Comparator.comparing(Reference::name));
+        return out;
+    }
+}

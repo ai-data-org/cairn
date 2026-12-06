@@ -44,10 +44,102 @@ public final class ModelLint {
     ) {}
 
     /**
-     * 体检。返回全部发现,按严重程度排序(会让查询被拒的在前)。
+     * 体检（不检查概念归属）。返回全部发现,按严重程度排序。
+     *
+     * <p>只做与本体无关的检查（关系基数等）。要检查概念归属，
+     * 用 {@link #check(SemanticModel, Set)} 或
+     * {@link #check(SemanticModel, ConceptClosure, Set)}。
      */
     public static List<Finding> check(SemanticModel model) {
-        return check(model, null);
+        List<Finding> findings = new ArrayList<>();
+        findings.addAll(checkRelationshipsAndMetrics(model));
+        return List.copyOf(findings);
+    }
+
+    /**
+     * 体检（带概念清单）。
+     *
+     * @param knownConcepts 本体里**真实存在**的概念名。传 {@code null} 表示
+     *                      没有本体 —— 概念相关的检查整类跳过。
+     *
+     *                      <p><b>不能用闭包代替这个概念清单。</b>
+     *                      {@code ConceptClosure} 对未知概念返回 {@code {自己}}，
+     *                      与「声明了但没有子类型」无法区分。上一版用
+     *                      {@code !closure.closureOf(c).contains(c)} 判断
+     *                      「概念不存在」—— 那个条件恒为 false，所以
+     *                      「概念在本体里不存在」这一类发现**从未真正报出来过**。
+     */
+    public static List<Finding> check(SemanticModel model, Set<String> knownConcepts) {
+        List<Finding> findings = new ArrayList<>();
+
+        if (knownConcepts != null) {
+            // 「概念在本体里不存在」—— 闭包展开永远不触发，筛出来的结果不可信。
+            // 「存在但没有子类型」是另一类提示，需要闭包才能算，
+            // 由 check(model, closure, knownConcepts) 处理。
+            for (var ref : ConceptReferences.byConcept(model).entrySet()) {
+                String concept = ref.getKey();
+                if (knownConcepts.contains(concept)) {
+                    continue;
+                }
+                for (var r : ref.getValue()) {
+                    findings.add(new Finding(
+                            r.name(),
+                            "这个概念归属「" + concept + "」在生效的本体里找不到。"
+                                    + "按它筛选时不会展开，筛出来的结果不可信。",
+                            "先在「本体」里定义 " + concept + " 并发布；"
+                                    + "或者把这个字段的归属改成本体里已有的概念。"));
+                }
+            }
+        }
+
+        findings.addAll(checkRelationshipsAndMetrics(model));
+        return findings;
+    }
+
+    /**
+     * 体检，带闭包（可判断「有没有子类型」）与概念清单（可判断「概念是否存在」）。
+     *
+     * <p>两者缺一不可：
+     * <ul>
+     *   <li>只有闭包 → 分不清「未知概念」与「叶子概念」</li>
+     *   <li>只有清单 → 知道概念存在，不知道它有没有子类型</li>
+     * </ul>
+     *
+     * @param closure       生效本体。{@code null} 表示没有本体，概念检查跳过
+     * @param knownConcepts 本体里真实存在的概念名。{@code null} 表示没有本体
+     */
+    public static List<Finding> check(SemanticModel model,
+                                      com.cairn.spec.ir.ConceptClosure closure,
+                                      Set<String> knownConcepts) {
+        List<Finding> findings = new ArrayList<>();
+
+        if (closure != null && knownConcepts != null) {
+            for (var ref : ConceptReferences.byConcept(model).entrySet()) {
+                String concept = ref.getKey();
+                if (!knownConcepts.contains(concept)) {
+                    for (var r : ref.getValue()) {
+                        findings.add(new Finding(
+                                r.name(),
+                                "这个概念归属「" + concept + "」在生效的本体里找不到。"
+                                        + "按它筛选时不会展开，筛出来的结果不可信。",
+                                "先在「本体」里定义 " + concept + " 并发布；"
+                                        + "或者把这个字段的归属改成本体里已有的概念。"));
+                    }
+                } else if (closure.closureOf(concept).size() <= 1) {
+                    for (var r : ref.getValue()) {
+                        findings.add(new Finding(
+                                r.name(),
+                                "这个概念归属「" + concept + "」没有子类型，按它筛选时不会展开。"
+                                        + "字段通常应当归属到一个有子类型的父概念上。",
+                                "如果本意是「筛父概念时自动含子类型」，把归属改成它的祖先；"
+                                        + "如果它就该是叶子，忽略这条。"));
+                    }
+                }
+            }
+        }
+
+        findings.addAll(checkRelationshipsAndMetrics(model));
+        return findings;
     }
 
     /**
@@ -67,43 +159,41 @@ public final class ModelLint {
      *                它对任何概念都返回 {@code {自己}}，大小恒为 1 —— 于是每个
      *                有归属的字段都会被报成「叶子概念」。没本体时「叶子」这个
      *                判断没有依据，必须整类跳过。
+     *
+     *                <p><b>这个重载不会报「概念不存在」。</b> 窄接口分不清
+     *                「未知概念」与「叶子概念」，所以它只报「叶子」这一类提示。
+     *                要查存在性，用 {@link #check(SemanticModel, Set)} 传概念清单。
      */
     public static List<Finding> check(SemanticModel model,
                                       com.cairn.spec.ir.ConceptClosure closure) {
         List<Finding> findings = new ArrayList<>();
 
-        // 字段的概念归属：应当挂在有子类型的祖先上，否则闭包展开永远不触发。
-        // 没有本体时整类跳过 —— 见 closure 的 @param 说明。
+        // 「有归属但没有子类型」—— 需要闭包才能算。
+        // 「概念不存在」这类发现需要概念清单，不在这里报（见方法注释）。
         if (closure != null) {
-            for (Dataset ds : model.datasets().values()) {
-                for (var field : ds.fields()) {
-                    if (!field.hasConcept()) {
-                        continue;
-                    }
-                    String c = field.concept();
-                    var cl = closure.closureOf(c);
-                    // 闭包里没有自己 → 这个概念**在本体里根本不存在**。
-                    // 这和「存在但没子类型」是两回事：前者要用户去建概念，
-                    // 后者要用户改归属。混成一句话，用户会去改一个本来没错的字段。
-                    if (!cl.contains(c)) {
-                        findings.add(new Finding(
-                                ds.name() + "." + field.name(),
-                                "这个概念归属「" + c + "」在生效的本体里找不到。"
-                                        + "按它筛选时不会展开，而且筛出来的结果不可信。",
-                                "先在「本体」里定义 " + c + " 并发布；或者把这个字段"
-                                        + "的归属改成本体里已有的概念。"));
-                    } else if (cl.size() <= 1) {
-                        findings.add(new Finding(
-                                ds.name() + "." + field.name(),
-                                "这个概念归属「" + c + "」没有子类型，所以按它筛选时不会展开。"
-                                        + "字段通常应当归属到一个有子类型的父概念上。",
-                                "如果本意是「筛父概念时自动含子类型」，把归属改成它的祖先；"
-                                        + "如果它就该是叶子，忽略这条。"));
-                    }
+            for (var ref : ConceptReferences.byConcept(model).entrySet()) {
+                String concept = ref.getKey();
+                if (closure.closureOf(concept).size() > 1) {
+                    continue;
+                }
+                for (var r : ref.getValue()) {
+                    findings.add(new Finding(
+                            r.name(),
+                            "这个概念归属「" + concept + "」没有子类型，按它筛选时不会展开。"
+                                    + "字段通常应当归属到一个有子类型的父概念上。",
+                            "如果本意是「筛父概念时自动含子类型」，把归属改成它的祖先；"
+                                    + "如果它就该是叶子，忽略这条。"));
                 }
             }
         }
 
+        findings.addAll(checkRelationshipsAndMetrics(model));
+        return List.copyOf(findings);
+    }
+
+    /** 关系基数检查。与概念无关，三个 check 重载共用。 */
+    private static List<Finding> checkRelationshipsAndMetrics(SemanticModel model) {
+        List<Finding> findings = new ArrayList<>();
         // 逐个关系检查基数。SemanticModel 已经把 UNKNOWN 保留下来了
         // (OssieLoader 没有替规范默认成 ManyToOne,见 ADR-0003)。
         for (var edge : allDeclaredEdges(model)) {
@@ -118,8 +208,7 @@ public final class ModelLint {
                         suggestCardinality(model, edge.relationship())));
             }
         }
-
-        return List.copyOf(findings);
+        return findings;
     }
 
     /**

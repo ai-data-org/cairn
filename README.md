@@ -240,6 +240,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
+- [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
 
 ## 本体层
 
@@ -274,6 +275,13 @@ export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
 本体可以在配置台的「本体」页编辑、按版本发布（ADR-0014）。发布后：
 - 模型详情页显示每个声明概念的字段**是否真的生效**
 - 「声明了但本体里没有」会标红 —— 那是静默失效，比没声明更危险
+- **发布模型时**会拦：有字段挂在生效本体里不存在的概念上就返回 422
+  `dangling_concept`（ADR-0018）
+- 概念列表带 `refCount` / `refs` —— 删概念前能看到被哪些字段引用
+
+> 为什么发布时要拦：拼错概念名不会有任何报错。编译期闭包退化成
+> 恒等变换，查询照跑，只是「筛父概念自动含子类型」悄悄失效 ——
+> 用户拿到「只筛了一个值」的结果，却以为是整棵子树。
 
 ## 配置管理台
 

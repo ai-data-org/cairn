@@ -162,11 +162,12 @@ class ModelLintTest {
     void unknownConceptHasItsOwnFinding() {
         // 这两件事要分清楚：前者是「本体还没建这个概念」，后者是
         // 「概念建了但它没有子类型」。混成一句话，用户会去改一个本来没错的字段。
+        //
+        // 判「不在本体里」必须传**概念清单**：ConceptClosure 对未知概念返回
+        // {自己}，与「叶子概念」无法区分。这个测试早先用一个「返回空集」的
+        // 闭包来模拟未知概念 —— 那让旧实现「碰巧」通过，掩盖了真实缺陷。
         var findings = ModelLint.check(load(CONCEPT_MODEL),
-                c -> switch (c) {
-                    case "Dept" -> java.util.Set.of("Dept", "TechDept", "SalesDept");
-                    default -> java.util.Set.of(); // 本体里没有 SalesDept
-                });
+                ORG, java.util.Set.of("Dept", "TechDept"));  // 本体重没有 SalesDept
 
         var leaf = findings.stream()
                 .filter(f -> f.relationship().equals("orders.leaf_dept"))

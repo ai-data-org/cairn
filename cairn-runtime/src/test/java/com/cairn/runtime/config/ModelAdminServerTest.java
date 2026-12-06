@@ -363,4 +363,144 @@ class ModelAdminServerTest {
             assertThat(r.statusCode()).isGreaterThanOrEqualTo(400);
         }
     }
+
+    @Nested
+    @DisplayName("概念归属：发布校验与引用计数")
+    class ConceptGuards {
+
+        /** 先发布一个本体：Dept（有子类型 TechDept）。 */
+        private void publishOntology() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"org\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Root, type: EntityType}\n";
+            var seedBody = JSON.createObjectNode().put("doc", seed);
+            var draft = post("/admin/ontologies/org/versions", seedBody.toString());
+            long id = json(draft).get("id").asLong();
+            int rev = json(draft).get("rev").asInt();
+
+            String doc = """
+                    ontology:
+                      - {concept: Dept, type: EntityType}
+                      - {concept: TechDept, type: EntityType, extends: [Dept]}
+                    """;
+            var body = JSON.createObjectNode().put("doc", doc).put("rev", rev);
+            put("/admin/ontology-versions/" + id, body.toString()).statusCode();
+            post("/admin/ontology-versions/" + id + "/publish", null);
+        }
+
+        /** 建一个模型草稿，内容给定。返回版本 id。 */
+        private long draftWith(String modelName, String doc) throws Exception {
+            post("/admin/models", "{\"name\":\"" + modelName + "\",\"description\":\"t\"}");
+            var seed = JSON.createObjectNode().put("doc", """
+                    version: "0.3.0.dev0"
+                    name: %s
+                    datasets:
+                      - name: seed
+                        source: dw.seed
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                    """.formatted(modelName));
+            var created = post("/admin/models/" + modelName + "/versions", seed.toString());
+            long id = json(created).get("id").asLong();
+            int rev = json(created).get("rev").asInt();
+
+            var body = JSON.createObjectNode().put("doc", doc).put("rev", rev);
+            var r = put("/admin/versions/" + id, body.toString());
+            assertThat(r.statusCode()).as("草稿写入失败：%s", r.body()).isEqualTo(200);
+            return id;
+        }
+
+        private static String modelWithConcept(String concept) {
+            return """
+                    version: "0.3.0.dev0"
+                    name: m
+                    datasets:
+                      - name: orders
+                        source: dw.orders
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                          - name: dept
+                            expression: {sql: dept}
+                            nonportable_extensions:
+                              - vendor_name: cairn
+                                data: {concept: %s}
+                    """.formatted(concept);
+        }
+
+        @Test
+        @DisplayName("概念归属指向本体里不存在的概念 → 发布被拒（422）")
+        void publishBlockedByDanglingConcept() throws Exception {
+            publishOntology();
+            long id = draftWith("bad", modelWithConcept("TypoDept"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).isEqualTo(422);
+            var body = json(r);
+            assertThat(body.get("code").asText()).isEqualTo("dangling_concept");
+            assertThat(body.get("fields").toString()).contains("orders.dept");
+            assertThat(body.get("fields").toString()).contains("TypoDept");
+        }
+
+        @Test
+        @DisplayName("概念对得上 → 发布成功")
+        void publishPassesWithKnownConcept() throws Exception {
+            publishOntology();
+            long id = draftWith("ok", modelWithConcept("Dept"));
+
+            assertThat(post("/admin/versions/" + id + "/publish", null).statusCode())
+                    .isEqualTo(200);
+        }
+
+        @Test
+        @DisplayName("没有本体时不拦 —— 模型可以不用本体")
+        void noOntologyDoesNotBlock() throws Exception {
+            long id = draftWith("nobody", modelWithConcept("WhateverConcept"));
+
+            assertThat(post("/admin/versions/" + id + "/publish", null).statusCode())
+                    .isEqualTo(200);
+        }
+
+        @Test
+        @DisplayName("概念端点带引用计数：Dept 被一个已发布模型字段引用")
+        void conceptCounts() throws Exception {
+            publishOntology();
+            long id = draftWith("refs", modelWithConcept("Dept"));
+            post("/admin/versions/" + id + "/publish", null);
+
+            var r = get("/admin/concepts");
+            var concepts = json(r).get("concepts");
+            JsonNode dept = null;
+            for (var c : concepts) {
+                if ("Dept".equals(c.get("concept").asText())) {
+                    dept = c;
+                }
+            }
+
+            assertThat(dept).isNotNull();
+            assertThat(dept.get("refCount").asInt()).isEqualTo(1);
+            assertThat(dept.get("refs").toString()).contains("orders.dept");
+            assertThat(json(r).get("danglingRefCount").asInt()).isZero();
+        }
+
+        @Test
+        @DisplayName("草稿里的归属不计入引用数 —— 它还没生效")
+        void draftsDoNotCount() throws Exception {
+            publishOntology();
+            draftWith("draftonly", modelWithConcept("Dept"));
+
+            var concepts = json(get("/admin/concepts")).get("concepts");
+            JsonNode dept = null;
+            for (var c : concepts) {
+                if ("Dept".equals(c.get("concept").asText())) {
+                    dept = c;
+                }
+            }
+
+            assertThat(dept.get("refCount").asInt()).isZero();
+        }
+    }
 }
