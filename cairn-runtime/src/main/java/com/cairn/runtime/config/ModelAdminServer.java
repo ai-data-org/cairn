@@ -360,6 +360,8 @@ public final class ModelAdminServer {
     private void listModels(HttpExchange ex) throws IOException, SQLException {
         ObjectNode out = JSON.createObjectNode();
         ArrayNode arr = out.putArray("models");
+        // 一次聚合查出所有模型的统计 —— 逐模型查就是 N+1
+        var stats = store.statsByModelId();
         for (var m : store.listModels()) {
             ObjectNode o = arr.addObject();
             o.put("id", m.id());
@@ -372,6 +374,16 @@ public final class ModelAdminServer {
                 o.put("publishedVersion", v.versionNo());
                 o.put("publishedVersionId", v.id());
             });
+            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            o.put("versionCount", st.versionCount());
+            // 有草稿 = 有没发布出去的改动。列表页据此标「待发布」
+            o.put("draftCount", st.draftCount());
+            if (st.lastPublishedAt() != null) {
+                o.put("lastPublishedAt", st.lastPublishedAt().toInstant().toString());
+            }
+            if (st.lastUpdatedBy() != null) {
+                o.put("lastUpdatedBy", st.lastUpdatedBy());
+            }
         }
         respond(ex, 200, out);
     }
@@ -468,6 +480,7 @@ public final class ModelAdminServer {
     private void listOntologies(HttpExchange ex) throws IOException, SQLException {
         ObjectNode out = JSON.createObjectNode();
         ArrayNode arr = out.putArray("ontologies");
+        var stats = ontologies.statsByOntologyId();
         for (var o : ontologies.list()) {
             ObjectNode n = arr.addObject();
             n.put("id", o.id());
@@ -479,6 +492,16 @@ public final class ModelAdminServer {
                 n.put("publishedVersion", v.versionNo());
                 n.put("publishedVersionId", v.id());
             });
+            var st = stats.get(o.id());
+            n.put("versionCount", st == null ? 0 : st.versionCount());
+            n.put("draftCount", st == null ? 0 : st.draftCount());
+            if (st != null && st.lastPublishedAt() != null) {
+                n.put("lastPublishedAt", st.lastPublishedAt().toInstant().toString());
+            }
+            if (st != null && st.lastUpdatedBy() != null) {
+                n.put("lastUpdatedBy", st.lastUpdatedBy());
+            }
+            n.put("conceptCount", st == null ? 0 : st.conceptCount());
         }
         respond(ex, 200, out);
     }

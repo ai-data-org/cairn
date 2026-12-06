@@ -460,6 +460,17 @@ select.input {
   color: var(--danger-ink);
 }
 
+/* 「有草稿待发布」这类"需要动作但不算错"的提示 */
+.tag-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+/* 标签挨着标签时留一点缝：状态列里可能同时有「已发布」+「2 个草稿」 */
+td .tag + .tag {
+  margin-left: 4px;
+}
+
 /* ── 表格 ──
  * 管理页共用；不要再在页面里复制一份。
  */
@@ -544,6 +555,12 @@ select.input {
 /* 短列给个下限，避免被旁边的长文本挤到看不见 */
 .data td:not(.cell-text) {
   min-width: 0;
+}
+
+/* 时间列：等宽、次要色。它几乎总比主信息次要。 */
+.data td.time {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
 }
 
 /* 数字右对齐 + 等宽：让量级可以竖向比较 */
@@ -690,6 +707,18 @@ select.input {
 
   .data td:last-child::before {
     display: none;
+  }
+
+  /*
+   * 单元格里有多个胶囊时，卡片模式下 `space-between` 会把它们推到两端 ——
+   * 状态列里「未发布」在左、「1 个草稿」贴到右边，中间一大片空白，
+   * 看起来像两个不相干的东西。包成一组、内距用 gap。
+   */
+  .data td .tag-list {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-end;
   }
 
   /* 卡片里的 hover 没意义（触摸屏没有 hover），去掉避免点完留底色 */
@@ -1161,4 +1190,307 @@ select.input {
 
 .empty-state .btn {
   margin-top: var(--space-1);
+}
+
+/* ═══════════════ 列表页：统计条 / 工具栏 / 分页 ═══════════════
+ *
+ * 模型与本体两个列表页共用。与 chatdata 管理台同一套语言：
+ * 统计条是"扫一眼"的信息，工具栏承载筛选，分页在表格下方居中。
+ */
+
+/* ── 统计条 ──
+ * 桌面四列，平板两列，手机两列紧凑。
+ * 统计数字是"扫一眼"的东西，手机上一列大卡会占满整个首屏。 */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 1024px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .stat {
+    padding: 11px 13px;
+  }
+
+  .stat-label {
+    font-size: 10.5px;
+  }
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  /* 数字条可点（当筛选用）时要有手感 */
+  transition:
+    box-shadow var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+button.stat {
+  border: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.stat:hover {
+  box-shadow: var(--shadow);
+}
+
+/* 被选中的筛选态：靠底色与描边区分，不引入第二种彩色 */
+button.stat.stat-active {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.stat b {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* 需要被注意的数字（未发布、有草稿待发）用警示色 */
+.stat b.stat-warn {
+  color: var(--warn-ink);
+}
+
+.stat span,
+.stat-label {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* ── 工具栏 ──
+ * 表格上方的筛选与计数条。不要再在页面里复制一份。 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+/* 有卡片的页面里，工具栏自己就是一张白卡 */
+.toolbar-card {
+  margin-bottom: var(--space-3);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  background: var(--surface);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 200px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.search:focus-within {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.search-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-faint);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.search input::placeholder {
+  color: var(--ink-faint);
+}
+
+/* 工具栏里的下拉：与搜索框同高，但窄一些 */
+.select,
+.range {
+  height: 36px;
+  padding: 0 30px 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background-color: var(--surface);
+  font-size: 12px;
+  color: var(--ink);
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-soft) 50%),
+    linear-gradient(135deg, var(--ink-soft) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 15px, calc(100% - 10px) 15px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.reset {
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.reset:hover {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+.count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 手机：工具栏元素占满宽度，避免挤成一行小方块 */
+@media (max-width: 640px) {
+  .toolbar {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .search {
+    flex-basis: 100%;
+  }
+
+  .select,
+  .range {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .count {
+    margin-left: 0;
+  }
+}
+
+/* ── 分页 ──
+ * 居中的「上一页 / 页码 / 下一页」。不引第三方组件 ——
+ * 列表是客户端筛选后的结果，分页就是数组切片。 */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.pager button {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.pager button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.pager button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pager .pager-current {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 650;
+}
+
+.pager .pager-gap {
+  padding: 0 2px;
+  color: var(--ink-faint);
+}
+
+.pager .pager-total {
+  margin-left: var(--space-2);
+  color: var(--ink-faint);
+}
+
+/* 统计条下方的一句补充。比如「共 N 个概念」。 */
+.stat-foot {
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* ── 空态（筛选后无结果，与「还没有」不同） ── */
+.list-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-5) var(--space-4);
+}
+
+.list-empty p {
+  margin: 0;
 }

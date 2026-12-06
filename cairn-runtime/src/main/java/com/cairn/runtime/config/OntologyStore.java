@@ -13,7 +13,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -63,6 +65,82 @@ public final class OntologyStore {
                      "SELECT id, name, description FROM cairn_ontology ORDER BY name")) {
             while (rs.next()) {
                 out.add(new OntologySummary(rs.getLong(1), rs.getString(2), rs.getString(3)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 一个本体的统计。见 {@code ModelStore.ModelStats} 的说明 ——
+     * 本体多出来的是「概念数」，那是它最有意义的量。
+     *
+     * @param conceptCount 生效版本里的概念数。未发布时为 0
+     */
+    public record OntologyStats(long versionCount, long draftCount,
+                                java.sql.Timestamp lastPublishedAt,
+                                String lastUpdatedBy, long conceptCount) {
+    }
+
+    /**
+     * 批量取统计：一次聚合查询，避免列表页 N+1。
+     *
+     * <p>概念数需要解析 YAML，这里**只对已发布版本解析**（每个本体最多一份），
+     * 草稿不解析 —— 列表页不该为了一个数字去解析所有草稿。
+     */
+    public Map<Long, OntologyStats> statsByOntologyId() throws SQLException {
+        Map<Long, OntologyStats> out = new HashMap<>();
+        // 每个本体都要有条目，哪怕没有版本 —— 见 ModelStore 的同名方法
+        for (var o : list()) {
+            out.put(o.id(), new OntologyStats(0, 0, null, null, 0));
+        }
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery("""
+                     SELECT ontology_id,
+                            COUNT(*) AS version_count,
+                            SUM(CASE WHEN status = 'DRAFT' THEN 1 ELSE 0 END) AS draft_count,
+                            MAX(published_at) AS last_published_at
+                     FROM cairn_ontology_version
+                     GROUP BY ontology_id
+                     """)) {
+            while (rs.next()) {
+                out.put(rs.getLong("ontology_id"), new OntologyStats(
+                        rs.getLong("version_count"), rs.getLong("draft_count"),
+                        rs.getTimestamp("last_published_at"), null, 0));
+            }
+        }
+
+        // 最后改动人：时间最新那条的 updated_by
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery("""
+                     SELECT v.ontology_id, v.updated_by
+                     FROM cairn_ontology_version v
+                     JOIN (SELECT ontology_id, MAX(updated_at) AS t
+                           FROM cairn_ontology_version GROUP BY ontology_id) m
+                       ON m.ontology_id = v.ontology_id AND m.t = v.updated_at
+                     """)) {
+            while (rs.next()) {
+                long id = rs.getLong(1);
+                var prev = out.get(id);
+                if (prev != null) {
+                    out.put(id, new OntologyStats(prev.versionCount(), prev.draftCount(),
+                            prev.lastPublishedAt(), rs.getString(2), prev.conceptCount()));
+                }
+            }
+        }
+
+        // 概念数：只解析已发布版本
+        for (var e : new ArrayList<>(out.entrySet())) {
+            var pub = published(e.getKey());
+            if (pub.isEmpty()) {
+                continue;
+            }
+            try {
+                long n = toOntology(pub.get().doc()).concepts().size();
+                var p0 = e.getValue();
+                out.put(e.getKey(), new OntologyStats(p0.versionCount(), p0.draftCount(),
+                        p0.lastPublishedAt(), p0.lastUpdatedBy(), n));
+            } catch (RuntimeException ex) {
+                // 解析不了就当 0 —— 列表页不该因为一份坏文档整页报错
             }
         }
         return out;

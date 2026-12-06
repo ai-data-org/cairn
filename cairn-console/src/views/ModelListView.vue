@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, type ModelSummary } from '../api/admin'
 import { errorMessage, ApiError } from '../api/http'
+import Pager from '../components/Pager.vue'
+import { useFilteredList, contains } from '../composables/useFilteredList'
 
 /**
  * 模型列表。
@@ -13,6 +15,103 @@ import { errorMessage, ApiError } from '../api/http'
 const models = ref<ModelSummary[]>([])
 const loading = ref(false)
 const error = ref('')
+
+/**
+ * 筛选条件。
+ *
+ * `status` 与统计卡片联动 —— 点「未发布」那张卡就等于选了未发布。
+ * 同一个状态有两个入口，必须共用一份状态，否则会出现
+ * 「卡片高亮了但列表没筛」。
+ */
+const keyword = ref('')
+type StatusFilter = 'all' | 'published' | 'unpublished' | 'pending'
+const status = ref<StatusFilter>('all')
+
+const MODELS_PAGE_SIZE = 10
+
+const { page, filtered, pageCount, visible, pageSize } = useFilteredList(
+  () => models.value,
+  (m) => {
+    if (!contains(m.name, keyword.value) && !contains(m.description, keyword.value)) {
+      return false
+    }
+    switch (status.value) {
+      case 'published':
+        return m.published === true
+      case 'unpublished':
+        return m.published !== true
+      case 'pending':
+        // 「待发布」= 有草稿没发出去。与「未发布」不同：未发布是从没发过，
+        // 待发布是发过、但当前有更新的草稿还没发。
+        return m.draftCount > 0
+      default:
+        return true
+    }
+  },
+  MODELS_PAGE_SIZE,
+)
+
+/** 汇总数字。统计的是**全部模型**，不是筛选后的 —— 筛选后看统计没有意义。 */
+const stats = computed(() => {
+  const all = models.value
+  return {
+    total: all.length,
+    published: all.filter((m) => m.published).length,
+    unpublished: all.filter((m) => !m.published).length,
+    pending: all.filter((m) => m.draftCount > 0).length,
+    versions: all.reduce((n, m) => n + (m.versionCount ?? 0), 0),
+  }
+})
+
+/** 点统计卡片切换筛选。再点一次同一个卡片 = 取消筛选。 */
+function toggleStatus(s: StatusFilter): void {
+  status.value = status.value === s ? 'all' : s
+}
+
+function resetFilters(): void {
+  keyword.value = ''
+  status.value = 'all'
+}
+
+const hasFilter = computed(() => keyword.value.trim() !== '' || status.value !== 'all')
+
+/**
+ * 当前生效的筛选条件，用自然语言说出来。
+ *
+ * 空态只说「没有匹配的模型」是不够的 —— 用户往往会忘记自己还开着
+ * 某个状态筛选（尤其是点了统计卡片之后，卡片高亮在页面上方，
+ * 滚动后就看不见了）。把条件念出来，他立刻知道该清哪一个。
+ */
+const STATUS_LABEL: Record<StatusFilter, string> = {
+  all: '',
+  published: '已发布',
+  unpublished: '未发布',
+  pending: '有草稿待发布',
+}
+
+const filterSummary = computed(() => {
+  const parts: string[] = []
+  if (keyword.value.trim()) {
+    parts.push(`关键字「${keyword.value.trim()}」`)
+  }
+  if (status.value !== 'all') {
+    parts.push(`状态「${STATUS_LABEL[status.value]}」`)
+  }
+  return parts.join(' + ')
+})
+
+/** 时间只显示到分钟，且用本地时间 —— ISO 串直接给人看太吵 */
+function fmtTime(iso: string | undefined): string {
+  if (!iso) {
+    return '—'
+  }
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) {
+    return '—'
+  }
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
 
 const showCreate = ref(false)
 const newName = ref('')
@@ -70,39 +169,153 @@ onMounted(load)
 
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
     <div v-else-if="loading" class="note">加载中…</div>
-    <div v-else-if="models.length === 0" class="note">还没有模型。</div>
 
-    <div v-else class="table-wrap">
-      <table class="data">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>说明</th>
-            <th>状态</th>
-            <th class="col-actions">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="m in models" :key="m.id">
-            <td class="name mono">{{ m.name }}</td>
-            <td class="cell-text" data-label="说明">{{ m.description || '—' }}</td>
-            <td data-label="状态">
-              <span v-if="m.published" class="tag tag-published">
-                已发布 v{{ m.publishedVersion }}
-              </span>
-              <span v-else class="tag tag-draft" title="没有已发布版本，查询端用不了">
-                未发布
-              </span>
-            </td>
-            <td class="col-actions">
-              <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${m.name}`">
-                打开
-              </RouterLink>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <template v-else>
+      <!-- 统计条。点卡片即筛选，再点一次取消 -->
+      <div class="stats">
+        <button
+          type="button"
+          class="stat"
+          :class="{ 'stat-active': status === 'all' }"
+          @click="status = 'all'"
+        >
+          <b>{{ stats.total }}</b>
+          <span class="stat-label">模型总数</span>
+        </button>
+        <button
+          type="button"
+          class="stat"
+          :class="{ 'stat-active': status === 'published' }"
+          @click="toggleStatus('published')"
+        >
+          <b>{{ stats.published }}</b>
+          <span class="stat-label">已发布（可查询）</span>
+        </button>
+        <button
+          type="button"
+          class="stat"
+          :class="{ 'stat-active': status === 'unpublished' }"
+          @click="toggleStatus('unpublished')"
+        >
+          <b :class="{ 'stat-warn': stats.unpublished > 0 }">{{ stats.unpublished }}</b>
+          <span class="stat-label">未发布（查询端用不了）</span>
+        </button>
+        <button
+          type="button"
+          class="stat"
+          :class="{ 'stat-active': status === 'pending' }"
+          @click="toggleStatus('pending')"
+        >
+          <b :class="{ 'stat-warn': stats.pending > 0 }">{{ stats.pending }}</b>
+          <span class="stat-label">有草稿待发布</span>
+        </button>
+      </div>
+
+      <!-- 工具栏 -->
+      <div class="toolbar-card">
+        <div class="toolbar">
+          <label class="search">
+            <svg class="search-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4" />
+              <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4"
+                stroke-linecap="round" />
+            </svg>
+            <input
+              v-model="keyword"
+              type="search"
+              placeholder="搜索模型名或说明…"
+              aria-label="搜索模型"
+            />
+          </label>
+          <select v-model="status" class="select" aria-label="按状态筛选">
+            <option value="all">全部状态</option>
+            <option value="published">已发布</option>
+            <option value="unpublished">未发布</option>
+            <option value="pending">有草稿待发布</option>
+          </select>
+          <button
+            v-if="hasFilter"
+            class="reset"
+            type="button"
+            @click="resetFilters"
+          >
+            清空筛选
+          </button>
+          <span class="count">{{ filtered.length }} / {{ stats.total }}</span>
+        </div>
+      </div>
+
+      <!-- 空态要分两种：一条都没有 vs 筛完没结果 -->
+      <div v-if="models.length === 0" class="note list-empty">
+        <p><strong>还没有模型。</strong></p>
+        <p>点右上角「新建模型」开始 —— 一个模型是一份 Ossie 文档。</p>
+      </div>
+
+      <div v-else-if="filtered.length === 0" class="note list-empty">
+        <p><strong>没有匹配的模型。</strong></p>
+        <p>当前条件：{{ filterSummary }}。试试换个关键字，或清空筛选。</p>
+        <button class="btn btn-quiet btn-sm" type="button" @click="resetFilters">
+          清空筛选
+        </button>
+      </div>
+
+      <div v-else class="table-card">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>说明</th>
+              <th>状态</th>
+              <th>版本</th>
+              <th>最后发布</th>
+              <th>最后改动</th>
+              <th class="col-actions">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in visible" :key="m.id">
+              <td class="name mono">{{ m.name }}</td>
+              <td class="cell-text" data-label="说明">{{ m.description || '—' }}</td>
+              <td data-label="状态">
+                <span class="tag-list">
+                <span v-if="m.published" class="tag tag-published">
+                  已发布 v{{ m.publishedVersion }}
+                </span>
+                <span v-else class="tag tag-draft" title="没有已发布版本，查询端用不了">
+                  未发布
+                </span>
+                <span
+                  v-if="m.draftCount > 0"
+                  class="tag tag-warn"
+                  :title="`有 ${m.draftCount} 个草稿还没发布`"
+                >
+                  {{ m.draftCount }} 个草稿
+                </span>
+                </span>
+              </td>
+              <td class="num" data-label="版本">{{ m.versionCount ?? 0 }}</td>
+              <td class="time mono" data-label="最后发布">{{ fmtTime(m.lastPublishedAt) }}</td>
+              <td class="time mono" data-label="最后改动">
+                {{ m.lastUpdatedBy || '—' }}
+              </td>
+              <td class="col-actions">
+                <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${m.name}`">
+                  打开
+                </RouterLink>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <Pager
+          v-if="pageCount > 1"
+          v-model:page="page"
+          :page-count="pageCount"
+          :total="filtered.length"
+          :page-size="pageSize"
+        />
+      </div>
+    </template>
 
     <div v-if="showCreate" class="modal-mask" @click.self="showCreate = false">
       <div class="modal" role="dialog" aria-modal="true" aria-label="新建模型">

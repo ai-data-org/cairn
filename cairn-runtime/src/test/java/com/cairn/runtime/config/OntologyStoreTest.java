@@ -216,4 +216,47 @@ class OntologyStoreTest {
             assertThat(store.published(id)).isEmpty();
         }
     }
+
+    @Nested
+    @DisplayName("列表页统计")
+    class Stats {
+
+        @Test
+        @DisplayName("未发布的本体概念数为 0 —— 草稿不算生效概念")
+        void unpublishedHasZeroConcepts() throws Exception {
+            long id = store.create("dept", null);
+            store.createDraft(id, VALID, "a");
+
+            var st = store.statsByOntologyId().get(id);
+
+            assertThat(st.conceptCount())
+                    .as("草稿没发布，概念还没生效")
+                    .isZero();
+            assertThat(st.draftCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("发布后概念数就是已发布版本里的数量")
+        void publishedCountsConcepts() throws Exception {
+            long id = store.create("dept", null);
+            var v = store.createDraft(id, VALID, "a");
+            store.publish(v.id(), "a");
+
+            assertThat(store.statsByOntologyId().get(id).conceptCount())
+                    .as("VALID 里有 Dept / TechDept / RndDept 三个概念")
+                    .isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("没有版本的本体也有条目 —— 不能返回 null")
+        void noVersionsStillPresent() throws Exception {
+            long id = store.create("bare", null);
+
+            var st = store.statsByOntologyId().get(id);
+
+            assertThat(st).isNotNull();
+            assertThat(st.versionCount()).isZero();
+            assertThat(st.conceptCount()).isZero();
+        }
+    }
 }

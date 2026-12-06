@@ -8,6 +8,13 @@ export interface ModelSummary {
   published: boolean
   publishedVersion?: number
   publishedVersionId?: number
+  /** 总版本数（含草稿与已归档） */
+  versionCount: number
+  /** 草稿数。**大于 0 = 有没发布出去的改动** */
+  draftCount: number
+  /** 最后一次发布时间。缺失 = 从未发布 */
+  lastPublishedAt?: string
+  lastUpdatedBy?: string
 }
 
 /** 一个模型版本。 */
@@ -99,6 +106,12 @@ export interface OntologySummary {
   published: boolean
   publishedVersion?: number
   publishedVersionId?: number
+  versionCount: number
+  draftCount: number
+  lastPublishedAt?: string
+  lastUpdatedBy?: string
+  /** 已发布版本里的概念数。未发布时为 0 */
+  conceptCount: number
 }
 
 export interface OntologyVersion {

@@ -11,7 +11,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -120,6 +122,78 @@ public final class ModelStore {
                      "SELECT id, name, description FROM cairn_model ORDER BY name")) {
             while (rs.next()) {
                 out.add(new ModelSummary(rs.getLong(1), rs.getString(2), rs.getString(3)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 一个模型的统计。
+     *
+     * @param versionCount   总版本数（含草稿、已归档）
+     * @param draftCount     草稿数。**大于 0 表示有没发布过的改动**
+     * @param lastPublishedAt 最后一次发布时间。null = 从未发布
+     * @param lastUpdatedBy  最后一次改动的人
+     */
+    public record ModelStats(long versionCount, long draftCount,
+                             java.sql.Timestamp lastPublishedAt,
+                             String lastUpdatedBy) {
+        public static ModelStats empty() {
+            return new ModelStats(0, 0, null, null);
+        }
+    }
+
+    /**
+     * 批量取统计。**一次查询、一条 SQL** ——
+     * 列表页要 N 个模型，逐个查就是 N+1。
+     *
+     * <p>**每个模型都有条目，哪怕没有版本**（值为全零的 {@link ModelStats}）。
+     * 早先只放有版本的模型，调用方 `get()` 拿到 null，列表页渲染成
+     * `undefined` / `NaN` —— 「0 个版本」是一个真实状态，不该缺席。
+     */
+    public Map<Long, ModelStats> statsByModelId() throws SQLException {
+        Map<Long, ModelStats> out = new HashMap<>();
+        // 先给所有模型填零值，再被下面的聚合覆盖
+        for (var m : listModels()) {
+            out.put(m.id(), ModelStats.empty());
+        }
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery("""
+                     SELECT model_id,
+                            COUNT(*) AS version_count,
+                            SUM(CASE WHEN status = 'DRAFT' THEN 1 ELSE 0 END) AS draft_count,
+                            MAX(published_at) AS last_published_at,
+                            MAX(created_at) AS last_created_at
+                     FROM cairn_model_version
+                     GROUP BY model_id
+                     """)) {
+            while (rs.next()) {
+                out.put(rs.getLong("model_id"), new ModelStats(
+                        rs.getLong("version_count"),
+                        rs.getLong("draft_count"),
+                        rs.getTimestamp("last_published_at"),
+                        null));
+            }
+        }
+        /*
+         * 最后改动人单独取。它不在版本聚合里 —— 要的是「时间最新那一条的
+         * updated_by」，不是 MAX(updated_by)（那是字典序最大的人名）。
+         */
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery("""
+                     SELECT v.model_id, v.updated_by
+                     FROM cairn_model_version v
+                     JOIN (SELECT model_id, MAX(updated_at) AS t
+                           FROM cairn_model_version GROUP BY model_id) m
+                       ON m.model_id = v.model_id AND m.t = v.updated_at
+                     """)) {
+            while (rs.next()) {
+                long id = rs.getLong(1);
+                var prev = out.get(id);
+                if (prev != null) {
+                    out.put(id, new ModelStats(prev.versionCount(), prev.draftCount(),
+                            prev.lastPublishedAt(), rs.getString(2)));
+                }
             }
         }
         return out;

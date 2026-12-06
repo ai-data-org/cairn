@@ -274,4 +274,68 @@ class ModelStoreTest {
             assertThat(id).isPositive();
         }
     }
+
+    @Nested
+    @DisplayName("列表页统计")
+    class Stats {
+
+        @Test
+        @DisplayName("没有版本的模型统计为全零，而不是缺席")
+        void modelWithoutVersionsHasZeroStats() throws Exception {
+            long id = store.createModel("bare", null);
+
+            var st = store.statsByModelId().get(id);
+
+            // **不能返回 null**：列表页拿不到就会渲染成 undefined / NaN。
+            // 用例断言「有值且为零」，因为「0 个版本」是一个真实状态。
+            assertThat(st).isNotNull();
+            assertThat(st.versionCount()).isZero();
+            assertThat(st.draftCount()).isZero();
+            assertThat(st.lastPublishedAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("计数草稿与已发布")
+        void countsDraftsAndPublished() throws Exception {
+            long id = store.createModel("m1", null);
+            var v1 = store.createDraft(id, VALID_MODEL.replace("name: m", "name: m1"), "a");
+            store.publish(v1.id(), "a", "首版");
+            store.createDraft(id, VALID_MODEL.replace("name: m", "name: m1"), "a");
+
+            var st = store.statsByModelId().get(id);
+
+            assertThat(st.versionCount()).isEqualTo(2);
+            assertThat(st.draftCount())
+                    .as("有一个草稿还没发布 —— 列表页据此标「待发布」")
+                    .isEqualTo(1);
+            assertThat(st.lastPublishedAt()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("一次查询覆盖所有模型，不做 N+1")
+        void coversAllModels() throws Exception {
+            long a = store.createModel("aaa", null);
+            long b = store.createModel("bbb", null);
+            store.createDraft(a, VALID_MODEL.replace("name: m", "name: aaa"), "x");
+            store.createDraft(b, VALID_MODEL.replace("name: m", "name: bbb"), "y");
+
+            var all = store.statsByModelId();
+
+            assertThat(all).containsKeys(a, b);
+        }
+
+        @Test
+        @DisplayName("最后改动人取时间最新那条，不是字典序最大的人名")
+        void lastUpdatedByIsLatest() throws Exception {
+            long id = store.createModel("m2", null);
+            var v = store.createDraft(id, VALID_MODEL.replace("name: m", "name: m2"), "zed");
+            // 换成 alphabetically 更小的人来改，若用 MAX(updated_by) 会拿到 zed
+            store.updateDraft(v.id(), VALID_MODEL.replace("name: m", "name: m2"),
+                    v.rev(), "alice");
+
+            var st = store.statsByModelId().get(id);
+
+            assertThat(st.lastUpdatedBy()).isEqualTo("alice");
+        }
+    }
 }
