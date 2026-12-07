@@ -243,6 +243,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
 - [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
 - [ADR 0020](docs/decisions/0020-active-ontology-selection.md) —— 多个本体并存时，最近发布的那个生效
+- [ADR 0021](docs/decisions/0021-form-and-yaml-dual-mode.md) —— 表单与 YAML 双模式编辑，接受注释损失
 
 ## 本体层
 
