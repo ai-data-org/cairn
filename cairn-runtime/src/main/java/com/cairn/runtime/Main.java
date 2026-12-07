@@ -167,8 +167,11 @@ public final class Main {
                 consolePort, store, auditReadConn, datasourceDialect().name());
 
         // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
-        var ontology = loadOntology(store);
-        admin.setActiveOntology(ontology);
+        // 带 enabled 标记：它决定「模型声明概念时要不要校验」。
+        // 不能只看概念集是否为空 —— 空本体与从未配置在类型上无法区分。
+        var active = RuntimeConfig.activeOntology(store);
+        var ontology = active.ontology();
+        admin.setActiveOntology(ontology, active.enabled());
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）

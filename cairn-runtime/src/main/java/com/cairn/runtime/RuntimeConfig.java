@@ -150,6 +150,19 @@ public final class RuntimeConfig {
     // ────────────────────────────────────────────────────────
 
     /**
+     * 生效的本体，以及**本体能力是否启用**。
+     *
+     * <p>启用意味着：模型里声明的概念会被校验。来源有两处 ——
+     * 配置库里存在已发布版本，或配了 {@code CAIRN_ONTOLOGY_FILE}。
+     * 两者都没有就是「没用本体」，此时模型声明概念也不报错。
+     *
+     * <p>为什么要单独带这个布尔：{@code Ontology.empty()} 无法区分
+     * 「从未配置」与「配置了一个空的本体」，而两者应当区别对待。
+     */
+    public record ActiveOntology(Ontology ontology, boolean enabled) {
+    }
+
+    /**
      * 取生效本体：**先库后文件**。
      *
      * <p>库里有已发布版本时用库里的（配置台能改）；没有才回落到文件
@@ -160,7 +173,7 @@ public final class RuntimeConfig {
      *
      * @param store 配置库。为 null 时只看文件
      */
-    public static Ontology ontology(ModelStore store) {
+    public static ActiveOntology activeOntology(ModelStore store) {
         if (store != null) {
             try {
                 var os = new OntologyStore(store.connection());
@@ -170,7 +183,8 @@ public final class RuntimeConfig {
                         var o = OntologyStore.toOntology(pub.get().doc());
                         log.info("本体从配置库加载：{} v{}（{} 个概念）",
                                 summary.name(), pub.get().versionNo(), o.concepts().size());
-                        return o;
+                        // 已发布版本存在 → 启用，即使它一个概念都没有
+                        return new ActiveOntology(o, true);
                     }
                 }
                 log.info("配置库里没有已发布的本体，回落到文件");
@@ -178,7 +192,35 @@ public final class RuntimeConfig {
                 log.warn("读取配置库本体失败：{}，回落到文件", e.getMessage());
             }
         }
-        return ontologyFromFile();
+        return activeOntologyFromFile();
+    }
+
+    public static Ontology ontology(ModelStore store) {
+        return activeOntology(store).ontology();
+    }
+
+    /**
+     * 从 {@code CAIRN_ONTOLOGY_FILE} 加载本体，并报告是否启用。
+     *
+     * <p>配了文件就算启用 —— 即便文件里没有概念。
+     */
+    public static ActiveOntology activeOntologyFromFile() {
+        String path = System.getenv("CAIRN_ONTOLOGY_FILE");
+        if (path == null || path.isBlank()) {
+            log.info("未配置本体（CAIRN_ONTOLOGY_FILE），概念闭包展开不启用");
+            return new ActiveOntology(Ontology.empty(), false);
+        }
+        try {
+            var o = Ontology.load(Path.of(path));
+            log.info("本体已加载：{}（{} 个概念，其中 {} 个有子类型）",
+                    o.name(), o.concepts().size(), o.conceptsWithChildren());
+            return new ActiveOntology(o, true);
+        } catch (Exception e) {
+            // 本体加载失败**不阻止启动** —— 但要说清楚「展开没生效」。
+            // 静默降级成空本体会让用户以为筛选含子类型了，而实际没有。
+            log.error("本体加载失败：{}。概念闭包展开**不启用**。", e.getMessage());
+            return new ActiveOntology(Ontology.empty(), false);
+        }
     }
 
     /**
@@ -188,22 +230,7 @@ public final class RuntimeConfig {
      * 行为与 M4 之前完全一致。**不因为「没配本体」而改变查询结果。**
      */
     public static Ontology ontologyFromFile() {
-        String path = System.getenv("CAIRN_ONTOLOGY_FILE");
-        if (path == null || path.isBlank()) {
-            log.info("未配置本体（CAIRN_ONTOLOGY_FILE），概念闭包展开不启用");
-            return Ontology.empty();
-        }
-        try {
-            var o = Ontology.load(Path.of(path));
-            log.info("本体已加载：{}（{} 个概念，其中 {} 个有子类型）",
-                    o.name(), o.concepts().size(), o.conceptsWithChildren());
-            return o;
-        } catch (Exception e) {
-            // 本体加载失败**不阻止启动** —— 但要说清楚「展开没生效」。
-            // 静默降级成空本体会让用户以为筛选含子类型了，而实际没有。
-            log.error("本体加载失败：{}。概念闭包展开**不启用**。", e.getMessage());
-            return Ontology.empty();
-        }
+        return activeOntologyFromFile().ontology();
     }
 
     // ────────────────────────────────────────────────────────

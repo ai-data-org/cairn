@@ -71,6 +71,25 @@ public final class ModelAdminServer {
             com.cairn.ontology.Ontology.empty();
 
     /**
+     * 概念检查是否启用 —— **不能靠 {@code activeOntology.concepts().isEmpty()} 判断**。
+     *
+     * <h2>为什么需要这个布尔值</h2>
+     *
+     * <p>「从未发布过本体」与「发布了一个概念集为空的本体」在 {@link #activeOntology}
+     * 上长得一模一样（都是 {@code Ontology.empty()} 或等价物），但两者应当区别对待：
+     *
+     * <ul>
+     *   <li><b>从未发布</b> —— 模型可以完全不用本体，声明了 concept 也不该报错</li>
+     *   <li><b>已发布但为空</b> —— 本体这个能力被启用了，此时声明了 concept
+     *       就是悬空，要报</li>
+     * </ul>
+     *
+     * <p>早先用「概念集是否为空」兼表两者，导致发布放行、体检报错 ——
+     * 同一状态两处结论相反。现在用这个字段显式区分。
+     */
+    private volatile boolean conceptCheckEnabled = false;
+
+    /**
      * 本体更新后的回调。**查询服务也要换本体** —— 只刷配置台自己的那份，
      * 用户在界面上看到「已发布」，去查询却发现没生效。
      */
@@ -88,7 +107,25 @@ public final class ModelAdminServer {
 
     /** 注入当前生效的本体。启动时与本体发布后调用。 */
     public void setActiveOntology(com.cairn.ontology.Ontology o) {
+        setActiveOntology(o, false);
+    }
+
+    /**
+     * 注入当前生效的本体，并指明**它是不是从「已发布」来的**。
+     *
+     * @param o              本体。null 视为空
+     * @param published      {@code true} 表示库里存在一个已发布的本体版本 ——
+     *                       即使它的概念集为空，也说明本体能力已启用，
+     *                       此时声明了 concept 的字段就该校验
+     */
+    public void setActiveOntology(com.cairn.ontology.Ontology o, boolean published) {
         this.activeOntology = o == null ? com.cairn.ontology.Ontology.empty() : o;
+        this.conceptCheckEnabled = published;
+    }
+
+    /** 概念检查是否启用。测试与启动日志用它，避免反复推断。 */
+    public boolean conceptCheckEnabled() {
+        return conceptCheckEnabled;
     }
 
     /** 注册本体变更的监听者。查询服务用它把新本体接过去。 */
@@ -467,8 +504,13 @@ public final class ModelAdminServer {
                 () -> new IllegalArgumentException("版本不存在：" + id));
         var model = ModelStore.validate(version.doc());
         // 空本体 = 没有本体，不校验（由 ConceptReferences.dangling 统一处理）
-        var dangling = com.cairn.spec.ossie.ConceptReferences.dangling(
-                model, activeOntology.concepts());
+        // 概念检查只在「本体能力已启用」时做 —— 见 conceptCheckEnabled 的注释。
+        // 传空集给 dangling 会让它按「空本体」处理，那是错的：
+        // 空概念集在概念检查启用时意味着「声明了概念就是悬空」。
+        var dangling = !conceptCheckEnabled
+                ? java.util.List.<com.cairn.spec.ossie.ConceptReferences.Reference>of()
+                : com.cairn.spec.ossie.ConceptReferences.dangling(
+                        model, activeOntology.concepts());
         if (!dangling.isEmpty()) {
             ObjectNode out = JSON.createObjectNode();
             out.put("status", "error");
@@ -609,6 +651,10 @@ public final class ModelAdminServer {
         // 那正是「看起来正常但实际没变」的失败模式。
         try {
             activeOntology = OntologyStore.toOntology(v.doc());
+            // 发布成功 → 本体能力已启用（即使这份本体一个概念都没有）。
+            // 不置位的话，发布一个空本体后模型仍然可以随便声明概念，
+            // 而界面上已经显示「本体已发布」—— 用户以为是生效的。
+            conceptCheckEnabled = true;
             log.info("本体已生效：v{}（{} 个概念，{} 个有子类型）",
                     v.versionNo(), activeOntology.concepts().size(),
                     activeOntology.conceptsWithChildren());
@@ -746,8 +792,10 @@ public final class ModelAdminServer {
                 refsByConcept.computeIfAbsent(e.getKey(), k -> new java.util.ArrayList<>())
                         .addAll(e.getValue());
             }
-            danglingCount += com.cairn.spec.ossie.ConceptReferences
-                    .dangling(m, activeOntology.concepts()).size();
+            if (conceptCheckEnabled) {
+                danglingCount += com.cairn.spec.ossie.ConceptReferences
+                        .dangling(m, activeOntology.concepts()).size();
+            }
         }
 
         ObjectNode out = JSON.createObjectNode();
@@ -897,7 +945,13 @@ public final class ModelAdminServer {
             // 带本体做体检：能查出「字段挂在叶子概念上」与「概念在本体里不存在」
             // 两类问题。两个参数都要传 —— 闭包能判「有没有子类型」，
             // 概念清单能判「存不存在」，缺一个都会漏掉一类。
-            var findings = ModelLint.check(model, activeOntology, activeOntology.concepts());
+            //
+            // 但概念检查是否启用由 conceptCheckEnabled 决定，不传「空概念集」
+            // 来兼表「没有本体」—— 那会让空本体被当成没有本体，与发布校验
+            // 的结论相反。见 conceptCheckEnabled 的注释。
+            var findings = conceptCheckEnabled
+                    ? ModelLint.check(model, activeOntology, activeOntology.concepts())
+                    : ModelLint.check(model);
             out.put("ok", findings.isEmpty());
             ArrayNode arr = out.putArray("findings");
             for (var f : findings) {

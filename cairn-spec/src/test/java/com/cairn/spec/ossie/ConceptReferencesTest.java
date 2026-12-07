@@ -147,12 +147,14 @@ class ConceptReferencesTest {
         }
 
         @Test
-        @DisplayName("空概念集视为「没有本体」，不算悬空 —— 模型可以不用本体")
-        void emptyOntologyIsNotDangling() {
-            // 项目里「没有本体」与「本体为空」都用空概念集表示。
-            // 若按空集去比，所有带归属的字段都会被判成悬空 ——
-            // 那等于「没用本体就不许发布」，显然不对。
-            assertThat(ConceptReferences.dangling(model, Set.of())).isEmpty();
+        @DisplayName("空概念集不等于「没有本体」—— 启用了本体但没有任何概念，则全部悬空")
+        void emptyOntologyMeansEverythingDangling() {
+            // 语义只留一种：「没有本体」用 null 表示，由调用方决定不调用；
+            // 「本体已启用但没有概念」用空集表示，此时声明了概念就是悬空。
+            // 上一版把两者混为一谈，导致发布放行、体检报错。
+            assertThat(ConceptReferences.dangling(model, Set.of()))
+                    .extracting(ConceptReferences.Reference::name)
+                    .containsExactly("orders.dept", "orders.team", "orders.typo");
         }
     }
 

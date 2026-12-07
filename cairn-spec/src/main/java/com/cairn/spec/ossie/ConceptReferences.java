@@ -100,14 +100,18 @@ public final class ConceptReferences {
      *                      窄接口对未知概念返回 {@code {自己}}，与「声明了但没
      *                      子类型」无法区分，用它判断会永远得出「都存在」。
      *
-     *                      <p>**传空集视为「没有本体」**，返回空。项目里没有本体
-     *                      与本体为空都用空概念集表示，按空集去比会让「没用本体」
-     *                      变成「所有归属都悬空」。
+     *                      <p><b>空集不是「没有本体」。</b> 传空集表示「本体已启用、
+     *                      但一个概念都没有」—— 此时任何概念归属都是悬空。
+     *                      要在「没有本体」时不检查，由调用方决定**不调用本方法**
+     *                      （{@code null} 同样表示没有本体）。
+     *
+     *                      <p>上一版把「空集」也当成「没有本体」，导致同一个状态
+     *                      在发布校验里放行、在体检里报错。现在语义只留一种。
      * @return 悬空的引用，按概念名与字段名排序。空表示没有悬空
      */
     public static List<Reference> dangling(SemanticModel model, Set<String> knownConcepts) {
-        if (model == null || knownConcepts == null || knownConcepts.isEmpty()) {
-            // 没有本体是**合法状态**：模型可以不用本体。不该因此拒绝发布。
+        if (model == null || knownConcepts == null) {
+            // null 表示没有本体：模型可以不用本体，不检查。
             return List.of();
         }
         List<Reference> out = new ArrayList<>();

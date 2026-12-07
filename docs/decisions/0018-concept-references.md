@@ -59,7 +59,34 @@ check(SemanticModel, ConceptClosure, Set<String> knownConcepts) // 两者都判
 但还没发布），但**不能带着它生效**。这与 ADR-0010「草稿不出数据」同一条
 原则的另一面。
 
-**没有本体时（空概念集）不拦。** 模型可以完全不用本体，那不是错误。
+### 2a. 「是否检查」必须是显式状态，不能用「概念集是否为空」推断
+
+最初把「空概念集」当成「没有本体」，结果同一个状态在两处得出相反结论：
+
+| 本体已发布、概念集为空 | 结论 |
+|---|---|
+| `ConceptReferences.dangling` | 放行 |
+| `ModelLint.check(model, closure, concepts)` | 报「概念找不到」 |
+
+把它当成「必须先建本体才能建模型」是误读 —— 那是被不一致的判定逼出来的。
+
+现在三种状态各有明确含义：
+
+| 状态 | 概念检查 | 依据 |
+|---|---|---|
+| 从未发布本体（也没配文件） | 不检查 | `Ontology.empty()` + 未启用 |
+| 已发布本体，概念集为空 | **检查** | 本体能力已启用，声明了概念就是悬空 |
+| 已发布本体，有概念 | 检查 | 正常 |
+
+实现上 `ModelAdminServer` 有一个显式的 `conceptCheckEnabled`：
+
+- 启动时由 `RuntimeConfig.activeOntology(...)` 决定 —— 库里有已发布版本，
+  或配了 `CAIRN_ONTOLOGY_FILE`，即为启用
+- 本体发布成功时置位
+
+`Ontology` 类型本身无法区分「从未配置」与「配置了一个空的本体」，
+所以这个信息只能在 runtime 层持有。`ConceptReferences.dangling` 也据此
+简化：**空集就是空集**（全部悬空），`null` 才表示没有本体。
 
 ### 3. 引用计数用扫描，不存引用表
 

@@ -464,6 +464,84 @@ class ModelAdminServerTest {
                     .isEqualTo(200);
         }
 
+        /**
+         * 三个状态必须给出**一致**的结论：
+         *
+         * <ol>
+         *   <li>从未发布本体 → 不检查（模型可以不用本体）</li>
+         *   <li>已发布空本体 → 检查（启用了本体，声明概念就是悬空）</li>
+         *   <li>已发布有概念的本体 → 检查</li>
+         * </ol>
+         *
+         * <p>早先用「概念集是否为空」兼表前两者，导致发布放行、体检报错。
+         * 这组测试钉住「发布」与「体检」两处口径一致。
+         */
+        @Nested
+        @DisplayName("本体三状态：发布与体检口径一致")
+        class OntologyStates {
+
+            /** 发布一个概念集为空的本体。 */
+            private void publishEmptyOntology() throws Exception {
+                post("/admin/ontologies", "{\"name\":\"empty\",\"description\":\"t\"}");
+                String seed = "ontology: []\n";
+                var seedBody = JSON.createObjectNode().put("doc", seed);
+                var draft = post("/admin/ontologies/empty/versions", seedBody.toString());
+                long id = json(draft).get("id").asLong();
+                int rev = json(draft).get("rev").asInt();
+                // 发布它 —— 内容就是空
+                var body = JSON.createObjectNode().put("doc", seed).put("rev", rev);
+                put("/admin/ontology-versions/" + id, body.toString());
+                var r = post("/admin/ontology-versions/" + id + "/publish", null);
+                assertThat(r.statusCode()).as("发布空本体失败：%s", r.body()).isEqualTo(200);
+            }
+
+            @Test
+            @DisplayName("① 从未发布本体：发布放行，体检不报概念问题")
+            void neverPublished() throws Exception {
+                long id = draftWith("s1", modelWithConcept("AnyConcept"));
+
+                var lint = json(post("/admin/versions/" + id + "/lint", null));
+                assertThat(lint.get("ok").asBoolean())
+                        .as("没有本体时不该因为声明了概念就报错")
+                        .isTrue();
+
+                assertThat(post("/admin/versions/" + id + "/publish", null).statusCode())
+                        .isEqualTo(200);
+            }
+
+            @Test
+            @DisplayName("② 已发布空本体：发布被拒，体检也报 —— 两处口径一致")
+            void publishedButEmpty() throws Exception {
+                publishEmptyOntology();
+                long id = draftWith("s2", modelWithConcept("AnyConcept"));
+
+                var lint = json(post("/admin/versions/" + id + "/lint", null));
+
+                var publish = post("/admin/versions/" + id + "/publish", null);
+
+                // 关键：两者必须同结论。之前发布放行、体检报错，用户无所适从。
+                assertThat(lint.get("ok").asBoolean())
+                        .as("体检必须报（本体已启用但没有这个概念）")
+                        .isFalse();
+                assertThat(publish.statusCode())
+                        .as("发布也必须拒 —— 与体检口径一致")
+                        .isEqualTo(422);
+            }
+
+            @Test
+            @DisplayName("③ 已发布有概念的本体：概念对得上就放行、体检通过")
+            void publishedWithConcepts() throws Exception {
+                publishOntology();
+                long id = draftWith("s3", modelWithConcept("Dept"));
+
+                var lint = json(post("/admin/versions/" + id + "/lint", null));
+
+                assertThat(lint.get("ok").asBoolean()).isTrue();
+                assertThat(post("/admin/versions/" + id + "/publish", null).statusCode())
+                        .isEqualTo(200);
+            }
+        }
+
         @Test
         @DisplayName("概念端点带引用计数：Dept 被一个已发布模型字段引用")
         void conceptCounts() throws Exception {
