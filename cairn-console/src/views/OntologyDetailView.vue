@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, type ConceptList, type OntologyImpact, type OntologyVersion } from '../api/admin'
+import {
+  api,
+  type ConceptDraft,
+  type ConceptList,
+  type OntologyImpact,
+  type OntologyVersion,
+} from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
 
 /**
@@ -15,6 +21,15 @@ import { ApiError, errorMessage } from '../api/http'
  * <p>但**发布影响面**要有：删一个被已发布模型引用的概念，那些模型会
  * 变成悬空引用 —— 按它筛选不再展开子类型，而查询不会报错。
  * 所以点发布前先算一遍，把后果摆在确认弹窗里（ADR-0019）。
+ *
+ * <h2>表单 / YAML 双模式（ADR-0021）</h2>
+ *
+ * <p>表单是日常维护的默认方式：概念列表 + 增删改。
+ * YAML 模式保留给行间注释、表单不支持的字段。
+ *
+ * <p>切换方向：**表单 → YAML 是单向的**。表单保存时序列化，
+ * 会丢注释，所以切过去之后不能再切回来（否则用户以为注释还在）。
+ * 反向（YAML → 表单）随时可以，因为它是解析，不丢东西。
  */
 const props = defineProps<{ name: string }>()
 
@@ -23,6 +38,28 @@ const current = ref<OntologyVersion | null>(null)
 const doc = ref('')
 const loading = ref(false)
 const error = ref('')
+
+/**
+ * 编辑模式。
+ *
+ * 新建草稿默认表单；打开已有文档时先探一下能不能结构化 ——
+ * 文档坏了（比如刚在 YAML 里写错）就留在 YAML，让用户改，
+ * 而不是切过去再报错。
+ */
+const mode = ref<'form' | 'yaml'>('form')
+/** 当前版本是否支持表单（后端能解析成结构）。 */
+const formAvailable = ref(true)
+/**
+ * 表单内容。与 `doc` 的同步方向是单向的：表单 → doc。
+ *
+ * `doc` 是提交给后端的东西，表单只是它的一个视图 —— 但表单**不解析** doc，
+ * 它自己持有结构化状态，由后端的 structure 端点填充。
+ */
+const concepts = ref<ConceptDraft[]>([])
+/** 表单不支持编辑的字段，必须显示出来（ADR-0021）。 */
+const unsupported = ref<string[]>([])
+const formLoading = ref(false)
+const formError = ref('')
 
 /**
  * 这个本体是不是当前生效的那个。
@@ -40,6 +77,8 @@ const dirty = computed(() => current.value !== null && doc.value !== current.val
 const saving = ref(false)
 const saveError = ref('')
 const saveOk = ref('')
+/** 发布成功但有副作用时的提示。与 saveOk 分开：一个是成功，一个是警告。 */
+const publishWarning = ref('')
 
 const publishing = ref(false)
 const publishError = ref('')
@@ -127,8 +166,127 @@ async function open(id: number): Promise<void> {
     saveError.value = ''
     saveOk.value = ''
     publishError.value = ''
+    publishWarning.value = ''
+    await loadForm()
   } catch (e: unknown) {
     error.value = errorMessage(e)
+  }
+}
+
+/**
+ * 拉结构化内容，填进表单。
+ *
+ * 失败时**不报页面级错误** —— 文档解析不了是"这份文档不能用表单"，
+ * 不是"页面坏了"。留在 YAML 模式并说明原因，用户仍能编辑。
+ */
+async function loadForm(): Promise<void> {
+  if (!current.value) return
+  formLoading.value = true
+  formError.value = ''
+  try {
+    const s = await api.ontologyStructure(current.value.id)
+    concepts.value = s.concepts
+    unsupported.value = s.unsupported ?? []
+    formAvailable.value = true
+    // 能用表单时默认表单 —— 那是日常维护的方式
+    mode.value = 'form'
+  } catch (e: unknown) {
+    formAvailable.value = false
+    concepts.value = []
+    unsupported.value = []
+    mode.value = 'yaml'
+    formError.value = errorMessage(e)
+  } finally {
+    formLoading.value = false
+  }
+}
+
+/** 表单是否有未写回文档的改动。 */
+const formDirty = ref(false)
+
+/** 新增一个概念，接在末尾。名字留在空让用户填 —— 用「新概念」会撞名。 */
+function addConcept(): void {
+  concepts.value = [...concepts.value, {
+    concept: '',
+    type: 'EntityType',
+    extends: [],
+    description: '',
+  }]
+  formDirty.value = true
+}
+
+function removeConcept(index: number): void {
+  const target = concepts.value[index]
+  // 被别的概念 extends 时不能直接删 —— 那会留下悬空的父引用，
+  // 本体自己就解析不了。提示用户先改子概念的 extends。
+  const children = concepts.value
+    .filter((c) => c.extends.includes(target.concept))
+    .map((c) => c.concept)
+  if (children.length > 0) {
+    formError.value = `「${target.concept}」被 ${children.join('、')} 继承，`
+      + `请先把它们的 extends 改掉再删除。`
+    return
+  }
+  concepts.value = concepts.value.filter((_, i) => i !== index)
+  formDirty.value = true
+  formError.value = ''
+}
+
+/** 任何字段变更都要标脏 —— 否则用户改了却不提示保存。 */
+function touchForm(): void {
+  formDirty.value = true
+}
+
+/**
+ * 父概念用逗号分隔的输入框编辑。
+ *
+ * 不用多选下拉：概念的父子关系是任意的（可以多父），
+ * 而下拉在概念多时很难找。逗号分隔配自动补全更实际。
+ */
+function setExtends(index: number, raw: string): void {
+  const parents = raw.split(',').map((s) => s.trim()).filter((s) => s !== '')
+  const next = [...concepts.value]
+  next[index] = { ...next[index], extends: parents }
+  concepts.value = next
+  touchForm()
+}
+
+/**
+ * 用表单内容生成新文档。
+ *
+ * **不直接保存** —— 与概念归属编辑同一个原则：返回改好的 doc 填进编辑器，
+ * 用户还要点保存。自动保存会让「点一下加一行」变成一次版本写入。
+ */
+async function applyForm(): Promise<void> {
+  if (!current.value) return
+  formError.value = ''
+
+  // 表单是**从服务端那份 doc** 解析出来的。如果用户切到表单后又在 YAML
+  // 里改过（doc 变了），以旧 doc 为基准生成会把那些改动覆盖掉。
+  // 这种情况要求用户先决定留哪一份，而不是替他猜。
+  if (doc.value !== (current.value.doc ?? '')) {
+    formError.value = '编辑器里的 YAML 已被改过（不是当前版本原文）。'
+      + '表单是以版本原文为基准生成的，直接写回会覆盖你刚才在 YAML 里的改动。'
+      + '请先保存或撤销 YAML 改动，再切回表单。'
+    return
+  }
+
+  try {
+    const res = await api.saveOntologyStructure(
+      current.value.id, current.value.rev, concepts.value)
+    doc.value = res.doc
+    formDirty.value = false
+    if (res.problem) {
+      // 生成了，但现在不能保存 —— 让用户看到自己的改动再修，
+      // 比直接拒绝、让他重来要好
+      formError.value = `已写回编辑器，但现在还不能保存：${res.problem}`
+      saveOk.value = ''
+    } else {
+      formError.value = ''
+      saveOk.value = '已把表单改动写进编辑器 —— 检查后点「保存」才会写入版本。'
+    }
+  } catch (e: unknown) {
+    formError.value = errorMessage(e)
   }
 }
 
@@ -148,6 +306,10 @@ async function save(): Promise<void> {
       const { doc: _omit, ...meta } = updated
       versions.value[idx] = meta
     }
+    // 保存后文档被重排了（表单写回时序列化过），表单要与新原文同步 ——
+    // 否则下次 applyForm 会用旧 rev 撞 409，或者拿旧结构覆盖新内容。
+    formDirty.value = false
+    await loadForm()
   } catch (e: unknown) {
     if (e instanceof ApiError && e.isConflict) {
       saveError.value = '有人先改了这个版本。你的改动还在编辑器里 —— 复制出去，刷新后再粘贴。'
@@ -245,9 +407,6 @@ async function publish(): Promise<void> {
     publishing.value = false
   }
 }
-
-/** 发布成功但有副作用时的提示。与 saveOk 分开：一个是成功，一个是警告。 */
-const publishWarning = ref('')
 
 // ── 生效状态：概念引用数 + 悬空引用 ──
 /**
@@ -397,7 +556,117 @@ watch(() => props.name, () => {
           要改内容请新建一个草稿。
         </p>
 
+        <!-- 模式切换（ADR-0021）。只在草稿上给切换：
+             已发布版本只读，切模式没有意义。 -->
+        <div v-if="current.status === 'DRAFT'" class="mode-bar" role="tablist"
+          aria-label="编辑模式">
+          <button
+            type="button"
+            role="tab"
+            class="mode-btn"
+            :class="{ 'mode-active': mode === 'form' }"
+            :aria-selected="mode === 'form'"
+            :disabled="!formAvailable"
+            :title="formAvailable ? '' : '这份文档无法用表单编辑，请用 YAML 修正'"
+            @click="mode = 'form'"
+          >
+            表单
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-btn"
+            :class="{ 'mode-active': mode === 'yaml' }"
+            :aria-selected="mode === 'yaml'"
+            @click="mode = 'yaml'"
+          >
+            YAML
+          </button>
+          <span v-if="mode === 'yaml'" class="mode-hint">
+            行间注释与表单未覆盖的字段在这里编辑。
+            <strong>用表单写回会重排格式并丢注释</strong> —— 需要注释就留在 YAML 模式。
+          </span>
+          <span v-else-if="formDirty" class="mode-hint mode-dirty">
+            表单有未写回的改动 —— 点「写回编辑器」。
+          </span>
+        </div>
+
+        <!-- 表单模式 -->
+        <section v-if="mode === 'form' && current.status === 'DRAFT'" class="panel"
+          aria-label="概念表单">
+          <p v-if="formLoading" class="note">正在解析文档…</p>
+          <p v-else-if="formError" class="note note-danger" role="alert">{{ formError }}</p>
+
+          <template v-else>
+            <p v-if="unsupported.length > 0" class="note note-warn">
+              <strong>这些字段只能去 YAML 模式改：</strong>
+              <code v-for="(u, i) in unsupported" :key="u" class="code-inline">
+                {{ i > 0 ? ' ' : '' }}{{ u }}
+              </code>
+              <br />
+              它们会原样保留在文档里，表单不会动。
+            </p>
+
+            <div class="concept-table">
+              <div class="concept-row concept-head">
+                <span>概念</span>
+                <span>类型</span>
+                <span>父概念（逗号分隔）</span>
+                <span>说明</span>
+                <span />
+              </div>
+              <div v-for="(c, i) in concepts" :key="i" class="concept-row">
+                <input
+                  v-model="c.concept"
+                  class="input mono"
+                  placeholder="Dept"
+                  aria-label="概念名"
+                  @input="touchForm"
+                />
+                <select v-model="c.type" class="input" aria-label="类型" @change="touchForm">
+                  <option value="EntityType">EntityType</option>
+                  <option value="ValueType">ValueType</option>
+                </select>
+                <input
+                  :value="c.extends.join(', ')"
+                  class="input mono"
+                  placeholder="留空表示根概念"
+                  aria-label="父概念"
+                  @input="setExtends(i, ($event.target as HTMLInputElement).value)"
+                />
+                <input
+                  v-model="c.description"
+                  class="input"
+                  placeholder="这个概念的说明"
+                  aria-label="说明"
+                  @input="touchForm"
+                />
+                <button class="btn btn-quiet btn-sm" type="button"
+                  :title="`删除 ${c.concept || '这个空行'}`" @click="removeConcept(i)">
+                  删除
+                </button>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button class="btn btn-quiet btn-sm" type="button" @click="addConcept">
+                ＋ 新增概念
+              </button>
+              <button class="btn btn-primary btn-sm" type="button"
+                :disabled="!formDirty" @click="applyForm">
+                写回编辑器
+              </button>
+            </div>
+            <p class="field-note">
+              写回只是把表单内容变成 YAML 填进编辑器，<strong>还要点保存</strong>才写入版本。
+              保存后格式会重排、注释会丢 —— 需要保留注释请直接用 YAML 模式。
+            </p>
+          </template>
+        </section>
+
+        <!-- YAML 模式 -->
         <textarea
+          v-if="mode === 'yaml' || current.status !== 'DRAFT'"
           v-model="doc"
           class="editor mono"
           spellcheck="false"
@@ -616,6 +885,90 @@ watch(() => props.name, () => {
 }
 
 .dim { color: var(--ink-faint); }
+
+/* ── 模式切换（ADR-0021）──
+ * 分段控件：两个互斥视图，用「选中的那个有底」表达，而不是两个按钮。
+ * 与导航的药丸形态一致，用户不用重新学。
+ */
+.mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-1);
+  background: var(--surface-sunk);
+  border-radius: calc(var(--radius) + 2px);
+  width: fit-content;
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.mode-btn:hover:not(:disabled) { color: var(--ink); }
+
+.mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.mode-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgb(0 0 0 / 0.06));
+}
+
+.mode-hint {
+  flex-basis: 100%;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  padding: 0 var(--space-2) var(--space-1);
+}
+
+.mode-dirty { color: var(--warn-ink); }
+
+/* ── 概念表单 ── */
+.concept-table {
+  margin-top: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.concept-row {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr 1.3fr 1.6fr auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.concept-row:first-child { border-top: 0; }
+
+.concept-head {
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.form-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+@media (max-width: 900px) {
+  .concept-row {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+  .concept-head { display: none; }
+}
 
 /* 页标题旁的生效标记。与标题基线对齐，不撑高行高 */
 .page-tag {

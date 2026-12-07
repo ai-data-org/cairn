@@ -170,6 +170,35 @@ export interface OntologyList {
   activeOntologyName?: string | null
 }
 
+/**
+ * 表单模式下的一个概念。见 ADR-0021。
+ *
+ * 只有表单能编辑的字段 —— `identify_by` / `derived_by` 之类原样留在
+ * 文档里，由后端保真带出。
+ */
+export interface ConceptDraft {
+  concept: string
+  type: string
+  description?: string
+  /** 父概念。决定「筛父概念自动含子概念」能展开到哪些 */
+  extends: string[]
+  /** 约束表达式。表单只是展示，编辑请去 YAML */
+  requires?: string[]
+}
+
+/**
+ * GET /ontology-versions/{id}/structure 的响应。
+ *
+ * `unsupported` 列出表单**不支持编辑**的字段 —— 必须显示出来，
+ * 否则用户会以为那些内容丢了（ADR-0021）。
+ */
+export interface OntologyStructure {
+  concepts: ConceptDraft[]
+  rev: number
+  status: string
+  unsupported: string[]
+}
+
 export interface OntologyVersion {
   id: number
   ontologyId: number
@@ -266,6 +295,28 @@ export const api = {
    */
   ontologyImpact: (id: number) =>
     http.get<OntologyImpact>(`/ontology-versions/${id}/impact`),
+
+  /**
+   * 读结构化内容（表单模式，ADR-0021）。
+   *
+   * 后端解析 YAML —— 前端不碰文本，只发表单意图。
+   */
+  ontologyStructure: (id: number) =>
+    http.get<OntologyStructure>(`/ontology-versions/${id}/structure`),
+
+  /**
+   * 用表单内容生成新文档。**不保存** —— 返回改好的 doc，用户还要点保存。
+   *
+   * 后端以原始文档为基准改，未知字段保真带回。
+   *
+   * `problem` 非空表示生成成功但**现在还不能保存**（比如父概念还没建、
+   * 或者成环）。文档照样返回，让用户看到自己的编辑再修。
+   */
+  saveOntologyStructure: (id: number, rev: number, concepts: ConceptDraft[]) =>
+    http.post<{ doc: string; rev: number; note: string; problem?: string }>(
+      `/ontology-versions/${id}/structure`,
+      { rev, concepts },
+    ),
 
   /**
    * 发布本体。响应里带影响面（`affectedModels` 等）——

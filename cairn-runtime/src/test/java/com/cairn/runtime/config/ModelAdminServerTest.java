@@ -410,6 +410,179 @@ class ModelAdminServerTest {
                 assertThat(o.get("active").asBoolean()).isFalse();
             }
         }
+
+        // ── 结构化读写（表单模式，ADR-0021）──
+
+        /** 取版本当前的 rev —— 建草稿时写入了种子，rev 不是 0。 */
+        private int revOf(long id) throws Exception {
+            return json(get("/admin/ontology-versions/" + id)).get("rev").asInt();
+        }
+
+        /** 建一个带未知字段的本体草稿，返回版本 id。 */
+        private long draftWith(String name, String doc) throws Exception {
+            post("/admin/ontologies", "{\"name\":\"" + name + "\",\"description\":\"d\"}");
+            var created = post("/admin/ontologies/" + name + "/versions",
+                    JSON.createObjectNode().put("doc", doc).toString());
+            return json(created).get("id").asLong();
+        }
+
+        @Test
+        @DisplayName("GET structure 返回概念列表，并列出表单不支持编辑的字段")
+        void readsStructure() throws Exception {
+            long id = draftWith("s1", """
+                    name: s1
+                    ai_context:
+                      owner: data-team
+                    ontology:
+                      - concept: Dept
+                        type: EntityType
+                        identify_by: [dept_code]
+                        description: 部门
+                      - concept: TechDept
+                        type: EntityType
+                        extends: [Dept]
+                    """);
+
+            var body = json(get("/admin/ontology-versions/" + id + "/structure"));
+
+            assertThat(body.get("concepts")).hasSize(2);
+            assertThat(body.get("concepts").get(0).get("concept").asText()).isEqualTo("Dept");
+            assertThat(body.get("concepts").get(1).get("extends").toString()).contains("Dept");
+            // 用户要能知道哪些字段得去 YAML 改
+            assertThat(body.get("unsupported").toString())
+                    .contains("ai_context")
+                    .contains("identify_by");
+        }
+
+        @Test
+        @DisplayName("POST structure 返回改好的 doc，**不保存**")
+        void structureDoesNotSave() throws Exception {
+            long id = draftWith("s2", """
+                    name: s2
+                    ontology:
+                      - concept: Dept
+                        type: EntityType
+                        identify_by: [dept_code]
+                    """);
+            int rev = json(get("/admin/ontology-versions/" + id)).get("rev").asInt();
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[
+                      {"concept":"Dept","type":"EntityType","description":"部门"},
+                      {"concept":"RndDept","type":"EntityType","extends":["Dept"]}
+                    ]}
+                    """.formatted(rev));
+
+            assertThat(resp.statusCode()).as("body=%s", resp.body()).isEqualTo(200);
+            String doc = json(resp).get("doc").asText();
+            assertThat(doc).contains("RndDept");
+            // 保真：未知字段还在
+            assertThat(doc).contains("identify_by");
+
+            // 关键：库里没变
+            String stored = json(get("/admin/ontology-versions/" + id)).get("doc").asText();
+            assertThat(stored).doesNotContain("RndDept");
+        }
+
+        @Test
+        @DisplayName("乐观锁：rev 不对返回 409")
+        void structureConflict() throws Exception {
+            long id = draftWith("s3", "name: s3\nontology:\n  - {concept: A, type: EntityType}\n");
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":999,"concepts":[{"concept":"B","type":"EntityType"}]}
+                    """);
+
+            assertThat(resp.statusCode()).isEqualTo(409);
+            assertThat(json(resp).get("code").asText()).isEqualTo("conflict");
+        }
+
+        @Test
+        @DisplayName("已发布版本不能用表单改 —— 返回 409 而不是悄悄改")
+        void structureOnPublishedRejected() throws Exception {
+            long id = draftWith("s4", "name: s4\nontology:\n  - {concept: A, type: EntityType}\n");
+            int rev = revOf(id);
+            post("/admin/ontology-versions/" + id + "/publish", null);
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[{"concept":"B","type":"EntityType"}]}
+                    """.formatted(rev));
+
+            assertThat(resp.statusCode()).isEqualTo(409);
+            assertThat(json(resp).get("code").asText()).isEqualTo("not_draft");
+        }
+
+        @Test
+        @DisplayName("概念重名被拒绝 —— 不能产出自己解析不了的文档")
+        void structureRejectsDuplicate() throws Exception {
+            long id = draftWith("s5", "name: s5\nontology:\n  - {concept: A, type: EntityType}\n");
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[
+                      {"concept":"A","type":"EntityType"},
+                      {"concept":"A","type":"EntityType"}
+                    ]}
+                    """.formatted(revOf(id)));
+
+            assertThat(resp.statusCode()).as("body=%s", resp.body()).isEqualTo(400);
+            assertThat(json(resp).get("message").asText()).contains("重名");
+        }
+
+        @Test
+        @DisplayName("概念名留空 → 400，生成阶段就拒绝 —— 那会产出坏文档")
+        void structureRejectsBlankName() throws Exception {
+            long id = draftWith("s6", "name: s6\nontology:\n  - {concept: A, type: EntityType}\n");
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[{"concept":"  ","type":"EntityType"}]}
+                    """.formatted(revOf(id)));
+
+            assertThat(resp.statusCode()).isEqualTo(400);
+        }
+
+        @Test
+        @DisplayName("父概念还不存在 → 200 但带 problem，用户能看到自己的编辑再修")
+        void danglingParentReturnsDocWithProblem() throws Exception {
+            // 用户在表单里先写了 A extends B，还没建 B。
+            // 直接 400 会让他看不到刚改的东西，只能重来。
+            long id = draftWith("s7", "name: s7\nontology:\n  - {concept: A, type: EntityType}\n");
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[{"concept":"A","type":"EntityType","extends":["B"]}]}
+                    """.formatted(revOf(id)));
+
+            assertThat(resp.statusCode()).isEqualTo(200);
+            var body = json(resp);
+            assertThat(body.get("doc").asText()).contains("extends");
+            assertThat(body.get("problem").asText()).contains("不存在");
+
+            // 但这样的文档**不能保存** —— 坏文档进不了库
+            var save = put("/admin/ontology-versions/" + id,
+                    JSON.createObjectNode().put("doc", body.get("doc").asText())
+                            .put("rev", revOf(id)).toString());
+            assertThat(save.statusCode()).isGreaterThanOrEqualTo(400);
+        }
+
+        @Test
+        @DisplayName("成环同样：返回 doc + problem，保存被拒")
+        void cycleReturnsDocWithProblem() throws Exception {
+            long id = draftWith("s8", "name: s8\nontology:\n  - {concept: A, type: EntityType}\n");
+
+            var resp = post("/admin/ontology-versions/" + id + "/structure", """
+                    {"rev":%d,"concepts":[
+                      {"concept":"A","type":"EntityType","extends":["B"]},
+                      {"concept":"B","type":"EntityType","extends":["A"]}
+                    ]}
+                    """.formatted(revOf(id)));
+
+            assertThat(resp.statusCode()).isEqualTo(200);
+            assertThat(json(resp).get("problem").asText()).contains("环");
+
+            var save = put("/admin/ontology-versions/" + id,
+                    JSON.createObjectNode().put("doc", json(resp).get("doc").asText())
+                            .put("rev", revOf(id)).toString());
+            assertThat(save.statusCode()).isGreaterThanOrEqualTo(400);
+        }
     }
 
     @Nested

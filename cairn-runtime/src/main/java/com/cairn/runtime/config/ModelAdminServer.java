@@ -321,6 +321,8 @@ public final class ModelAdminServer {
                 }
                 case "publish" -> publishOntology(ex, id);
                 case "impact" -> ontologyImpact(ex, id);
+                // 结构化读写（表单模式，ADR-0021）
+                case "structure" -> ontologyStructure(ex, id);
                 default -> respond(ex, 404,
                         error("not_found", "未知操作：" + action, java.util.Map.of()));
             }
@@ -652,6 +654,188 @@ public final class ModelAdminServer {
         var v = ontologies.updateDraft(id, text(body, "doc"), rev,
                 textOr(body, "by", "anonymous"));
         respond(ex, 200, ontologyVersionBody(v));
+    }
+
+    /**
+     * 结构化读写本体（表单模式，ADR-0021）。
+     *
+     * <pre>
+     *   GET  /ontology-versions/{id}/structure
+     *        → {concepts:[...], unsupported:[...], name, description}
+     *   POST /ontology-versions/{id}/structure
+     *        {concepts:[...], rev:N, by:"..."}
+     *        → 改好的 doc + 新 rev（**不保存**，用户还要点保存）
+     * </pre>
+     *
+     * <h2>为什么 POST 不直接保存</h2>
+     *
+     * <p>与概念归属编辑（ADR-0015）同一个原则：表单操作返回**改好的文档**，
+     * 用户的改动先落在编辑器里。自动保存会让「点一下删除」变成一次版本写入。
+     *
+     * <h2>保真</h2>
+     *
+     * <p>以原始文档的 JSON 树为基准改，未知字段（{@code identify_by}、
+     * {@code derived_by}、{@code ai_context}…）原样保留 ——
+     * 见 {@link com.cairn.ontology.OntologyDocumentTree}。
+     */
+    private void ontologyStructure(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = ontologies.versionById(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "本体版本不存在", java.util.Map.of()));
+            return;
+        }
+        String method = ex.getRequestMethod();
+        if ("GET".equals(method)) {
+            ObjectNode out = JSON.createObjectNode();
+            try {
+                var tree = com.cairn.ontology.OntologyDocumentTree.parse(v.doc());
+                ArrayNode arr = out.putArray("concepts");
+                for (var c : com.cairn.ontology.OntologyDocumentTree.concepts(tree)) {
+                    ObjectNode n = arr.addObject();
+                    n.put("concept", c.concept());
+                    n.put("type", c.type());
+                    if (c.description() != null) {
+                        n.put("description", c.description());
+                    }
+                    ArrayNode ext = n.putArray("extends");
+                    c.extends_().forEach(ext::add);
+                    ArrayNode req = n.putArray("requires");
+                    c.requires().forEach(req::add);
+                }
+                out.put("rev", v.rev());
+                out.put("status", v.status().name());
+                // 表单覆盖不到的字段：明说出来，让用户知道要去 YAML 模式改。
+                // 不能「表单里没有 = 不存在」—— 那会让用户以为内容丢了。
+                ArrayNode unsupported = out.putArray("unsupported");
+                collectUnsupportedKeys(tree, unsupported);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, error("bad_doc",
+                        "这份文档无法用表单编辑：" + e.getMessage()
+                                + "。请切到 YAML 模式修正后再回来。", java.util.Map.of()));
+                return;
+            }
+            respond(ex, 200, out);
+            return;
+        }
+
+        if (!"POST".equals(method)) {
+            respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.of()));
+            return;
+        }
+        if (!v.status().equals(com.cairn.runtime.config.ModelVersion.Status.DRAFT)) {
+            respond(ex, 409, error("not_draft",
+                    "已发布的版本不可修改 —— 请新建一个草稿。", java.util.Map.of()));
+            return;
+        }
+
+        JsonNode body = readBody(ex);
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt() : Integer.MIN_VALUE;
+        if (rev != v.rev()) {
+            ObjectNode out = error("conflict",
+                    "版本已被他人修改（期望 rev=" + rev + "，实际 rev=" + v.rev()
+                            + "）。请刷新后重试。", java.util.Map.of());
+            ObjectNode details = out.putObject("details");
+            details.put("expectedRev", rev);
+            details.put("actualRev", v.rev());
+            respond(ex, 409, out);
+            return;
+        }
+
+        List<com.cairn.ontology.OntologyDocumentTree.ConceptView> concepts = new ArrayList<>();
+        JsonNode arr = body.get("concepts");
+        if (arr == null || !arr.isArray()) {
+            respond(ex, 400, error("bad_request", "concepts 必须是数组", java.util.Map.of()));
+            return;
+        }
+        for (JsonNode n : arr) {
+            ArrayNode ext = new ObjectMapper().createArrayNode();
+            if (n.get("extends") instanceof ArrayNode e) {
+                ext = e;
+            }
+            // description 是**可选**的 —— 用 textOr 而不是 text，
+            // 后者对空值抛「缺少字段」。删掉一句说明不该让整个保存失败。
+            concepts.add(com.cairn.ontology.OntologyDocumentTree.ConceptView.of(
+                    text(n, "concept"),
+                    textOr(n, "type", null),
+                    toStrList(ext),
+                    textOr(n, "description", null)));
+        }
+
+        String newDoc;
+        try {
+            var tree = com.cairn.ontology.OntologyDocumentTree.parse(v.doc());
+            newDoc = com.cairn.ontology.OntologyDocumentTree.write(
+                    com.cairn.ontology.OntologyDocumentTree.replaceConcepts(tree, concepts));
+        } catch (IllegalArgumentException e) {
+            // 生成阶段就失败（概念重名、名字为空）—— 这是表单内容本身的错，
+            // 必须当场拒绝，否则会产出一份坏文档。
+            respond(ex, 400, error("bad_structure", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        // 校验生成结果。**校验失败不拒绝**，而是带上警告返回 ——
+        // 用户在表单里改到一半（比如 A 的父概念还没建）时，
+        // 拒绝会让他看不到自己刚改的东西，只能重来。
+        // 这里是「提示」而不是「通过」：doc 还会（在保存时）被
+        // OntologyStore.validate 再拦一次，坏文档进不了库。
+        String problem = null;
+        try {
+            OntologyStore.validate(newDoc);
+        } catch (IllegalArgumentException e) {
+            problem = e.getMessage();
+        }
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("doc", newDoc);
+        out.put("rev", v.rev());
+        if (problem == null) {
+            out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
+        } else {
+            // 明确告诉用户：能看能改，但现在这个状态不能保存
+            out.put("problem", problem);
+            out.put("note", "已生成新文档，但它现在还**不能保存** —— "
+                    + "下面的问题修好之前，保存会被拒绝。");
+        }
+        respond(ex, 200, out);
+    }
+
+    private static List<String> toStrList(ArrayNode arr) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            if (n.isTextual() && !n.asText().isBlank()) {
+                out.add(n.asText());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 收集文档里表单**不支持编辑**的字段路径。
+     *
+     * <p>只报顶层与概念级的未知键 —— 那是最可能承载其它工具数据的地方。
+     */
+    private static void collectUnsupportedKeys(JsonNode tree, ArrayNode out) {
+        java.util.Set<String> known = java.util.Set.of(
+                "name", "description", "ontology");
+        tree.fieldNames().forEachRemaining(f -> {
+            if (!known.contains(f)) {
+                out.add(f);
+            }
+        });
+        JsonNode concepts = tree.get("ontology");
+        if (concepts != null && concepts.isArray()) {
+            java.util.Set<String> knownConcept = java.util.Set.of(
+                    "concept", "type", "extends", "requires", "description");
+            java.util.Set<String> extra = new java.util.LinkedHashSet<>();
+            for (JsonNode c : concepts) {
+                c.fieldNames().forEachRemaining(f -> {
+                    if (!knownConcept.contains(f)) {
+                        extra.add("ontology[].concept." + f);
+                    }
+                });
+            }
+            extra.forEach(out::add);
+        }
     }
 
     /**
