@@ -259,4 +259,55 @@ class OntologyStoreTest {
             assertThat(st.conceptCount()).isZero();
         }
     }
+
+    @Nested
+    @DisplayName("latestPublished —— 生效本体的选择规则")
+    class LatestPublished {
+
+        /** 建本体 + 一个草稿，返回 (本体 id, 草稿版本 id)。 */
+        private long[] draft(String name) throws Exception {
+            long id = store.create(name, null);
+            var v = store.createDraft(id, VALID, "a");
+            return new long[]{id, v.id()};
+        }
+
+        @Test
+        @DisplayName("取最近发布的那个，不是名字排序第一个")
+        void picksMostRecent() throws Exception {
+            // 名字故意让字母序与发布顺序相反：alpha 先发，beta 后发。
+            // 旧实现取 list() 第一个（字母序）= alpha，与「发布即生效」不一致。
+            long[] alpha = draft("alpha");
+            long[] beta = draft("beta");
+            store.publish(alpha[1], "a");
+            // published_at 精度到秒，隔开以免同秒
+            Thread.sleep(1100);
+            store.publish(beta[1], "a");
+
+            assertThat(store.latestPublished()).get()
+                    .extracting(OntologyStore.OntologySummary::name)
+                    .isEqualTo("beta");
+        }
+
+        @Test
+        @DisplayName("发布顺序反过来时，结论也跟着反过来 —— 不是写死按名字")
+        void orderMatters() throws Exception {
+            long[] alpha = draft("alpha");
+            long[] beta = draft("beta");
+            store.publish(beta[1], "a");
+            Thread.sleep(1100);
+            store.publish(alpha[1], "a");
+
+            assertThat(store.latestPublished()).get()
+                    .extracting(OntologyStore.OntologySummary::name)
+                    .isEqualTo("alpha");
+        }
+
+        @Test
+        @DisplayName("没有已发布本体时为空")
+        void emptyWhenNonePublished() throws Exception {
+            draft("only-draft");
+
+            assertThat(store.latestPublished()).isEmpty();
+        }
+    }
 }

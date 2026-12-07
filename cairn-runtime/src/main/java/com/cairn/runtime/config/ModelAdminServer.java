@@ -557,7 +557,14 @@ public final class ModelAdminServer {
     // ────────────────────────────────────────────────────────
 
     private void listOntologies(HttpExchange ex) throws IOException, SQLException {
+        // 哪个本体现在生效。**必须标出来** —— 多个本体可以各自发布，
+        // 但查询只用其中一个（最近发布那个）。不标的话，用户看到两个
+        // 「已发布」，不知道哪个的概念层级在起作用。
+        var active = conceptCheckEnabled ? ontologies.latestPublished().orElse(null) : null;
+
         ObjectNode out = JSON.createObjectNode();
+        out.put("activeOntologyId", active == null ? null : active.id());
+        out.put("activeOntologyName", active == null ? null : active.name());
         ArrayNode arr = out.putArray("ontologies");
         var stats = ontologies.statsByOntologyId();
         for (var o : ontologies.list()) {
@@ -571,6 +578,9 @@ public final class ModelAdminServer {
                 n.put("publishedVersion", v.versionNo());
                 n.put("publishedVersionId", v.id());
             });
+            // 生效标记。与「已发布」是两件事：已发布 = 有生效版本；
+            // 生效 = 当前查询编译用的就是它。
+            n.put("active", active != null && active.id() == o.id());
             var st = stats.get(o.id());
             n.put("versionCount", st == null ? 0 : st.versionCount());
             n.put("draftCount", st == null ? 0 : st.draftCount());

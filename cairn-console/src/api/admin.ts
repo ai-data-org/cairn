@@ -148,12 +148,26 @@ export interface OntologySummary {
   published: boolean
   publishedVersion?: number
   publishedVersionId?: number
+  /**
+   * **当前生效**的本体 —— 查询编译用的就是它的概念层级。
+   *
+   * 与 `published` 是两件事：多个本体可以各自有已发布版本，
+   * 但只有一个生效（最近发布那个）。
+   */
+  active?: boolean
   versionCount: number
   draftCount: number
   lastPublishedAt?: string
   lastUpdatedBy?: string
   /** 已发布版本里的概念数。未发布时为 0 */
   conceptCount: number
+}
+
+/** 本体列表的响应。`activeOntologyId/Name` 指明哪个在生效。 */
+export interface OntologyList {
+  ontologies: OntologySummary[]
+  activeOntologyId?: number | null
+  activeOntologyName?: string | null
 }
 
 export interface OntologyVersion {
@@ -226,7 +240,7 @@ export const api = {
       { changes },
     ),
 
-  listOntologies: () => http.get<{ ontologies: OntologySummary[] }>('/ontologies'),
+  listOntologies: () => http.get<OntologyList>('/ontologies'),
 
   createOntology: (name: string, description: string) =>
     http.post<{ id: number }>('/ontologies', { name, description }),

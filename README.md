@@ -242,6 +242,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
 - [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
 - [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
+- [ADR 0020](docs/decisions/0020-active-ontology-selection.md) —— 多个本体并存时，最近发布的那个生效
 
 ## 本体层
 
@@ -287,6 +288,9 @@ export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
   有影响时还会打 WARN 日志
 - 已产生的悬空引用（模型发布后本体删了概念）在 `/admin/concepts` 的
   `dangling` 里逐字段可查：哪个模型的哪个字段挂在哪个不存在的概念上
+- **多个本体并存时，最近发布的那个生效**（ADR-0020）。列表页标「生效中」
+  / 「未生效」，详情页在未生效时告诉你去哪儿看。
+  重启不会切换生效本体 —— 发布时与重启后用的是同一条规则
 
 > 为什么模型侧拦、本体侧不拦：模型声明了不存在的概念，是模型自己的文档
 > 不自洽；而本体删一个被引用的概念，本体自己是对的，只是和别人不一致。

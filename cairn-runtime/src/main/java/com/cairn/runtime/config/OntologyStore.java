@@ -159,6 +159,41 @@ public final class OntologyStore {
         }
     }
 
+    /**
+     * **最近发布**的那个本体 —— 生效的那一个。
+     *
+     * <h2>为什么需要这个</h2>
+     *
+     * <p>多个本体可以各自有已发布版本，但查询编译只用一个 ({@code ConceptClosure})。
+     * 选哪个必须是**确定且一致**的规则，否则用户会看到「已发布」
+     * 却发现没生效。
+     *
+     * <p>之前用的是 {@code list()} 的第一个 —— 那按名字排序，与
+     * 「谁最后发布」无关。而运行时发布一个本体后，代码直接把它设为生效。
+     * 于是重启前后可能对不上：重启前是刚发布那个，重启后变成字母序第一个。
+     *
+     * <p>现在统一成「最近发布」。这条规则同时满足两件事：
+     * 运行时发布后立刻生效的那个，恰好就是重启后会选中的那个。
+     *
+     * @return 没有任何已发布本体时为空
+     */
+    public Optional<OntologySummary> latestPublished() throws SQLException {
+        try (Statement s = conn.createStatement();
+             ResultSet rs = s.executeQuery("""
+                     SELECT o.id, o.name, o.description
+                     FROM cairn_ontology o
+                     JOIN cairn_ontology_version v
+                       ON v.ontology_id = o.id AND v.status = 'PUBLISHED'
+                     ORDER BY v.published_at DESC, o.name ASC
+                     LIMIT 1
+                     """)) {
+            return rs.next()
+                    ? Optional.of(new OntologySummary(rs.getLong(1), rs.getString(2),
+                            rs.getString(3)))
+                    : Optional.empty();
+        }
+    }
+
     public long create(String name, String description) throws SQLException {
         if (name == null || !name.matches("[a-zA-Z][a-zA-Z0-9_-]{0,63}")) {
             throw new IllegalArgumentException(

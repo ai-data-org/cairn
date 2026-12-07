@@ -177,15 +177,18 @@ public final class RuntimeConfig {
         if (store != null) {
             try {
                 var os = new OntologyStore(store.connection());
-                for (var summary : os.list()) {
-                    var pub = os.published(summary.id());
-                    if (pub.isPresent()) {
-                        var o = OntologyStore.toOntology(pub.get().doc());
-                        log.info("本体从配置库加载：{} v{}（{} 个概念）",
-                                summary.name(), pub.get().versionNo(), o.concepts().size());
-                        // 已发布版本存在 → 启用，即使它一个概念都没有
-                        return new ActiveOntology(o, true);
-                    }
+                // 选「最近发布」而不是「list() 第一个」。
+                // 后者按名字排序，与运行时「发布即生效」的规则不一致 ——
+                // 表现是重启前后生效的本体变了，而用户看不出为什么。
+                // 详见 OntologyStore.latestPublished 的注释。
+                var summary = os.latestPublished().orElse(null);
+                if (summary != null) {
+                    var pub = os.published(summary.id()).orElseThrow();
+                    var o = OntologyStore.toOntology(pub.doc());
+                    log.info("本体从配置库加载：{} v{}（{} 个概念）",
+                            summary.name(), pub.versionNo(), o.concepts().size());
+                    // 已发布版本存在 → 启用，即使它一个概念都没有
+                    return new ActiveOntology(o, true);
                 }
                 log.info("配置库里没有已发布的本体，回落到文件");
             } catch (Exception e) {

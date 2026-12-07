@@ -362,6 +362,54 @@ class ModelAdminServerTest {
 
             assertThat(r.statusCode()).isGreaterThanOrEqualTo(400);
         }
+
+        /** 建本体 + 发布一个含单个概念的本体。 */
+        private long publishNamed(String name, String concept) throws Exception {
+            post("/admin/ontologies", "{\"name\":\"" + name + "\",\"description\":\"d\"}");
+            String seed = "ontology:\n  - {concept: Root, type: EntityType}\n";
+            var created = post("/admin/ontologies/" + name + "/versions",
+                    JSON.createObjectNode().put("doc", seed).toString());
+            long id = json(created).get("id").asLong();
+            int rev = json(created).get("rev").asInt();
+            String doc = "ontology:\n  - {concept: " + concept + ", type: EntityType}\n";
+            put("/admin/ontology-versions/" + id,
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).toString());
+            post("/admin/ontology-versions/" + id + "/publish", null);
+            return id;
+        }
+
+        @Test
+        @DisplayName("列表标出生效本体 —— 多个都能发布，但只一个生效")
+        void marksActiveOntology() throws Exception {
+            publishNamed("alpha", "Dept");
+            // 间隔一秒，保证 published_at 不同
+            Thread.sleep(1100);
+            publishNamed("beta", "Team");
+
+            var body = json(get("/admin/ontologies"));
+
+            assertThat(body.get("activeOntologyName").asText()).isEqualTo("beta");
+            for (var o : body.get("ontologies")) {
+                String name = o.get("name").asText();
+                assertThat(o.get("published").asBoolean()).as("%s 应已发布", name).isTrue();
+                assertThat(o.get("active").asBoolean())
+                        .as("%s 的生效标记", name)
+                        .isEqualTo(name.equals("beta"));
+            }
+        }
+
+        @Test
+        @DisplayName("没有已发布本体时不标任何生效")
+        void nothingActive() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"draftonly\",\"description\":\"d\"}");
+
+            var body = json(get("/admin/ontologies"));
+
+            assertThat(body.get("activeOntologyId").isNull()).isTrue();
+            for (var o : body.get("ontologies")) {
+                assertThat(o.get("active").asBoolean()).isFalse();
+            }
+        }
     }
 
     @Nested

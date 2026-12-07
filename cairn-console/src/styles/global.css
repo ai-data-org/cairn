@@ -460,6 +460,19 @@ select.input {
   color: var(--danger-ink);
 }
 
+/*
+ * 「生效中」—— 实心深色 + 反白。
+ *
+ * 不用彩色：状态标签里绿色已经是「已发布」，再引入第二种高饱和色
+ * 会让人分不清哪个更重要。**实心 vs 描边**是更强的层级信号：
+ * 生效中的那一个应当在扫一眼时最先被看到。
+ */
+.tag-active {
+  background: var(--accent);
+  color: var(--surface);
+  font-weight: 600;
+}
+
 /* 「有草稿待发布」这类"需要动作但不算错"的提示 */
 .tag-warn {
   background: var(--warn-soft);

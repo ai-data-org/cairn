@@ -24,6 +24,17 @@ const doc = ref('')
 const loading = ref(false)
 const error = ref('')
 
+/**
+ * 这个本体是不是当前生效的那个。
+ *
+ * 多个本体可以各自发布，但查询只用最近发布的那一个 ——
+ * 不标出来的话，用户在两个「已发布」的本体之间分不清谁在起作用。
+ * 未知（拉不到列表）时为 null，不显示标记，而不是误标成「未生效」。
+ */
+const isActive = ref<boolean | null>(null)
+/** 生效的是哪个本体 —— 本页未生效时告诉用户去哪儿看。 */
+const activeOntologyName = ref<string | null>(null)
+
 const dirty = computed(() => current.value !== null && doc.value !== current.value.doc)
 
 const saving = ref(false)
@@ -85,6 +96,26 @@ async function load(): Promise<void> {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
+  }
+  await loadActiveState()
+}
+
+/**
+ * 判断本页是不是生效本体。
+ *
+ * 拉列表而不是读 `listOntologyVersions` —— 后者只给本体的版本，
+ * 拿不到「谁在生效」。失败时置 null（不显示标记），而不是 false：
+ * 误标成「未生效」会让用户以为需要重新发布。
+ */
+async function loadActiveState(): Promise<void> {
+  try {
+    const res = await api.listOntologies()
+    const self = res.ontologies.find((o) => o.name === props.name)
+    isActive.value = self ? self.active === true : null
+    activeOntologyName.value = res.activeOntologyName ?? null
+  } catch {
+    isActive.value = null
+    activeOntologyName.value = null
   }
 }
 
@@ -276,7 +307,13 @@ watch(() => props.name, () => {
     <header class="page-head">
       <div>
         <p class="crumb"><RouterLink to="/ontologies">本体</RouterLink> / {{ name }}</p>
-        <h1 class="page-title mono">{{ name }}</h1>
+        <h1 class="page-title mono">
+          {{ name }}
+          <span v-if="isActive === true" class="tag tag-active page-tag"
+            title="查询编译当前用的就是这个本体的概念层级">生效中</span>
+          <span v-else-if="isActive === false" class="tag tag-archived page-tag"
+            title="已发布，但查询用的是另一个本体">未生效</span>
+        </h1>
       </div>
       <label class="actor field">
         <span class="label">操作人</span>
@@ -285,6 +322,17 @@ watch(() => props.name, () => {
     </header>
 
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
+    <!-- 未生效时必须说清「生效的是谁」—— 只说「未生效」用户不知道该去哪儿改 -->
+    <p v-else-if="isActive === false" class="note note-warn">
+      <strong>这个本体已发布，但不是当前生效的那个。</strong>
+      查询编译用的是
+      <RouterLink v-if="activeOntologyName" :to="`/ontologies/${activeOntologyName}`">
+        {{ activeOntologyName }}
+      </RouterLink>
+      <template v-else>另一个本体</template>
+      —— 多个本体可以各自发布，但只有一个生效（最近发布那个）。
+      要让这个生效，在这里发布一个版本即可。
+    </p>
     <div v-else-if="loading" class="note">加载中…</div>
 
     <div v-else class="detail-layout">
@@ -568,6 +616,13 @@ watch(() => props.name, () => {
 }
 
 .dim { color: var(--ink-faint); }
+
+/* 页标题旁的生效标记。与标题基线对齐，不撑高行高 */
+.page-tag {
+  margin-left: var(--space-2);
+  vertical-align: middle;
+  font-size: var(--text-xs);
+}
 
 .ref-list {
   margin-top: var(--space-3);

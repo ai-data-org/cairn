@@ -258,11 +258,27 @@ onMounted(load)
               <td class="cell-text" data-label="说明">{{ o.description || '—' }}</td>
               <td data-label="状态">
                 <span class="tag-list">
+                <!-- 生效标记放最前：多个本体都能「已发布」，但只有一个在起作用。
+                     不标出来的话，用户看到两个已发布，不知道哪个的概念层级生效。 -->
+                <span
+                  v-if="o.active"
+                  class="tag tag-active"
+                  title="查询编译当前用的就是这个本体的概念层级"
+                >
+                  生效中
+                </span>
                 <span v-if="o.published" class="tag tag-published">
                   已发布 v{{ o.publishedVersion }}
                 </span>
                 <span v-else class="tag tag-draft" title="没有已发布版本，概念展开不会生效">
                   未发布
+                </span>
+                <span
+                  v-if="o.published && !o.active"
+                  class="tag tag-archived"
+                  title="已发布，但当前生效的是另一个本体（最近发布那个）"
+                >
+                  未生效
                 </span>
                 <span
                   v-if="o.draftCount > 0"
