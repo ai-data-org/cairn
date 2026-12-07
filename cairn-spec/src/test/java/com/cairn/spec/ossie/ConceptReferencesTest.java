@@ -159,6 +159,52 @@ class ConceptReferencesTest {
     }
 
     @Nested
+    @DisplayName("impactOnPublish —— 新本体发布后哪些已发布模型会悬空")
+    class Impact {
+
+        @Test
+        @DisplayName("按模型分组，每个字段带概念名 —— 只说字段名不够修")
+        void groupsByModelWithConcept() {
+            var published = java.util.Map.of("sales", model);
+
+            var impact = ConceptReferences.impactOnPublish(published, Set.of("Dept"));
+
+            assertThat(impact).containsOnlyKeys("sales");
+            assertThat(impact.get("sales")).anySatisfy(r -> {
+                assertThat(r.name()).isEqualTo("orders.typo");
+                assertThat(r.concept()).isEqualTo("TypoDept");
+            });
+        }
+
+        @Test
+        @DisplayName("全部概念都在新本体里 → 空影响面")
+        void noImpact() {
+            var impact = ConceptReferences.impactOnPublish(
+                    java.util.Map.of("sales", model), Set.of("Dept", "TechDept", "TypoDept"));
+
+            assertThat(impact).isEmpty();
+        }
+
+        @Test
+        @DisplayName("没有已发布模型 → 空影响面")
+        void noModels() {
+            assertThat(ConceptReferences.impactOnPublish(
+                    java.util.Map.of(), Set.of())).isEmpty();
+        }
+
+        @Test
+        @DisplayName("多个模型分别报告，互不干扰")
+        void multipleModels() {
+            var impact = ConceptReferences.impactOnPublish(
+                    java.util.Map.of("sales", model, "finance", model),
+                    Set.of("Dept"));
+
+            assertThat(impact).containsOnlyKeys("sales", "finance");
+            assertThat(impact.get("sales")).hasSize(2);  // TypoDept + TechDept 都被删了
+        }
+    }
+
+    @Nested
     @DisplayName("ModelLint：概念存在性检查")
     class Lint {
 

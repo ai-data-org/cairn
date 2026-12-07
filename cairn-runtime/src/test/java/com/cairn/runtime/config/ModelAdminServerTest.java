@@ -581,4 +581,148 @@ class ModelAdminServerTest {
             assertThat(dept.get("refCount").asInt()).isZero();
         }
     }
+
+    @Nested
+    @DisplayName("悬空可见性：本体发布影响面与逐字段明细")
+    class DanglingVisibility {
+
+        /** 发布一个只含 Dept / TechDept 的本体。 */
+        private void publishFullOntology() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"org\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Root, type: EntityType}\n";
+            var draft = post("/admin/ontologies/org/versions",
+                    JSON.createObjectNode().put("doc", seed).toString());
+            long id = json(draft).get("id").asLong();
+            int rev = json(draft).get("rev").asInt();
+            String doc = """
+                    ontology:
+                      - {concept: Dept, type: EntityType}
+                      - {concept: TechDept, type: EntityType, extends: [Dept]}
+                    """;
+            put("/admin/ontology-versions/" + id,
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).toString());
+            post("/admin/ontology-versions/" + id + "/publish", null);
+        }
+
+        /** 发布一个新版本的本体（只剩 Dept，删掉 TechDept）。 */
+        private HttpResponse<String> publishOntologyWithoutTechDept() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"org2\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Dept, type: EntityType}\n";
+            var draft = post("/admin/ontologies/org2/versions",
+                    JSON.createObjectNode().put("doc", seed).toString());
+            long id = json(draft).get("id").asLong();
+            int rev = json(draft).get("rev").asInt();
+            String doc = """
+                    ontology:
+                      - {concept: Dept, type: EntityType}
+                    """;
+            put("/admin/ontology-versions/" + id,
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).toString());
+            // 直接发布一个不含 TechDept 的本体 —— 已发布模型里有字段挂 TechDept
+            return post("/admin/ontology-versions/" + id + "/publish", null);
+        }
+
+        private String modelWithConcept(String name, String concept) {
+            return """
+                    version: "0.3.0.dev0"
+                    name: %s
+                    datasets:
+                      - name: orders
+                        source: dw.orders
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                          - name: team
+                            expression: {sql: team}
+                            nonportable_extensions:
+                              - vendor_name: cairn
+                                data: {concept: %s}
+                    """.formatted(name, concept);
+        }
+
+        /** 建并发布一个模型。返回版本 id。 */
+        private long publishModel(String modelName, String doc) throws Exception {
+            post("/admin/models", "{\"name\":\"" + modelName + "\",\"description\":\"t\"}");
+            var seed = JSON.createObjectNode().put("doc", """
+                    version: "0.3.0.dev0"
+                    name: %s
+                    datasets:
+                      - name: seed
+                        source: dw.seed
+                        primary_key: [id]
+                        fields:
+                          - name: id
+                            expression: {sql: id}
+                    """.formatted(modelName));
+            var created = post("/admin/models/" + modelName + "/versions", seed.toString());
+            long id = json(created).get("id").asLong();
+            int rev = json(created).get("rev").asInt();
+            put("/admin/versions/" + id,
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).toString());
+            return id;
+        }
+
+        @Test
+        @DisplayName("本体发布返回影响面，但**不拦截**发布（200）")
+        void ontologyPublishReportsImpactWithoutBlocking() throws Exception {
+            publishFullOntology();
+            // 模型引用 TechDept —— 发布时 TechDept 还存在，所以能发
+            long mid = publishModel("uses_tech", modelWithConcept("uses_tech", "TechDept"));
+            assertThat(post("/admin/versions/" + mid + "/publish", null).statusCode())
+                    .isEqualTo(200);
+
+            // 新本体删掉 TechDept
+            var r = publishOntologyWithoutTechDept();
+
+            // 关键：**200 而不是 4xx** —— 本体侧只报告，不卡发布
+            assertThat(r.statusCode()).isEqualTo(200);
+            var body = json(r);
+            assertThat(body.get("affectedFieldCount").asInt()).isEqualTo(1);
+            assertThat(body.get("affectedModels").toString()).contains("uses_tech");
+            assertThat(body.get("warning").asText()).contains("悬空");
+        }
+
+        @Test
+        @DisplayName("影响面为空时没有 warning")
+        void noImpactNoWarning() throws Exception {
+            publishFullOntology();
+
+            var r = publishOntologyWithoutTechDept();
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("affectedFieldCount").asInt()).isZero();
+            assertThat(json(r).has("warning")).isFalse();
+        }
+
+        @Test
+        @DisplayName("/admin/concepts 给出逐字段明细，不只数量")
+        void conceptsEndpointListsDanglingFields() throws Exception {
+            publishFullOntology();
+            long mid = publishModel("uses_tech", modelWithConcept("uses_tech", "TechDept"));
+            post("/admin/versions/" + mid + "/publish", null);
+            publishOntologyWithoutTechDept();
+
+            var body = json(get("/admin/concepts"));
+
+            assertThat(body.get("danglingRefCount").asInt()).isEqualTo(1);
+            var d = body.get("dangling").get(0);
+            assertThat(d.get("model").asText()).isEqualTo("uses_tech");
+            assertThat(d.get("dataset").asText()).isEqualTo("orders");
+            assertThat(d.get("field").asText()).isEqualTo("team");
+            assertThat(d.get("concept").asText()).isEqualTo("TechDept");
+        }
+
+        @Test
+        @DisplayName("草稿不受影响面影响 —— 它还没生效")
+        void draftsDoNotAffectImpact() throws Exception {
+            publishFullOntology();
+            long mid = publishModel("only_draft", modelWithConcept("only_draft", "TechDept"));
+            // 不发布，只留草稿
+
+            var r = publishOntologyWithoutTechDept();
+
+            assertThat(json(r).get("affectedFieldCount").asInt()).isZero();
+        }
+    }
 }

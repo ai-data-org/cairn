@@ -645,25 +645,86 @@ public final class ModelAdminServer {
 
     private void publishOntology(HttpExchange ex, long id) throws IOException, SQLException {
         JsonNode body = readBody(ex);
+        String by = textOr(body, "by", "anonymous");
         ontologies.publish(id, textOr(body, "by", "anonymous"));
         var v = ontologies.versionById(id).orElseThrow();
         // 刷新生效本体 —— 不刷的话发布了也没生效，而用户以为生效了。
         // 那正是「看起来正常但实际没变」的失败模式。
+        //
+        // 影响面：新本体会让哪些已发布模型变成悬空。
+        // **这是报告，不是拦截** —— 见 ADR-0019。
+        // 拦截会让两个独立版本的聚合根互相卡死：一个不再维护的模型
+        // 能永久锁住某个概念，而紧急修复却被别人排期。
+        var impact = new java.util.LinkedHashMap<String,
+                java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>();
         try {
-            activeOntology = OntologyStore.toOntology(v.doc());
-            // 发布成功 → 本体能力已启用（即使这份本体一个概念都没有）。
-            // 不置位的话，发布一个空本体后模型仍然可以随便声明概念，
-            // 而界面上已经显示「本体已发布」—— 用户以为是生效的。
+            var parsed = OntologyStore.toOntology(v.doc());
+            // 计算影响面用**即将生效**的本体，不是旧的 activeOntology；
+            // 否则报告的还是上一版的状态，没有意义。
+            if (conceptCheckEnabled) {
+                // 先算：这一步要知道新本体有哪些概念
+                impact.putAll(com.cairn.spec.ossie.ConceptReferences.impactOnPublish(
+                        publishedModels(), parsed.concepts()));
+            }
+            activeOntology = parsed;
             conceptCheckEnabled = true;
-            log.info("本体已生效：v{}（{} 个概念，{} 个有子类型）",
-                    v.versionNo(), activeOntology.concepts().size(),
-                    activeOntology.conceptsWithChildren());
+
+            if (impact.isEmpty()) {
+                log.info("本体已生效：v{}（{} 个概念，{} 个有子类型），"
+                                + "没有已发布模型受影响",
+                        v.versionNo(), activeOntology.concepts().size(),
+                        activeOntology.conceptsWithChildren());
+            } else {
+                int fields = impact.values().stream().mapToInt(java.util.List::size).sum();
+                // WARN 而不是 INFO —— 线上模型静默失效是危险信号，
+                // 被默认日志级别藏起来就等于没说（ADR-0012）
+                log.warn("本体已生效：v{}，但 **{} 个已发布模型共 {} 个字段**变成了悬空引用 —— "
+                                + "按这些概念筛选将不再展开子类型，但查询不会报错。"
+                                + "涉及模型：{}",
+                        v.versionNo(), impact.size(), fields, impact.keySet());
+            }
             // 查询服务也换掉 —— 否则界面上「已发布」，查询里没生效
             ontologyListener.accept(activeOntology);
         } catch (RuntimeException e) {
             log.error("本体发布后解析失败：{}", e.getMessage(), e);
+            respond(ex, 500, error("bad_ontology",
+                    "本体已存库，但生效时解析失败：" + e.getMessage(),
+                    java.util.Map.of()));
+            return;
         }
-        respond(ex, 200, ontologyVersionBody(v));
+
+        // 响应里带影响面：前端可以把它显示成「这次发布会破坏 N 个模型」，
+        // 让用户知道发布后的后果 —— 同样不拦，只告知。
+        respond(ex, 200, ontologyPublishBody(v, impact));
+    }
+
+    /** 本体发布的响应体：版本信息 + 影响面（不拦截，只报告）。 */
+    private ObjectNode ontologyPublishBody(
+            com.cairn.runtime.config.OntologyStore.OntologyVersion v,
+            java.util.Map<String, java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>
+                    impact) {
+        ObjectNode out = ontologyVersionBody(v);
+        ArrayNode affected = out.putArray("affectedModels");
+        int total = 0;
+        for (var e : impact.entrySet()) {
+            ObjectNode m = affected.addObject();
+            m.put("model", e.getKey());
+            ArrayNode fields = m.putArray("fields");
+            for (var r : e.getValue()) {
+                ObjectNode f = fields.addObject();
+                f.put("dataset", r.dataset());
+                f.put("field", r.field());
+                f.put("concept", r.concept());
+            }
+            total += e.getValue().size();
+        }
+        out.put("affectedFieldCount", total);
+        if (total > 0) {
+            out.put("warning", "这次发布让 " + impact.size() + " 个已发布模型的 "
+                    + total + " 个字段变成悬空引用。按这些概念筛选将不再展开子类型，"
+                    + "但查询不会报错 —— 请尽快修模型，或恢复被删除的概念。");
+        }
+        return out;
     }
 
     private ObjectNode ontologyVersionBody(OntologyStore.OntologyVersion v) {
@@ -754,6 +815,29 @@ public final class ModelAdminServer {
     }
 
     /**
+     * 所有**已发布**模型，模型名 → 解析后的模型。
+     *
+     * <p>解析失败的（库里的文档被手改坏了）跳过并告警 —— 它不该让
+     * 整个概念页或影响面分析失败。草稿不包含：它还没生效。
+     */
+    private java.util.Map<String, SemanticModel> publishedModels() throws SQLException {
+        java.util.Map<String, SemanticModel> out = new java.util.LinkedHashMap<>();
+        for (var summary : store.listModels()) {
+            var published = store.published(summary.id()).orElse(null);
+            if (published == null) {
+                continue;
+            }
+            try {
+                out.put(summary.name(), ModelStore.validate(published.doc()));
+            } catch (IllegalArgumentException e) {
+                log.warn("模型「{}」的已发布版本无法解析，跳过：{}",
+                        summary.name(), e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /**
      * 概念列表 —— 编辑器做下拉与层级展示用。
      *
      * <p>没配本体时返回空数组而非错误：**那是合法状态**，
@@ -768,33 +852,23 @@ public final class ModelAdminServer {
         //
         // 用「已发布」而不是「全部版本」：草稿里的归属还没生效，
         // 把它算进引用数会让用户以为删概念会破坏已经在用的东西。
+        var published = publishedModels();
         var counts = new java.util.LinkedHashMap<String, Integer>();
         var refsByConcept = new java.util.LinkedHashMap<String,
                 java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>();
-        var danglingCount = 0;
-        for (var summary : store.listModels()) {
-            var published = store.published(summary.id()).orElse(null);
-            if (published == null) {
-                continue;
-            }
-            SemanticModel m;
-            try {
-                m = ModelStore.validate(published.doc());
-            } catch (IllegalArgumentException e) {
-                // 库里的已发布版本坏了（手改过）—— 不影响这页的其它内容
-                log.warn("模型「{}」的已发布版本无法解析，跳过引用统计：{}",
-                        summary.name(), e.getMessage());
-                continue;
-            }
-            var byConcept = com.cairn.spec.ossie.ConceptReferences.byConcept(m);
+        var dangling = new java.util.ArrayList<DanglingRow>();
+        for (var entry : published.entrySet()) {
+            var byConcept = com.cairn.spec.ossie.ConceptReferences.byConcept(entry.getValue());
             for (var e : byConcept.entrySet()) {
                 counts.merge(e.getKey(), e.getValue().size(), Integer::sum);
                 refsByConcept.computeIfAbsent(e.getKey(), k -> new java.util.ArrayList<>())
                         .addAll(e.getValue());
             }
             if (conceptCheckEnabled) {
-                danglingCount += com.cairn.spec.ossie.ConceptReferences
-                        .dangling(m, activeOntology.concepts()).size();
+                for (var r : com.cairn.spec.ossie.ConceptReferences
+                        .dangling(entry.getValue(), activeOntology.concepts())) {
+                    dangling.add(new DanglingRow(entry.getKey(), r));
+                }
             }
         }
 
@@ -819,10 +893,26 @@ public final class ModelAdminServer {
                 refs.add(r.name());
             }
         }
-        // 库里已发布模型里、指向本体中**不存在**的概念的字段数。
-        // 正常应当是 0；非 0 说明有模型发布时本体里还有这个概念，之后被删了。
-        out.put("danglingRefCount", danglingCount);
+        // 悬空引用：已发布模型里、指向本体中**不存在**的概念的字段。
+        // 正常应当是空；非空说明有模型发布时本体里还有这个概念，之后被删了。
+        //
+        // 给的是**逐字段明细**而不是数量：只知道「有 2 个坏了」没法修，
+        // 得知道是哪两个、挂的是哪个概念。
+        out.put("danglingRefCount", dangling.size());
+        ArrayNode danglingArr = out.putArray("dangling");
+        for (var d : dangling) {
+            ObjectNode n = danglingArr.addObject();
+            n.put("model", d.model());
+            n.put("dataset", d.ref().dataset());
+            n.put("field", d.ref().field());
+            n.put("concept", d.ref().concept());
+        }
         respond(ex, 200, out);
+    }
+
+    /** 一条悬空引用：哪个模型的哪个字段，挂在一个不存在的概念上。 */
+    private record DanglingRow(String model,
+                               com.cairn.spec.ossie.ConceptReferences.Reference ref) {
     }
 
     /**

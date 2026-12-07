@@ -44,8 +44,10 @@ public final class ConceptReferences {
      *
      * @param dataset 字段所在 dataset
      * @param field   字段名
+     * @param concept 它声明的概念名。**带上它**：报告悬空时用户需要知道
+     *                「这个字段挂的是哪个不存在的概念」，只说字段名不够
      */
-    public record Reference(String dataset, String field) {
+    public record Reference(String dataset, String field, String concept) {
         /** 给用户看的全名。 */
         public String name() {
             return dataset + "." + field;
@@ -68,7 +70,7 @@ public final class ConceptReferences {
                     continue;
                 }
                 out.computeIfAbsent(f.concept(), k -> new ArrayList<>())
-                        .add(new Reference(ds.name(), f.name()));
+                        .add(new Reference(ds.name(), f.name(), f.concept()));
             }
         }
         out.replaceAll((k, v) -> v.stream()
@@ -121,6 +123,36 @@ public final class ConceptReferences {
             }
         });
         out.sort(Comparator.comparing(Reference::name));
+        return out;
+    }
+
+    /**
+     * 一套新本体发布后，**哪些已发布模型会变成悬空**。
+     *
+     * <h2>为什么这个方向只报告不拦截</h2>
+     *
+     * <p>模型侧拦住「声明了本体里没有的概念」是合理的：那是模型自己的文档
+     * 不自洽。但反向拦截（本体不许删被引用的概念）会让两个各自独立版本的
+     * 聚合根互相卡住（ADR-0014）：一个不再维护的模型就永久锁死某个概念，
+     * 紧急修复也被别人排期。所以这里只算影响面，由人决定。
+     *
+     * @param knownConcepts 新本体里真实存在的概念名（空集表示新本体没有概念）
+     * @param published     **已发布**模型：模型名 → 模型。草稿不算 ——
+     *                      它还没生效，算进来会让影响面看起来比实际严重
+     * @return 按模型名分组的影响面，空表示这次发布不会破坏任何已发布模型
+     */
+    public static Map<String, List<Reference>> impactOnPublish(
+            Map<String, SemanticModel> published, Set<String> knownConcepts) {
+        Map<String, List<Reference>> out = new java.util.LinkedHashMap<>();
+        if (published == null || knownConcepts == null) {
+            return out;
+        }
+        for (var e : published.entrySet()) {
+            List<Reference> broken = dangling(e.getValue(), knownConcepts);
+            if (!broken.isEmpty()) {
+                out.put(e.getKey(), broken);
+            }
+        }
         return out;
     }
 

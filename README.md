@@ -241,6 +241,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
 - [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
+- [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
 
 ## 本体层
 
@@ -281,6 +282,15 @@ export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
     `CAIRN_ONTOLOGY_FILE`
   - 从未用过本体的部署不受影响 —— 模型可以声明概念而不报错
 - 概念列表带 `refCount` / `refs` —— 删概念前能看到被哪些字段引用
+- **本体发布只报告影响面，不拦截**（ADR-0019）：响应里的
+  `affectedModels` / `affectedFieldCount` 列出这次发布会破坏哪些已发布模型；
+  有影响时还会打 WARN 日志
+- 已产生的悬空引用（模型发布后本体删了概念）在 `/admin/concepts` 的
+  `dangling` 里逐字段可查：哪个模型的哪个字段挂在哪个不存在的概念上
+
+> 为什么模型侧拦、本体侧不拦：模型声明了不存在的概念，是模型自己的文档
+> 不自洽；而本体删一个被引用的概念，本体自己是对的，只是和别人不一致。
+> 反向拦截会让一个不再维护的模型永久锁死某个概念 —— 代价远高于收益。
 
 > 为什么发布时要拦：拼错概念名不会有任何报错。编译期闭包退化成
 > 恒等变换，查询照跑，只是「筛父概念自动含子类型」悄悄失效 ——
