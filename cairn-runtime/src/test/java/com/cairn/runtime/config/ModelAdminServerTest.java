@@ -724,5 +724,72 @@ class ModelAdminServerTest {
 
             assertThat(json(r).get("affectedFieldCount").asInt()).isZero();
         }
+
+        @Test
+        @DisplayName("发布前能预览影响面 —— 不用真的发布就知道后果")
+        void impactPreviewWithoutPublishing() throws Exception {
+            publishFullOntology();
+            long mid = publishModel("uses_tech", modelWithConcept("uses_tech", "TechDept"));
+            post("/admin/versions/" + mid + "/publish", null);
+
+            // 建一个删掉 TechDept 的草稿，但**不发布**
+            post("/admin/ontologies", "{\"name\":\"preview\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Dept, type: EntityType}\n";
+            var draft = post("/admin/ontologies/preview/versions",
+                    JSON.createObjectNode().put("doc", seed).toString());
+            long vid = json(draft).get("id").asLong();
+
+            var r = get("/admin/ontology-versions/" + vid + "/impact");
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            var body = json(r);
+            assertThat(body.get("available").asBoolean()).isTrue();
+            assertThat(body.get("affectedFieldCount").asInt()).isEqualTo(1);
+            assertThat(body.get("affectedModels").toString()).contains("uses_tech");
+
+            // 关键：预览不影响生效本体
+            var concepts = json(get("/admin/concepts"));
+            assertThat(concepts.get("danglingRefCount").asInt())
+                    .as("预览不能改变现状")
+                    .isZero();
+        }
+
+        @Test
+        @DisplayName("本体未启用时预览说「无法分析」，不说「没影响」")
+        void impactWhenOntologyNotEnabled() throws Exception {
+            // 先建一个本体草稿，但不确定有没有已发布本体
+            post("/admin/ontologies", "{\"name\":\"never\",\"description\":\"t\"}");
+            String seed = "ontology:\n  - {concept: Dept, type: EntityType}\n";
+            var draft = post("/admin/ontologies/never/versions",
+                    JSON.createObjectNode().put("doc", seed).toString());
+            long vid = json(draft).get("id").asLong();
+
+            var body = json(get("/admin/ontology-versions/" + vid + "/impact"));
+
+            // 前提：这个测试类里没有发布过本体（每个用例独立 H2）
+            assertThat(body.get("available").asBoolean()).isFalse();
+            assertThat(body.get("reason").asText()).isNotBlank();
+        }
+
+        @Test
+        @DisplayName("不存在的本体版本 → 404")
+        void impactUnknownVersion() throws Exception {
+            assertThat(get("/admin/ontology-versions/99999/impact").statusCode())
+                    .isEqualTo(404);
+        }
+
+        @Test
+        @DisplayName("发布不是 GET —— 用 GET 打 publish 返回 405，不执行")
+        void publishRequiresPost() throws Exception {
+            publishFullOntology();
+            post("/admin/ontologies", "{\"name\":\"g\",\"description\":\"t\"}");
+            var draft = post("/admin/ontologies/g/versions",
+                    JSON.createObjectNode().put("doc",
+                            "ontology:\n  - {concept: Dept, type: EntityType}\n").toString());
+            long vid = json(draft).get("id").asLong();
+
+            assertThat(get("/admin/ontology-versions/" + vid + "/publish").statusCode())
+                    .isEqualTo(405);
+        }
     }
 }

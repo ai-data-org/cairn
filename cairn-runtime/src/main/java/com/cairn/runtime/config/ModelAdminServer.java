@@ -320,6 +320,7 @@ public final class ModelAdminServer {
                     }
                 }
                 case "publish" -> publishOntology(ex, id);
+                case "impact" -> ontologyImpact(ex, id);
                 default -> respond(ex, 404,
                         error("not_found", "未知操作：" + action, java.util.Map.of()));
             }
@@ -643,10 +644,55 @@ public final class ModelAdminServer {
         respond(ex, 200, ontologyVersionBody(v));
     }
 
+    /**
+     * 预览：这份本体如果发布，会让哪些已发布模型变成悬空。
+     *
+     * <p>**只读**，不发布。前端在确认发布前调用它 —— 与模型页的
+     * 「发布影响面」是同一个交互模式：先看后果，再点确认。
+     *
+     * <p>为什么必须能预览：只在发布后报告影响面，用户看到时已经生效了。
+     * 那时他只能手忙脚乱去修模型，或者回滚 —— 而提前知道就能决定「先改模型」。
+     */
+    private void ontologyImpact(HttpExchange ex, long id) throws IOException, SQLException {
+        if (!"GET".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            return;
+        }
+        var v = ontologies.versionById(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "本体版本不存在", java.util.Map.of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        // 能否分析：没启用概念检查时，「没有影响」与「不检查」是两回事，
+        // 前端要能区分 —— 把「不知道」显示成「没事」是最危险的。
+        out.put("available", conceptCheckEnabled);
+        if (!conceptCheckEnabled) {
+            out.put("reason", "本体能力还没启用（还没有已发布的本体），"
+                    + "概念归属不会被校验，这次发布也不会有悬空引用。");
+            respond(ex, 200, out);
+            return;
+        }
+        try {
+            var parsed = OntologyStore.toOntology(v.doc());
+            var impact = com.cairn.spec.ossie.ConceptReferences.impactOnPublish(
+                    publishedModels(), parsed.concepts());
+            out.setAll(impactBody(impact));
+        } catch (RuntimeException e) {
+            // 文档解析不了：明确说「分析不了」，不说「没影响」
+            out.put("available", false);
+            out.put("reason", "本体文档无法解析，无法分析影响面：" + e.getMessage());
+        }
+        respond(ex, 200, out);
+    }
+
     private void publishOntology(HttpExchange ex, long id) throws IOException, SQLException {
-        JsonNode body = readBody(ex);
-        String by = textOr(body, "by", "anonymous");
-        ontologies.publish(id, textOr(body, "by", "anonymous"));
+        // 只支持 POST —— 发布是写操作，不能因为 GET 就执行
+        if (!"POST".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
+            return;
+        }
+        ontologies.publish(id, textOr(readBody(ex), "by", "anonymous"));
         var v = ontologies.versionById(id).orElseThrow();
         // 刷新生效本体 —— 不刷的话发布了也没生效，而用户以为生效了。
         // 那正是「看起来正常但实际没变」的失败模式。
@@ -662,7 +708,6 @@ public final class ModelAdminServer {
             // 计算影响面用**即将生效**的本体，不是旧的 activeOntology；
             // 否则报告的还是上一版的状态，没有意义。
             if (conceptCheckEnabled) {
-                // 先算：这一步要知道新本体有哪些概念
                 impact.putAll(com.cairn.spec.ossie.ConceptReferences.impactOnPublish(
                         publishedModels(), parsed.concepts()));
             }
@@ -704,6 +749,18 @@ public final class ModelAdminServer {
             java.util.Map<String, java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>
                     impact) {
         ObjectNode out = ontologyVersionBody(v);
+        out.setAll(impactBody(impact));
+        return out;
+    }
+
+    /**
+     * 影响面的 JSON 形态。预览与发布共用同一份 —— 两边字段名不一致
+     * 会让前端写两套解析，也就迟早会有一边漏更新。
+     */
+    private ObjectNode impactBody(
+            java.util.Map<String, java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>
+                    impact) {
+        ObjectNode out = JSON.createObjectNode();
         ArrayNode affected = out.putArray("affectedModels");
         int total = 0;
         for (var e : impact.entrySet()) {

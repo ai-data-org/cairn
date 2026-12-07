@@ -90,6 +90,26 @@ export interface ConceptInfo {
   parents: string[]
   children: string[]
   requires: string[]
+  /**
+   * 有多少**已发布模型**的字段声明了「属于这个概念」。删除前看它。
+   * 缺失时按 0 处理 —— 旧版服务端没有这个字段。
+   */
+  refCount?: number
+  /** 引用它的字段全名，如 `orders.dept`。 */
+  refs?: string[]
+}
+
+/**
+ * 一条悬空引用：某个已发布模型的字段，挂在一个本体里不存在的概念上。
+ *
+ * 后果不是报错，是**静默不展开** —— 筛父概念时不会带上子类型。
+ */
+export interface DanglingRef {
+  model: string
+  dataset: string
+  field: string
+  /** 它声明的概念名。本体里已经没有它了 */
+  concept: string
 }
 
 export interface ConceptList {
@@ -97,7 +117,29 @@ export interface ConceptList {
   /** 空本体 —— 没配本体是合法状态，不是错误 */
   empty: boolean
   concepts: ConceptInfo[]
+  /** 悬空引用的条数。缺失时按 0 处理 */
+  danglingRefCount?: number
+  dangling?: DanglingRef[]
 }
+
+/**
+ * 本体发布的影响面 —— 这次发布会让哪些已发布模型变成悬空。
+ *
+ * {@code available: false} 表示**分析不了**（本体未启用、文档解析失败），
+ * 不是「没有影响」。这两种情况必须显示不同的话 ——
+ * 把「不知道」显示成「没事」是最危险的（与 ImpactReport 同理）。
+ */
+export interface OntologyImpact {
+  available: boolean
+  reason?: string
+  affectedModels?: Array<{
+    model: string
+    fields: Array<{ dataset: string; field: string; concept: string }>
+  }>
+  affectedFieldCount?: number
+  warning?: string
+}
+
 
 export interface OntologySummary {
   id: number
@@ -203,6 +245,18 @@ export const api = {
   updateOntologyDraft: (id: number, doc: string, rev: number, by: string) =>
     http.put<OntologyVersion>(`/ontology-versions/${id}`, { doc, rev, by }),
 
+  /**
+   * 预览：这份本体发布后会让哪些已发布模型变成悬空。**只读**。
+   *
+   * 先看后果再点确认 —— 只在发布后报告已经太晚了。
+   */
+  ontologyImpact: (id: number) =>
+    http.get<OntologyImpact>(`/ontology-versions/${id}/impact`),
+
+  /**
+   * 发布本体。响应里带影响面（`affectedModels` 等）——
+   * 发布同样**不拦截**，只报告（ADR-0019）。
+   */
   publishOntology: (id: number, by: string) =>
-    http.post<OntologyVersion>(`/ontology-versions/${id}/publish`, { by }),
+    http.post<OntologyVersion & OntologyImpact>(`/ontology-versions/${id}/publish`, { by }),
 }

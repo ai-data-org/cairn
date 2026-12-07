@@ -8,3 +8,6 @@ target/
 node_modules/
 dist/
 cairn-runtime/src/main/resources/console/
+
+# Playwright / 截图临时产物
+.playwright-mcp/
