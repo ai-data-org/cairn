@@ -398,7 +398,9 @@ class ModelAdminServerTest {
             String doc = json(resp).get("doc").asText();
             assertThat(doc).contains("订单号");
             // 保真三连
-            assertThat(doc).contains("nonportable_extensions").contains("concept: Dept");
+            // 不依赖引号形式（"Dept" 与 Dept 都是合法 YAML）
+            assertThat(doc).contains("nonportable_extensions");
+            assertThat(doc).containsPattern("concept:\\s*\"?Dept\"?");
             assertThat(doc).contains("ai_context").contains("turnover");
             assertThat(doc).contains("unique_keys");
             // 库里没变

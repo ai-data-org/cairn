@@ -47,17 +47,19 @@ public final class OntologyDocumentTree {
     private static final ObjectMapper READER = new ObjectMapper(new YAMLFactory());
 
     /**
-     * 写：刻意关掉几个会让输出「不像人写的」的默认行为。
+     * 写：去掉 YAML 文档起始标记（{@code ---}）。
      *
-     * <ul>
-     *   <li>{@code WRITE_DOC_START_MARKER} —— 不要在开头加 {@code ---}</li>
-     *   <li>{@code MINIMIZE_QUOTES} —— 能不加引号就不加，
-     *       否则 {@code "Dept"} 这种读起来很吵</li>
-     * </ul>
+     * <h2>为什么**不**用 {@code MINIMIZE_QUOTES}</h2>
+     *
+     * <p>它会改变类型：实测 {@code "123"} 被写成 {@code 123}、
+     * {@code "0.3.0.dev0"} 丢掉引号。前者是字符串变数字 —— 往返之后
+     * 语义就变了。省那几个引号不值得。
+     *
+     * <p>代价是 {@code name: "sales"} 这类字符串也带引号，读起来吵一点。
+     * 但**不改变语义**永远优先于好看。
      */
     private static final ObjectMapper WRITER = new ObjectMapper(new YAMLFactory()
-            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES));
+            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
 
     private OntologyDocumentTree() {
     }

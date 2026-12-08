@@ -497,8 +497,12 @@ datasets:
 
 async function newDraft(): Promise<void> {
   try {
-    await api.createDraft(props.name, initialModelDoc(), actor.value)
+    // 新建的草稿要**立刻打开** —— 用户点「新草稿」是为了马上开始编辑它，
+    // 而 load() 的默认行为是打开已发布版本。不显式切过去，用户会看到
+    // 左边多了一个「草稿」、右边还是旧内容，以为没建成。
+    const created = await api.createDraft(props.name, initialModelDoc(), actor.value)
     await load()
+    await open(created.id)
   } catch (e: unknown) {
     error.value = errorMessage(e)
   }

@@ -45,9 +45,20 @@ public final class ModelDocumentTree {
 
     private static final ObjectMapper READER = new ObjectMapper(new YAMLFactory());
 
+    /**
+     * 写：去掉 YAML 文档起始标记（{@code ---}）。
+     *
+     * <h2>为什么**不**用 {@code MINIMIZE_QUOTES}</h2>
+     *
+     * <p>它会改变类型：实测 {@code "123"} 被写成 {@code 123}、
+     * {@code version: "0.3.0.dev0"} 丢掉引号。前者是字符串变数字 ——
+     * 往返之后语义就变了。省那几个引号不值得。
+     *
+     * <p>代价是 {@code name: "sales"} 这类字符串也带引号，读起来吵一点。
+     * 但**不改变语义**永远优先于好看。
+     */
     private static final ObjectMapper WRITER = new ObjectMapper(new YAMLFactory()
-            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES));
+            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
 
     private ModelDocumentTree() {
     }

@@ -366,8 +366,11 @@ ontology:
 
 async function newDraft(): Promise<void> {
   try {
-    await api.createOntologyDraft(props.name, initialDoc(), actor.value)
+    // 新建的草稿要**立刻打开** —— load() 默认打开已发布版本，
+    // 不切过去的话用户会看到左边多了个草稿、右边还是旧内容。
+    const created = await api.createOntologyDraft(props.name, initialDoc(), actor.value)
     await load()
+    await open(created.id)
   } catch (e: unknown) {
     error.value = errorMessage(e)
   }

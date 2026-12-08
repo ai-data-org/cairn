@@ -192,8 +192,9 @@ class ModelDocumentTreeTest {
             String out = roundTrip(MODEL);
 
             assertThat(out).contains("nonportable_extensions");
-            assertThat(out).contains("vendor_name: cairn");
-            assertThat(out).contains("concept: Dept");
+            // 不依赖引号形式（"Dept" 与 Dept 都是合法 YAML）—— 用语义验证
+            assertThat(out).contains("vendor_name").contains("cairn");
+            assertThat(out).containsPattern("concept:\\s*\"?Dept\"?");
 
             // 更有说服力的：往返后仍能被 Cairn 读成「这个字段属于 Dept」
             var model = OssieLoader.load(
@@ -256,7 +257,9 @@ class ModelDocumentTreeTest {
                             f.isTime(), "订单号（改）", f.concept()))));
 
             assertThat(out).contains("订单号（改）");
-            assertThat(out).contains("concept: Dept");
+            // 概念归属仍在（用语义断言，不绑定引号）
+            assertThat(out).contains("nonportable_extensions");
+            assertThat(out).containsPattern("concept:\\s*\"?Dept\"?");
         }
 
         @Test
@@ -318,7 +321,35 @@ class ModelDocumentTreeTest {
                                     new DatasetView("b", "t.b", List.of(), null, List.of(), List.of())),
                             List.of(), List.of(rel))));
 
-            assertThat(out).contains("cardinality: MANY_TO_ONE");
+            assertThat(out).containsPattern("cardinality:\\s*\"?MANY_TO_ONE\"?");
+        }
+
+        @Test
+        @DisplayName("**类型保真**：数字样的字符串不能变成数字")
+        void keepsStringTypes() {
+            // 实测过：开了 YAMLGenerator.Feature.MINIMIZE_QUOTES 之后
+            // "123" 被写成 123 —— 字符串变成数字，往返就改了语义。
+            // 而且 version: "0.3.0.dev0" 也会丢掉引号。
+            String doc = """
+                    version: "0.3.0.dev0"
+                    name: m
+                    datasets:
+                      - name: a
+                        source: t.a
+                        fields:
+                          - name: x
+                            expression: {sql: "123"}
+                    """;
+            var tree = ModelDocumentTree.parse(doc);
+            String out = ModelDocumentTree.write(
+                    ModelDocumentTree.replace(tree, ModelDocumentTree.view(tree)));
+
+            assertThat(out).contains("\"0.3.0.dev0\"");
+            assertThat(out).contains("\"123\"");
+
+            // 更硬的证据：重新解析后表达式的值仍等于原值
+            var back = ModelDocumentTree.view(ModelDocumentTree.parse(out));
+            assertThat(back.datasets().get(0).fields().get(0).sql()).isEqualTo("123");
         }
 
         @Test
