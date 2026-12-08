@@ -308,6 +308,172 @@ class ModelAdminServerTest {
     }
 
     @Nested
+    @DisplayName("模型表单（结构化读写，ADR-0021）")
+    class ModelStructure {
+
+        private static final String DOC = """
+                version: "0.3.0.dev0"
+                name: sales
+                description: 销售
+                ai_context:
+                  instructions: 零售分析
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [order_id]
+                    unique_keys:
+                      - [order_id, region]
+                    ai_context:
+                      synonyms: [order]
+                    fields:
+                      - name: order_id
+                        expression: {sql: order_id}
+                        datatype: Integer
+                      - name: dept
+                        expression: {sql: dept}
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data: {concept: Dept}
+                metrics:
+                  - name: revenue
+                    expression: {sql: SUM(orders.amount)}
+                    ai_context:
+                      synonyms: [turnover]
+                relationships: []
+                """;
+
+        /** 建一个模型草稿，返回版本 id。 */
+        private long draft(String name, String doc) throws Exception {
+            post("/admin/models", "{\"name\":\"" + name + "\",\"description\":\"d\"}");
+            var created = post("/admin/models/" + name + "/versions",
+                    JSON.createObjectNode().put("doc",
+                            "version: \"0.3.0.dev0\"\nname: " + name
+                                    + "\ndatasets:\n  - name: seed\n    source: dw.seed\n"
+                                    + "    primary_key: [id]\n    fields:\n      - name: id\n"
+                                    + "        expression: {sql: id}\n").toString());
+            long id = json(created).get("id").asLong();
+            int rev = json(created).get("rev").asInt();
+            put("/admin/versions/" + id,
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).toString());
+            return id;
+        }
+
+        private int revOf(long id) throws Exception {
+            return json(get("/admin/versions/" + id)).get("rev").asInt();
+        }
+
+        @Test
+        @DisplayName("GET structure 返回数据集 / 字段 / 指标 / 关系")
+        void readsStructure() throws Exception {
+            long id = draft("s1", DOC);
+
+            var body = json(get("/admin/versions/" + id + "/structure"));
+
+            assertThat(body.get("name").asText()).isEqualTo("sales");
+            var ds = body.get("datasets").get(0);
+            assertThat(ds.get("name").asText()).isEqualTo("orders");
+            assertThat(ds.get("primaryKey").toString()).contains("order_id");
+            assertThat(ds.get("fields")).hasSize(2);
+            assertThat(ds.get("fields").get(1).get("concept").asText()).isEqualTo("Dept");
+            assertThat(body.get("metrics").get(0).get("name").asText()).isEqualTo("revenue");
+            // 未知字段要能看见
+            assertThat(body.get("unsupported").toString()).contains("ai_context");
+        }
+
+        @Test
+        @DisplayName("POST structure 返回 doc 但不保存，概念归属与 ai_context 都在")
+        void postsWithoutSaving() throws Exception {
+            long id = draft("s2", DOC);
+            var s = json(get("/admin/versions/" + id + "/structure"));
+            // 改字段说明
+            ((com.fasterxml.jackson.databind.node.ObjectNode)
+                    s.get("datasets").get(0).get("fields").get(0)).put("description", "订单号");
+
+            var bodyObj = JSON.createObjectNode().put("rev", revOf(id));
+            bodyObj.set("datasets", s.get("datasets"));
+            bodyObj.set("name", s.get("name"));
+            var resp = post("/admin/versions/" + id + "/structure", bodyObj.toString());
+
+            assertThat(resp.statusCode()).as("body=%s", resp.body()).isEqualTo(200);
+            String doc = json(resp).get("doc").asText();
+            assertThat(doc).contains("订单号");
+            // 保真三连
+            assertThat(doc).contains("nonportable_extensions").contains("concept: Dept");
+            assertThat(doc).contains("ai_context").contains("turnover");
+            assertThat(doc).contains("unique_keys");
+            // 库里没变
+            assertThat(json(get("/admin/versions/" + id)).get("doc").asText())
+                    .doesNotContain("订单号");
+        }
+
+        @Test
+        @DisplayName("乐观锁 409")
+        void conflict() throws Exception {
+            long id = draft("s3", DOC);
+
+            var resp = post("/admin/versions/" + id + "/structure",
+                    "{\"rev\":999,\"name\":\"x\",\"datasets\":[]}");
+
+            assertThat(resp.statusCode()).isEqualTo(409);
+        }
+
+        @Test
+        @DisplayName("已发布版本拒绝表单写入")
+        void publishedRejected() throws Exception {
+            long id = draft("s4", DOC);
+            int rev = revOf(id);
+            post("/admin/versions/" + id + "/publish", null);
+
+            var resp = post("/admin/versions/" + id + "/structure",
+                    JSON.createObjectNode().put("rev", rev).put("name", "x")
+                            .set("datasets", new ObjectMapper().createArrayNode()).toString());
+
+            assertThat(resp.statusCode()).isEqualTo(409);
+            assertThat(json(resp).get("code").asText()).isEqualTo("not_draft");
+        }
+
+        @Test
+        @DisplayName("字段重名 → 400，不产出坏文档")
+        void rejectsDuplicateFields() throws Exception {
+            long id = draft("s5", DOC);
+            var s = json(get("/admin/versions/" + id + "/structure"));
+            // 把第二个字段改成与第一个同名
+            ((com.fasterxml.jackson.databind.node.ObjectNode)
+                    s.get("datasets").get(0).get("fields").get(1)).put("name", "order_id");
+
+            var bodyObj = JSON.createObjectNode().put("rev", revOf(id));
+            bodyObj.set("datasets", s.get("datasets"));
+            bodyObj.set("name", s.get("name"));
+            var resp = post("/admin/versions/" + id + "/structure", bodyObj.toString());
+
+            assertThat(resp.statusCode()).isEqualTo(400);
+            assertThat(json(resp).get("message").asText()).contains("重名");
+        }
+
+        @Test
+        @DisplayName("关系指向不存在的表 → 200 + problem，用户能看到自己的编辑")
+        void danglingRelationshipReturnsProblem() throws Exception {
+            long id = draft("s6", DOC);
+            var s = json(get("/admin/versions/" + id + "/structure"));
+            // 加一个指向 ghost 表的关系
+            var rels = new ObjectMapper().createArrayNode();
+            var r = rels.addObject();
+            r.put("name", "bad").put("from", "orders").put("to", "ghost");
+            r.putArray("fromColumns").add("order_id");
+            r.putArray("toColumns").add("id");
+
+            var bodyObj = JSON.createObjectNode().put("rev", revOf(id));
+            bodyObj.set("datasets", s.get("datasets"));
+            bodyObj.set("relationships", rels);
+            bodyObj.set("name", s.get("name"));
+            var resp = post("/admin/versions/" + id + "/structure", bodyObj.toString());
+
+            assertThat(resp.statusCode()).isEqualTo(200);
+            assertThat(json(resp).get("problem").asText()).contains("ghost");
+        }
+    }
+
+    @Nested
     @DisplayName("本体端点")
     class Ontology {
 

@@ -1,0 +1,435 @@
+package com.cairn.spec.ossie;
+
+import com.cairn.spec.ossie.ModelDocumentTree.DatasetView;
+import com.cairn.spec.ossie.ModelDocumentTree.FieldView;
+import com.cairn.spec.ossie.ModelDocumentTree.MetricView;
+import com.cairn.spec.ossie.ModelDocumentTree.ModelView;
+import com.cairn.spec.ossie.ModelDocumentTree.RelationshipView;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 模型文档的保真读写（ADR-0021）。
+ *
+ * <h2>这里守的比本体那边更重要</h2>
+ *
+ * <p>模型文档里有 {@code nonportable_extensions} —— **概念归属就存在那里**。
+ * 序列化时丢了它，按父概念筛选会静默不展开，而那正是这个项目一直在防的
+ * 失败模式（见 ADR-0018 与悬空引用的几轮修复）。
+ *
+ * <p>另外 {@code ai_context}、{@code unique_keys}、{@code dialects}
+ * 这些 Cairn 编译不用的字段，是别的工具与人的输入，也不能丢。
+ */
+@DisplayName("模型文档保真读写")
+class ModelDocumentTreeTest {
+
+    private static final String MODEL = """
+            version: "0.3.0.dev0"
+            name: sales
+            description: 销售模型
+            ai_context:
+              instructions: 用于零售分析
+            datasets:
+              - name: orders
+                source: dw.orders
+                primary_key: [order_id]
+                unique_keys:
+                  - [order_id, region]
+                description: 订单
+                ai_context:
+                  synonyms: [order, purchase]
+                fields:
+                  - name: order_id
+                    expression: {sql: order_id}
+                    datatype: Integer
+                    description: 订单号
+                  - name: amount
+                    expression:
+                      sql: amount
+                      dialects:
+                        - {dialect: doris, expression: amt}
+                    datatype: Decimal
+                    dimension: {is_time: false}
+                  - name: dept
+                    expression: {sql: dept}
+                    nonportable_extensions:
+                      - vendor_name: cairn
+                        data: {concept: Dept}
+                metrics:
+                  - name: order_count
+                    expression: {sql: COUNT(order_id)}
+                    datatype: Integer
+            metrics:
+              - name: revenue
+                expression: {sql: SUM(orders.amount)}
+                datatype: Decimal
+                description: 营收
+                ai_context:
+                  synonyms: [sales, turnover]
+            relationships:
+              - name: item_to_order
+                from: orders
+                to: orders
+                from_columns: [order_id]
+                to_columns: [order_id]
+                cardinality: MANY_TO_ONE
+                ai_context:
+                  synonyms: [belongs to order]
+            """;
+
+    @Nested
+    @DisplayName("读")
+    class Read {
+
+        @Test
+        @DisplayName("数据集 / 字段 / 指标 / 关系都能读出来")
+        void readsAll() {
+            var view = ModelDocumentTree.view(ModelDocumentTree.parse(MODEL));
+
+            assertThat(view.name()).isEqualTo("sales");
+            assertThat(view.datasets()).hasSize(1);
+            var ds = view.datasets().get(0);
+            assertThat(ds.name()).isEqualTo("orders");
+            assertThat(ds.primaryKey()).containsExactly("order_id");
+            assertThat(ds.fields()).hasSize(3);
+            assertThat(ds.metrics()).hasSize(1);
+            assertThat(view.metrics()).hasSize(1);
+            assertThat(view.relationships()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("字段的 expression.sql / dimension.is_time 正确读出")
+        void readsFieldDetail() {
+            var view = ModelDocumentTree.view(ModelDocumentTree.parse(MODEL));
+            var fields = view.datasets().get(0).fields();
+
+            assertThat(fields.get(0).sql()).isEqualTo("order_id");
+            assertThat(fields.get(0).datatype()).isEqualTo("Integer");
+            assertThat(fields.get(1).isTime()).isFalse();
+            assertThat(fields.get(2).datatype()).isNull();
+        }
+
+        @Test
+        @DisplayName("概念归属从 nonportable_extensions 里读出来 —— 表单要显示它")
+        void readsConcept() {
+            var view = ModelDocumentTree.view(ModelDocumentTree.parse(MODEL));
+
+            assertThat(view.datasets().get(0).fields().get(2).concept()).isEqualTo("Dept");
+        }
+
+        @Test
+        @DisplayName("关系没有 cardinality 时读成 null，不是空字符串")
+        void readsMissingCardinality() {
+            var doc = """
+                    name: m
+                    datasets:
+                      - {name: a, source: t.a}
+                    relationships:
+                      - {name: r, from: a, to: b, from_columns: [x], to_columns: [y]}
+                    """;
+            var view = ModelDocumentTree.view(ModelDocumentTree.parse(doc));
+
+            assertThat(view.relationships().get(0).cardinality()).isNull();
+        }
+
+        @Test
+        @DisplayName("空文档是合法起点")
+        void emptyDoc() {
+            var view = ModelDocumentTree.view(ModelDocumentTree.parse(""));
+
+            assertThat(view.datasets()).isEmpty();
+            assertThat(view.metrics()).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("写 —— 未知字段必须原样保留")
+    class Fidelity {
+
+        private String roundTrip(String doc) {
+            var tree = ModelDocumentTree.parse(doc);
+            return ModelDocumentTree.write(
+                    ModelDocumentTree.replace(tree, ModelDocumentTree.view(tree)));
+        }
+
+        @Test
+        @DisplayName("ai_context 在三个层级都保留（文档 / 数据集 / 字段 / 指标 / 关系）")
+        void keepsAiContext() {
+            String out = roundTrip(MODEL);
+
+            assertThat(out).contains("instructions").contains("零售分析");
+            assertThat(out).contains("synonyms");
+            assertThat(out).contains("turnover");
+            assertThat(out).contains("belongs to order");
+        }
+
+        @Test
+        @DisplayName("unique_keys 保留 —— 编译不用，但那是模型作者写的")
+        void keepsUniqueKeys() {
+            String out = roundTrip(MODEL);
+
+            assertThat(out).contains("unique_keys");
+        }
+
+        @Test
+        @DisplayName("expression.dialects 保留 —— 表单只编辑 sql，方言变体是别的工具的")
+        void keepsDialects() {
+            String out = roundTrip(MODEL);
+
+            assertThat(out).contains("dialects").contains("doris").contains("amt");
+        }
+
+        @Test
+        @DisplayName("**概念归属保留** —— 丢了它按父概念筛选就静默失效")
+        void keepsConceptOwnership() throws Exception {
+            String out = roundTrip(MODEL);
+
+            assertThat(out).contains("nonportable_extensions");
+            assertThat(out).contains("vendor_name: cairn");
+            assertThat(out).contains("concept: Dept");
+
+            // 更有说服力的：往返后仍能被 Cairn 读成「这个字段属于 Dept」
+            var model = OssieLoader.load(
+                    new java.io.ByteArrayInputStream(out.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<roundtrip>");
+            var dept = model.dataset("orders").orElseThrow().field("dept");
+            assertThat(dept.concept()).isEqualTo("Dept");
+        }
+
+        @Test
+        @DisplayName("往返后 Cairn 仍能加载，且结构不变")
+        void stillLoads() throws Exception {
+            String out = roundTrip(MODEL);
+
+            var original = OssieLoader.load(
+                    new java.io.ByteArrayInputStream(MODEL.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<orig>");
+            var back = OssieLoader.load(
+                    new java.io.ByteArrayInputStream(out.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<back>");
+
+            assertThat(back.name()).isEqualTo(original.name());
+            assertThat(back.datasets().keySet()).isEqualTo(original.datasets().keySet());
+            assertThat(back.metrics().keySet()).isEqualTo(original.metrics().keySet());
+        }
+
+        @Test
+        @DisplayName("幂等：往返两次的结果相同")
+        void idempotent() {
+            String once = roundTrip(MODEL);
+            String twice = roundTrip(once);
+
+            assertThat(twice).isEqualTo(once);
+        }
+    }
+
+    @Nested
+    @DisplayName("增删改")
+    class Mutation {
+
+        private ModelView withFirstField(ModelView v, FieldView f) {
+            var ds = v.datasets().get(0);
+            var fields = new ArrayList<>(ds.fields());
+            fields.set(0, f);
+            var newDs = new DatasetView(ds.name(), ds.source(), ds.primaryKey(),
+                    ds.description(), fields, ds.metrics());
+            return new ModelView(v.name(), v.description(), List.of(newDs),
+                    v.metrics(), v.relationships());
+        }
+
+        @Test
+        @DisplayName("改字段说明：只动 description，概念归属还在")
+        void updatesFieldDescription() {
+            var tree = ModelDocumentTree.parse(MODEL);
+            var view = ModelDocumentTree.view(tree);
+            var f = view.datasets().get(0).fields().get(0);
+
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    withFirstField(view, new FieldView(f.name(), f.sql(), f.datatype(),
+                            f.isTime(), "订单号（改）", f.concept()))));
+
+            assertThat(out).contains("订单号（改）");
+            assertThat(out).contains("concept: Dept");
+        }
+
+        @Test
+        @DisplayName("把字段标成时间：写 dimension.is_time")
+        void marksTimeField() {
+            var tree = ModelDocumentTree.parse(MODEL);
+            var view = ModelDocumentTree.view(tree);
+            var f = view.datasets().get(0).fields().get(0);
+
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    withFirstField(view, new FieldView(f.name(), f.sql(), f.datatype(),
+                            true, f.description(), f.concept()))));
+
+            assertThat(out).contains("is_time: true");
+        }
+
+        @Test
+        @DisplayName("取消时间标记：移除 is_time，空 dimension 整个删掉")
+        void unmarksTimeField() {
+            var doc = """
+                    name: m
+                    datasets:
+                      - name: a
+                        source: t.a
+                        fields:
+                          - name: x
+                            expression: {sql: x}
+                            dimension: {is_time: true}
+                    """;
+            var tree = ModelDocumentTree.parse(doc);
+            var ds = ModelDocumentTree.view(tree).datasets().get(0);
+            var f = ds.fields().get(0);
+            var newDs = new DatasetView(ds.name(), ds.source(), ds.primaryKey(), ds.description(),
+                    List.of(new FieldView(f.name(), f.sql(), f.datatype(), false,
+                            f.description(), f.concept())), ds.metrics());
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView("m", null, List.of(newDs), List.of(), List.of())));
+
+            assertThat(out).doesNotContain("is_time");
+            assertThat(out).doesNotContain("dimension");
+        }
+
+        @Test
+        @DisplayName("给关系补 cardinality")
+        void addsCardinality() {
+            var doc = """
+                    name: m
+                    datasets:
+                      - {name: a, source: t.a}
+                      - {name: b, source: t.b}
+                    relationships:
+                      - {name: r, from: a, to: b, from_columns: [x], to_columns: [id]}
+                    """;
+            var tree = ModelDocumentTree.parse(doc);
+            var rel = new RelationshipView("r", "a", "b", List.of("x"), List.of("id"), "MANY_TO_ONE");
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView("m", null,
+                            List.of(new DatasetView("a", "t.a", List.of(), null, List.of(), List.of()),
+                                    new DatasetView("b", "t.b", List.of(), null, List.of(), List.of())),
+                            List.of(), List.of(rel))));
+
+            assertThat(out).contains("cardinality: MANY_TO_ONE");
+        }
+
+        @Test
+        @DisplayName("**表单不提交指标时，顶层指标必须保留** —— 否则保存一次模型指标全没了")
+        void keepsTopLevelMetricsWhenNotSubmitted() {
+            var tree = ModelDocumentTree.parse(MODEL);
+            var view = ModelDocumentTree.view(tree);
+
+            // 模拟表单：只提交数据集，不提交顶层指标（这一版表单不编辑它们）
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(view.name(), view.description(), view.datasets(),
+                            List.of(), view.relationships())));
+
+            assertThat(out).contains("revenue");
+            assertThat(out).contains("turnover");
+            // 也不能写成空数组 —— 那在 YAML 里是「指标被删光了」
+            assertThat(out).doesNotContain("metrics: []");
+        }
+
+        @Test
+        @DisplayName("**表单不提交 dataset 指标时，也要保留**")
+        void keepsDatasetMetricsWhenNotSubmitted() {
+            var tree = ModelDocumentTree.parse(MODEL);
+            var view = ModelDocumentTree.view(tree);
+            var ds = view.datasets().get(0);
+
+            // 模拟表单：dataset 的 metrics 传空
+            var emptyDs = new DatasetView(ds.name(), ds.source(), ds.primaryKey(),
+                    ds.description(), ds.fields(), List.of());
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(view.name(), view.description(), List.of(emptyDs),
+                            view.metrics(), view.relationships())));
+
+            assertThat(out).contains("order_count");
+        }
+
+        @Test
+        @DisplayName("删字段：字段没了，但指标表达式里的引用原样保留")
+        void removesField() {
+            var tree = ModelDocumentTree.parse(MODEL);
+            var view = ModelDocumentTree.view(tree);
+            // 只保留 order_id 一个字段 —— 删掉 amount / dept
+            var newDs = new DatasetView("orders", "dw.orders", List.of("order_id"),
+                    "订单", List.of(new FieldView("order_id", "order_id", "Integer",
+                    false, null, null)), List.of());
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView("sales", "销售模型", List.of(newDs), view.metrics(), List.of())));
+
+            // 字段列表里只剩一个
+            var back = ModelDocumentTree.view(ModelDocumentTree.parse(out));
+            assertThat(back.datasets().get(0).fields()).extracting(FieldView::name)
+                    .containsExactly("order_id");
+            // 但顶层指标原样保留（表单没提交它们，就不该删）
+            assertThat(back.metrics()).extracting(MetricView::name)
+                    .containsExactly("revenue");
+            // 未知字段仍在：数据集的 ai_context 没丢
+            assertThat(out).contains("purchase");
+        }
+    }
+
+    @Nested
+    @DisplayName("校验")
+    class Validation {
+
+        @Test
+        @DisplayName("数据集重名被拒绝")
+        void rejectsDuplicateDatasets() {
+            var tree = ModelDocumentTree.parse("name: m\ndatasets: []\n");
+            var ds = new DatasetView("a", "t.a", List.of(), null, List.of(), List.of());
+
+            assertThatThrownBy(() -> ModelDocumentTree.replace(tree,
+                    new ModelView("m", null, List.of(ds, ds), List.of(), List.of())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("重名");
+        }
+
+        @Test
+        @DisplayName("字段重名被拒绝")
+        void rejectsDuplicateFields() {
+            var tree = ModelDocumentTree.parse("name: m\ndatasets: []\n");
+            var f = new FieldView("x", "x", null, false, null, null);
+            var ds = new DatasetView("a", "t.a", List.of(), null, List.of(f, f), List.of());
+
+            assertThatThrownBy(() -> ModelDocumentTree.replace(tree,
+                    new ModelView("m", null, List.of(ds), List.of(), List.of())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("重名");
+        }
+
+        @Test
+        @DisplayName("字段缺表达式被拒绝 —— 那会渲染出空 SELECT")
+        void rejectsEmptyExpression() {
+            var tree = ModelDocumentTree.parse("name: m\ndatasets: []\n");
+            var ds = new DatasetView("a", "t.a", List.of(), null,
+                    List.of(new FieldView("x", "  ", null, false, null, null)), List.of());
+
+            assertThatThrownBy(() -> ModelDocumentTree.replace(tree,
+                    new ModelView("m", null, List.of(ds), List.of(), List.of())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("表达式");
+        }
+
+        @Test
+        @DisplayName("模型名为空被拒绝")
+        void rejectsEmptyName() {
+            var tree = ModelDocumentTree.parse("name: m\ndatasets: []\n");
+
+            assertThatThrownBy(() -> ModelDocumentTree.replace(tree,
+                    new ModelView("  ", null, List.of(), List.of(), List.of())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("模型名");
+        }
+    }
+}

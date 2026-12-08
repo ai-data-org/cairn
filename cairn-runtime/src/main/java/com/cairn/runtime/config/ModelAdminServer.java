@@ -385,6 +385,8 @@ public final class ModelAdminServer {
                 case "preview" -> preview(ex, id);
                 case "impact" -> impact(ex, id);
                 case "concepts" -> editConcepts(ex, id);
+                // 结构化读写（表单模式，ADR-0021）
+                case "structure" -> modelStructure(ex, id);
                 default -> respond(ex, 404, error("not_found", "未知操作：" + action, java.util.Map.<String, Object>of()));
             }
             return;
@@ -1003,6 +1005,251 @@ public final class ModelAdminServer {
      * <p>**返回改好的 doc 文本，不自动保存** —— 用户仍然要点保存。
      * 自动保存会让「点了一下下拉」变成一次版本写入，而用户可能只是试试。
      */
+    private void modelStructure(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.of()));
+            return;
+        }
+        String method = ex.getRequestMethod();
+        if ("GET".equals(method)) {
+            ObjectNode out = JSON.createObjectNode();
+            try {
+                var tree = com.cairn.spec.ossie.ModelDocumentTree.parse(v.doc());
+                var view = com.cairn.spec.ossie.ModelDocumentTree.view(tree);
+                out.setAll(modelViewBody(view));
+                out.put("rev", v.rev());
+                out.put("status", v.status().name());
+                ArrayNode unsupported = out.putArray("unsupported");
+                collectUnsupportedModelKeys(tree, unsupported);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, error("bad_doc",
+                        "这份文档无法用表单编辑：" + e.getMessage()
+                                + "。请切到 YAML 模式修正后再回来。", java.util.Map.of()));
+                return;
+            }
+            respond(ex, 200, out);
+            return;
+        }
+        if (!"POST".equals(method)) {
+            respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.of()));
+            return;
+        }
+        if (v.status() != ModelVersion.Status.DRAFT) {
+            respond(ex, 409, error("not_draft",
+                    "已发布的版本不可修改 —— 请新建一个草稿。", java.util.Map.of()));
+            return;
+        }
+
+        JsonNode body = readBody(ex);
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt() : Integer.MIN_VALUE;
+        if (rev != v.rev()) {
+            ObjectNode out = error("conflict",
+                    "版本已被他人修改（期望 rev=" + rev + "，实际 rev=" + v.rev() + "）。请刷新后重试。",
+                    java.util.Map.of());
+            ObjectNode details = out.putObject("details");
+            details.put("expectedRev", rev);
+            details.put("actualRev", v.rev());
+            respond(ex, 409, out);
+            return;
+        }
+
+        com.cairn.spec.ossie.ModelDocumentTree.ModelView view;
+        try {
+            view = parseModelView(body);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        String newDoc;
+        try {
+            var tree = com.cairn.spec.ossie.ModelDocumentTree.parse(v.doc());
+            newDoc = com.cairn.spec.ossie.ModelDocumentTree.write(
+                    com.cairn.spec.ossie.ModelDocumentTree.replace(tree, view));
+        } catch (IllegalArgumentException e) {
+            // 表单内容本身的错（重名、缺表达式）—— 当场拒绝
+            respond(ex, 400, error("bad_structure", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        // 与本体那边一致：生成成功但**可能还不能保存**时，返回 doc + problem。
+        // 用户在表单里改到一半（比如给关系指向一张还没建的表）不该看不到自己的编辑。
+        String problem = null;
+        try {
+            ModelStore.validate(newDoc);
+        } catch (IllegalArgumentException e) {
+            problem = e.getMessage();
+        }
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("doc", newDoc);
+        out.put("rev", v.rev());
+        if (problem == null) {
+            out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
+        } else {
+            out.put("problem", problem);
+            out.put("note", "已生成新文档，但它现在还**不能保存** —— "
+                    + "下面的问题修好之前，保存会被拒绝。");
+        }
+        respond(ex, 200, out);
+    }
+
+    /** 把 ModelView 转成 JSON。GET 与 POST 共用一份形状。 */
+    private ObjectNode modelViewBody(com.cairn.spec.ossie.ModelDocumentTree.ModelView view) {
+        ObjectNode out = JSON.createObjectNode();
+        out.put("name", view.name());
+        if (view.description() != null) {
+            out.put("description", view.description());
+        }
+        ArrayNode dsArr = out.putArray("datasets");
+        for (var d : view.datasets()) {
+            ObjectNode n = dsArr.addObject();
+            n.put("name", d.name());
+            n.put("source", d.source());
+            if (d.description() != null) {
+                n.put("description", d.description());
+            }
+            ArrayNode pk = n.putArray("primaryKey");
+            d.primaryKey().forEach(pk::add);
+            ArrayNode fields = n.putArray("fields");
+            for (var f : d.fields()) {
+                ObjectNode fn = fields.addObject();
+                fn.put("name", f.name());
+                fn.put("sql", f.sql());
+                if (f.datatype() != null) {
+                    fn.put("datatype", f.datatype());
+                }
+                fn.put("isTime", f.isTime());
+                if (f.description() != null) {
+                    fn.put("description", f.description());
+                }
+                if (f.concept() != null) {
+                    fn.put("concept", f.concept());
+                }
+            }
+            ArrayNode dm = n.putArray("metrics");
+            for (var m : d.metrics()) {
+                dm.add(metricNode(m));
+            }
+        }
+        ArrayNode mArr = out.putArray("metrics");
+        for (var m : view.metrics()) {
+            mArr.add(metricNode(m));
+        }
+        ArrayNode rArr = out.putArray("relationships");
+        for (var r : view.relationships()) {
+            ObjectNode n = rArr.addObject();
+            n.put("name", r.name());
+            n.put("from", r.from());
+            n.put("to", r.to());
+            ArrayNode fc = n.putArray("fromColumns");
+            r.fromColumns().forEach(fc::add);
+            ArrayNode tc = n.putArray("toColumns");
+            r.toColumns().forEach(tc::add);
+            if (r.cardinality() != null) {
+                n.put("cardinality", r.cardinality());
+            }
+        }
+        return out;
+    }
+
+    private ObjectNode metricNode(com.cairn.spec.ossie.ModelDocumentTree.MetricView m) {
+        ObjectNode n = JSON.createObjectNode();
+        n.put("name", m.name());
+        n.put("sql", m.sql());
+        if (m.datatype() != null) {
+            n.put("datatype", m.datatype());
+        }
+        if (m.description() != null) {
+            n.put("description", m.description());
+        }
+        return n;
+    }
+
+    /** 从 POST body 解析 ModelView。缺字段按空处理，重名等由 replace 里的校验报。 */
+    private com.cairn.spec.ossie.ModelDocumentTree.ModelView parseModelView(JsonNode body) {
+        List<com.cairn.spec.ossie.ModelDocumentTree.DatasetView> datasets = new ArrayList<>();
+        if (body.get("datasets") instanceof ArrayNode arr) {
+            for (JsonNode d : arr) {
+                List<com.cairn.spec.ossie.ModelDocumentTree.FieldView> fields = new ArrayList<>();
+                if (d.get("fields") instanceof ArrayNode fs) {
+                    for (JsonNode f : fs) {
+                        fields.add(new com.cairn.spec.ossie.ModelDocumentTree.FieldView(
+                                textOr(f, "name", null),
+                                textOr(f, "sql", null),
+                                textOr(f, "datatype", null),
+                                f.path("isTime").asBoolean(false),
+                                textOr(f, "description", null),
+                                textOr(f, "concept", null)));
+                    }
+                }
+                datasets.add(new com.cairn.spec.ossie.ModelDocumentTree.DatasetView(
+                        textOr(d, "name", null),
+                        textOr(d, "source", null),
+                        strList(d.get("primaryKey")),
+                        textOr(d, "description", null),
+                        fields,
+                        // 表单不编辑 dataset-scoped 指标：传空 → replace 会保留原有
+                        List.of()));
+            }
+        }
+        List<com.cairn.spec.ossie.ModelDocumentTree.RelationshipView> rels = new ArrayList<>();
+        if (body.get("relationships") instanceof ArrayNode arr) {
+            for (JsonNode r : arr) {
+                rels.add(new com.cairn.spec.ossie.ModelDocumentTree.RelationshipView(
+                        textOr(r, "name", null),
+                        textOr(r, "from", null),
+                        textOr(r, "to", null),
+                        strList(r.get("fromColumns")),
+                        strList(r.get("toColumns")),
+                        textOr(r, "cardinality", null)));
+            }
+        }
+        // 顶层指标：表单这一版不编辑，传空 → replace 保留原有（见 replace 的注释）
+        return new com.cairn.spec.ossie.ModelDocumentTree.ModelView(
+                textOr(body, "name", null),
+                textOr(body, "description", null),
+                datasets, List.of(), rels);
+    }
+
+    private static List<String> strList(JsonNode arr) {
+        List<String> out = new ArrayList<>();
+        if (arr instanceof ArrayNode a) {
+            for (JsonNode n : a) {
+                if (n.isTextual() && !n.asText().isBlank()) {
+                    out.add(n.asText());
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 收集表单不支持的顶层与 dataset 级字段。 */
+    private static void collectUnsupportedModelKeys(JsonNode tree, ArrayNode out) {
+        java.util.Set<String> known = java.util.Set.of(
+                "version", "name", "description", "datasets", "metrics", "relationships");
+        tree.fieldNames().forEachRemaining(f -> {
+            if (!known.contains(f)) {
+                out.add("(顶层) " + f);
+            }
+        });
+        JsonNode dsArr = tree.get("datasets");
+        if (dsArr != null && dsArr.isArray()) {
+            java.util.Set<String> knownDs = java.util.Set.of(
+                    "name", "source", "primary_key", "description", "fields", "metrics");
+            java.util.Set<String> extra = new java.util.LinkedHashSet<>();
+            for (JsonNode d : dsArr) {
+                d.fieldNames().forEachRemaining(f -> {
+                    if (!knownDs.contains(f)) {
+                        extra.add("datasets[].dataset." + f);
+                    }
+                });
+            }
+            extra.forEach(out::add);
+        }
+    }
+
     private void editConcepts(HttpExchange ex, long id) throws IOException, SQLException {
         if (!"POST".equals(ex.getRequestMethod())) {
             respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));

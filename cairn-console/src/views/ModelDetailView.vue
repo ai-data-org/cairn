@@ -5,6 +5,7 @@ import {
   type ConceptList,
   type ImpactReport,
   type LintResult,
+  type ModelStructure,
   type ModelVersion,
   type PreviewResult,
 } from '../api/admin'
@@ -17,6 +18,14 @@ import { ApiError, errorMessage } from '../api/http'
  *
  * 草稿可以随便改、随便预览。发布是一个**破坏性动作** ——
  * 它切换所有查询用的配置。视觉上必须分开，否则会有人改完顺手点了发布。
+ *
+ * ## 表单 / YAML 双模式（ADR-0021）
+ *
+ * 与本体页同一套模式。表单编辑数据集 / 字段 / 关系；顶层指标这一版
+ * 只读展示（后端会原样保留，不会因为表单没提交而删掉）。
+ *
+ * 表单**不碰概念归属** —— 它有自己的编辑入口（下拉 + 专门端点，ADR-0015），
+ * 这里只把当前概念只读显示出来。
  */
 const props = defineProps<{ name: string }>()
 
@@ -32,6 +41,16 @@ const dirty = computed(() => current.value !== null && doc.value !== current.val
 const saving = ref(false)
 const saveError = ref('')
 const saveOk = ref('')
+
+// ── 表单模式（ADR-0021）──
+const mode = ref<'form' | 'yaml'>('form')
+const formAvailable = ref(true)
+const structure = ref<ModelStructure | null>(null)
+const formLoading = ref(false)
+const formError = ref('')
+const formDirty = ref(false)
+/** 展开编辑的是哪个数据集（索引）。null = 都在折叠状态。 */
+const expandedDataset = ref<number | null>(null)
 
 const lintResult = ref<LintResult | null>(null)
 const linting = ref(false)
@@ -265,8 +284,149 @@ async function open(id: number): Promise<void> {
     saveOk.value = ''
     lintResult.value = null
     previewResult.value = null
+    expandedDataset.value = null
+    await loadForm()
   } catch (e: unknown) {
     error.value = errorMessage(e)
+  }
+}
+
+/**
+ * 拉结构化内容，填进表单。
+ *
+ * 失败时留在 YAML 模式并说明原因 —— 文档解析不了是「这份文档不能用表单」，
+ * 不是页面坏了。用户仍能编辑。
+ */
+async function loadForm(): Promise<void> {
+  if (!current.value) return
+  formLoading.value = true
+  formError.value = ''
+  try {
+    structure.value = await api.modelStructure(current.value.id)
+    formAvailable.value = true
+    formDirty.value = false
+    mode.value = 'form'
+  } catch (e: unknown) {
+    formAvailable.value = false
+    structure.value = null
+    mode.value = 'yaml'
+    formError.value = errorMessage(e)
+  } finally {
+    formLoading.value = false
+  }
+}
+
+function touchForm(): void {
+  formDirty.value = true
+}
+
+function addDataset(): void {
+  if (!structure.value) return
+  structure.value.datasets = [...structure.value.datasets, {
+    name: '', source: '', primaryKey: [], fields: [],
+  }]
+  expandedDataset.value = structure.value.datasets.length - 1
+  touchForm()
+}
+
+function removeDataset(index: number): void {
+  if (!structure.value) return
+  const target = structure.value.datasets[index]
+  // 被关系引用的数据集不能直接删 —— 会留下悬空的关系端点，
+  // 模型自己就加载不了。提示用户先删关系。
+  const rels = structure.value.relationships
+    .filter((r) => r.from === target.name || r.to === target.name)
+    .map((r) => r.name)
+  if (rels.length > 0) {
+    formError.value = `数据集「${target.name}」被关系 ${rels.join('、')} 引用，`
+      + `请先删掉那些关系。`
+    return
+  }
+  structure.value.datasets = structure.value.datasets.filter((_, i) => i !== index)
+  formError.value = ''
+  touchForm()
+}
+
+function addField(dsIndex: number): void {
+  if (!structure.value) return
+  const ds = structure.value.datasets[dsIndex]
+  ds.fields = [...ds.fields, { name: '', sql: '', datatype: '', isTime: false }]
+  touchForm()
+}
+
+function removeField(dsIndex: number): void {
+  if (!structure.value) return
+  const ds = structure.value.datasets[dsIndex]
+  // 至少留一个字段 —— 没有字段的数据集不能用
+  if (ds.fields.length <= 1) {
+    formError.value = `数据集「${ds.name}」至少要有一个字段。`
+    return
+  }
+  formError.value = ''
+  ds.fields = ds.fields.slice(0, -1)
+  touchForm()
+}
+
+function addRelationship(): void {
+  if (!structure.value) return
+  structure.value.relationships = [...structure.value.relationships, {
+    name: '', from: '', to: '', fromColumns: [], toColumns: [],
+  }]
+  touchForm()
+}
+
+function removeRelationship(index: number): void {
+  if (!structure.value) return
+  structure.value.relationships = structure.value.relationships
+    .filter((_, i) => i !== index)
+  touchForm()
+}
+
+/** 主键 / 连接列用逗号分隔的输入框编辑。 */
+function setList(target: { primaryKey?: string[]; fromColumns?: string[]; toColumns?: string[] },
+                 key: 'primaryKey' | 'fromColumns' | 'toColumns',
+                 raw: string): void {
+  const vals = raw.split(',').map((s) => s.trim()).filter((s) => s !== '')
+  target[key] = vals
+  touchForm()
+}
+
+/**
+ * 用表单内容生成新文档。**不保存**。
+ *
+ * 与本体页一致：返回改好的 doc 填进编辑器，用户还要点保存。
+ */
+async function applyForm(): Promise<void> {
+  if (!current.value || !structure.value) return
+  formError.value = ''
+
+  // 表单是从服务端那份 doc 解析出来的。若用户切到表单后又在 YAML 改过，
+  // 以旧 doc 为基准会覆盖那些改动 —— 要求用户先决定留哪一份。
+  if (doc.value !== (current.value.doc ?? '')) {
+    formError.value = '编辑器里的 YAML 已被改过（不是当前版本原文）。'
+      + '表单是以版本原文为基准生成的，直接写回会覆盖你刚才在 YAML 里的改动。'
+      + '请先保存或撤销 YAML 改动，再切回表单。'
+    return
+  }
+
+  try {
+    const res = await api.saveModelStructure(
+      current.value.id, current.value.rev, {
+        name: structure.value.name,
+        description: structure.value.description,
+        datasets: structure.value.datasets,
+        relationships: structure.value.relationships,
+      })
+    doc.value = res.doc
+    formDirty.value = false
+    if (res.problem) {
+      formError.value = `已写回编辑器，但现在还不能保存：${res.problem}`
+      saveOk.value = ''
+    } else {
+      saveOk.value = '已把表单改动写进编辑器 —— 检查后点「保存」才会写入版本。'
+    }
+  } catch (e: unknown) {
+    formError.value = errorMessage(e)
   }
 }
 
@@ -287,6 +447,10 @@ async function save(): Promise<void> {
       const { doc: _omit, ...meta } = updated
       versions.value[idx] = meta
     }
+    // 表单要与新原文同步 —— 否则下次写回会用旧 rev 撞 409，
+    // 或者拿旧结构覆盖新内容。
+    formDirty.value = false
+    await loadForm()
   } catch (e: unknown) {
     if (e instanceof ApiError && e.isConflict) {
       saveError.value =
@@ -533,8 +697,188 @@ watch(() => current.value?.id, () => {
           </template>
         </div>
 
+        <!-- 模式切换（ADR-0021） -->
+        <div v-if="current.status === 'DRAFT'" class="mode-bar" role="tablist"
+          aria-label="编辑模式">
+          <button type="button" role="tab" class="mode-btn"
+            :class="{ 'mode-active': mode === 'form' }"
+            :aria-selected="mode === 'form'"
+            :disabled="!formAvailable"
+            :title="formAvailable ? '' : '这份文档无法用表单编辑，请用 YAML 修正'"
+            @click="mode = 'form'">
+            表单
+          </button>
+          <button type="button" role="tab" class="mode-btn"
+            :class="{ 'mode-active': mode === 'yaml' }"
+            :aria-selected="mode === 'yaml'"
+            @click="mode = 'yaml'">
+            YAML
+          </button>
+          <span v-if="mode === 'yaml'" class="mode-hint">
+            行间注释与表单未覆盖的字段在这里编辑。
+            <strong>用表单写回会重排格式并丢注释</strong> —— 需要注释就留在 YAML 模式。
+          </span>
+          <span v-else-if="formDirty" class="mode-hint mode-dirty">
+            表单有未写回的改动 —— 点「写回编辑器」。
+          </span>
+        </div>
+
+        <!-- 表单模式 -->
+        <section v-if="mode === 'form' && current.status === 'DRAFT'" class="panel"
+          aria-label="模型表单">
+          <p v-if="formLoading" class="note">正在解析文档…</p>
+          <p v-else-if="formError" class="note note-danger" role="alert">{{ formError }}</p>
+
+          <template v-else-if="structure">
+            <p v-if="structure.unsupported.length > 0" class="note note-warn">
+              <strong>这些字段只能去 YAML 模式改：</strong>
+              <code v-for="u in structure.unsupported" :key="u" class="code-inline">{{ u }}</code>
+              <br />
+              它们会原样保留在文档里，表单不会动。
+            </p>
+
+            <div class="model-meta">
+              <label class="field">
+                <span class="label">模型名</span>
+                <input v-model="structure.name" class="input mono" @input="touchForm" />
+              </label>
+              <label class="field">
+                <span class="label">说明</span>
+                <input v-model="structure.description" class="input" @input="touchForm" />
+              </label>
+            </div>
+
+            <!-- 数据集 -->
+            <h4 class="form-section">数据集</h4>
+            <div v-for="(ds, di) in structure.datasets" :key="di" class="ds-card">
+              <div class="ds-head">
+                <input v-model="ds.name" class="input mono ds-name"
+                  placeholder="数据集名" @input="touchForm" />
+                <input v-model="ds.source" class="input mono ds-source"
+                  placeholder="物理来源，如 dw.orders" @input="touchForm" />
+                <button class="btn btn-quiet btn-sm" type="button"
+                  @click="expandedDataset = expandedDataset === di ? null : di">
+                  {{ expandedDataset === di ? '收起' : `字段 ${ds.fields.length}` }}
+                </button>
+                <button class="btn btn-quiet btn-sm" type="button"
+                  @click="removeDataset(di)">删除</button>
+              </div>
+
+              <div v-if="expandedDataset === di" class="ds-body">
+                <label class="field">
+                  <span class="label">主键（逗号分隔）</span>
+                  <input class="input mono" :value="ds.primaryKey.join(', ')"
+                    placeholder="order_id"
+                    @input="setList(ds, 'primaryKey', ($event.target as HTMLInputElement).value)" />
+                </label>
+                <label class="field">
+                  <span class="label">说明</span>
+                  <input v-model="ds.description" class="input" @input="touchForm" />
+                </label>
+
+                <div class="concept-table">
+                  <div class="concept-row concept-head field-head">
+                    <span>字段名</span>
+                    <span>表达式</span>
+                    <span>类型</span>
+                    <span>时间</span>
+                    <span>概念</span>
+                    <span>说明</span>
+                  </div>
+                  <div v-for="(f, fi) in ds.fields" :key="fi" class="concept-row field-row">
+                    <input v-model="f.name" class="input mono" placeholder="amount" @input="touchForm" />
+                    <input v-model="f.sql" class="input mono" placeholder="amount" @input="touchForm" />
+                    <input v-model="f.datatype" class="input mono" placeholder="Decimal" @input="touchForm" />
+                    <input v-model="f.isTime" type="checkbox" class="checkbox"
+                      aria-label="时间字段" @change="touchForm" />
+                    <!-- 概念归属只读：改它走下面的「概念归属」表单（ADR-0015） -->
+                    <span class="field-concept mono" :class="{ dim: !f.concept }">
+                      {{ f.concept || '—' }}
+                    </span>
+                    <input v-model="f.description" class="input" placeholder="说明" @input="touchForm" />
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button class="btn btn-quiet btn-sm" type="button" @click="addField(di)">
+                    ＋ 字段
+                  </button>
+                  <button class="btn btn-quiet btn-sm" type="button" @click="removeField(di)">
+                    － 最后一个字段
+                  </button>
+                </div>
+              </div>
+            </div>
+            <button class="btn btn-quiet btn-sm" type="button" @click="addDataset">
+              ＋ 新增数据集
+            </button>
+
+            <!-- 关系 -->
+            <h4 class="form-section">关系</h4>
+            <p class="field-note">
+              <strong>必须声明基数</strong> —— 不然依赖它的查询会被拒绝（那是 Cairn 在防止
+              fan trap，见 ADR-0003）。
+            </p>
+            <div class="concept-table">
+              <div class="concept-row concept-head rel-head">
+                <span>关系名</span>
+                <span>从（多侧）</span>
+                <span>到（一侧）</span>
+                <span>连接列</span>
+                <span>基数</span>
+                <span />
+              </div>
+              <div v-for="(r, ri) in structure.relationships" :key="ri" class="concept-row rel-row">
+                <input v-model="r.name" class="input mono" placeholder="orders_to_customer"
+                  @input="touchForm" />
+                <input v-model="r.from" class="input mono" placeholder="orders" @input="touchForm" />
+                <input v-model="r.to" class="input mono" placeholder="customer" @input="touchForm" />
+                <input class="input mono"
+                  :value="r.fromColumns.join(', ')"
+                  placeholder="customer_id"
+                  @input="setList(r, 'fromColumns', ($event.target as HTMLInputElement).value)" />
+                <select v-model="r.cardinality" class="input" @change="touchForm">
+                  <option value="">未声明</option>
+                  <option value="MANY_TO_ONE">多对一</option>
+                  <option value="ONE_TO_MANY">一对多</option>
+                  <option value="ONE_TO_ONE">一对一</option>
+                </select>
+                <button class="btn btn-quiet btn-sm" type="button"
+                  @click="removeRelationship(ri)">删除</button>
+              </div>
+            </div>
+            <button class="btn btn-quiet btn-sm" type="button" @click="addRelationship">
+              ＋ 新增关系
+            </button>
+
+            <!-- 顶层指标只读 -->
+            <template v-if="structure.metrics.length > 0">
+              <h4 class="form-section">指标（只读）</h4>
+              <p class="field-note">
+                这一版表单不改指标表达式。它们在 YAML 里，表单保存时会原样保留。
+              </p>
+              <ul class="metric-list">
+                <li v-for="m in structure.metrics" :key="m.name">
+                  <code class="mono">{{ m.name }}</code>
+                  <span class="dim">{{ m.sql }}</span>
+                </li>
+              </ul>
+            </template>
+
+            <div class="form-actions">
+              <button class="btn btn-primary btn-sm" type="button"
+                :disabled="!formDirty" @click="applyForm">
+                写回编辑器
+              </button>
+            </div>
+            <p class="field-note">
+              写回只是把表单内容变成 YAML 填进编辑器，<strong>还要点保存</strong>才写入版本。
+            </p>
+          </template>
+        </section>
+
         <!-- 编辑器 -->
         <textarea
+          v-if="mode === 'yaml' || current.status !== 'DRAFT'"
           v-model="doc"
           class="editor mono"
           spellcheck="false"
@@ -789,6 +1133,141 @@ watch(() => current.value?.id, () => {
 </template>
 
 <style scoped>
+
+/* ── 表单 / YAML 双模式（ADR-0021）──
+ * 与本体页保持同一套原语：分段控件、卡片式数据集、
+ * 表格行在窄屏塌成单列。
+ */
+.mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-1);
+  background: var(--surface-sunk);
+  border-radius: calc(var(--radius) + 2px);
+  width: fit-content;
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.mode-btn:hover:not(:disabled) { color: var(--ink); }
+.mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.mode-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+.mode-hint {
+  flex-basis: 100%;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  padding: 0 var(--space-2) var(--space-1);
+}
+
+.mode-dirty { color: var(--warn-ink); }
+
+.model-meta {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.form-section {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.ds-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: var(--space-2);
+  overflow: hidden;
+}
+
+.ds-head {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr auto auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  background: var(--surface-sunk);
+}
+
+.ds-body { padding: var(--space-3); }
+
+.concept-row {
+  display: grid;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.concept-row:first-child { border-top: 0; }
+
+.field-head, .field-row {
+  grid-template-columns: 1fr 1fr 0.7fr 0.35fr 0.8fr 1.4fr;
+}
+
+.rel-head, .rel-row {
+  grid-template-columns: 1.2fr 0.9fr 0.9fr 1.1fr 0.8fr auto;
+}
+
+.concept-table {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-top: var(--space-2);
+}
+
+.concept-head {
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+}
+
+.field-concept { font-size: var(--text-sm); }
+
+.checkbox { justify-self: start; }
+
+.form-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.metric-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.metric-list li { display: flex; gap: var(--space-2); align-items: baseline; }
+
+@media (max-width: 900px) {
+  .model-meta { grid-template-columns: 1fr; }
+  .ds-head { grid-template-columns: 1fr; }
+  .field-head, .rel-head { display: none; }
+  .field-row, .rel-row { grid-template-columns: 1fr; }
+}
+
 
 /* ── 概念归属表单 ──
  * 核心是**把「声明了但不生效」标出来** —— 那是静默失效：

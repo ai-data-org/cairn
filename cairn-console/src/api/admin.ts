@@ -199,6 +199,58 @@ export interface OntologyStructure {
   unsupported: string[]
 }
 
+/** 表单模式下的一个字段（模型，ADR-0021）。 */
+export interface FieldDraft {
+  name: string
+  /** expression.sql。方言变体表单不编辑，原样保留在文档里 */
+  sql: string
+  datatype?: string
+  isTime: boolean
+  description?: string
+  /** 概念归属。**只读显示** —— 改它走概念归属端点（ADR-0015） */
+  concept?: string
+}
+
+/** 表单模式下的一个数据集。 */
+export interface DatasetDraft {
+  name: string
+  source: string
+  description?: string
+  primaryKey: string[]
+  fields: FieldDraft[]
+  /** dataset-scoped 指标。这一版表单只读 */
+  metrics?: Array<{ name: string; sql: string; datatype?: string; description?: string }>
+}
+
+/** 表单模式下的一个关系。 */
+export interface RelationshipDraft {
+  name: string
+  from: string
+  to: string
+  fromColumns: string[]
+  toColumns: string[]
+  /** 空表示模型没声明 —— Cairn 会拒绝依赖它的查询（ADR-0003） */
+  cardinality?: string
+}
+
+/**
+ * GET /versions/{id}/structure 的响应（模型）。
+ *
+ * `unsupported` 是必须显示的：`ai_context`、`unique_keys`、`unique_keys`…
+ * 表单编辑不了但会原样保留。
+ */
+export interface ModelStructure {
+  name: string
+  description?: string
+  datasets: DatasetDraft[]
+  /** 顶层指标。这一版表单不编辑，但读出来展示 */
+  metrics: Array<{ name: string; sql: string; datatype?: string; description?: string }>
+  relationships: RelationshipDraft[]
+  rev: number
+  status: string
+  unsupported: string[]
+}
+
 export interface OntologyVersion {
   id: number
   ontologyId: number
@@ -316,6 +368,35 @@ export const api = {
     http.post<{ doc: string; rev: number; note: string; problem?: string }>(
       `/ontology-versions/${id}/structure`,
       { rev, concepts },
+    ),
+
+  /**
+   * 读模型的结构化内容（表单模式，ADR-0021）。
+   *
+   * 后端解析 YAML，未知字段（`ai_context` / `unique_keys`…）会列进
+   * `unsupported` 并原样保留在文档里。
+   */
+  modelStructure: (id: number) =>
+    http.get<ModelStructure>(`/versions/${id}/structure`),
+
+  /**
+   * 用模型表单生成新文档。**不保存**。
+   *
+   * `problem` 非空表示生成成功但现在还不能保存（比如关系指向还没建的表）。
+   */
+  saveModelStructure: (
+    id: number,
+    rev: number,
+    body: {
+      name: string
+      description?: string
+      datasets: DatasetDraft[]
+      relationships: RelationshipDraft[]
+    },
+  ) =>
+    http.post<{ doc: string; rev: number; note: string; problem?: string }>(
+      `/versions/${id}/structure`,
+      { rev, ...body },
     ),
 
   /**
