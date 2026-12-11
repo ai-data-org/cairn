@@ -224,6 +224,8 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 需要 Java 21。首次运行会自动编译。
 
 - [设计稿](docs/design.md) —— 完整架构与取舍
+- [与 Datus-agent 的对比](docs/datus-comparison.md) —— 同一条赛道，两种正确性立场
+- [Agent 路线](docs/agent-roadmap.md) —— 从「能对数字负责」到「agent 用得对」
 - [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
 - [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
