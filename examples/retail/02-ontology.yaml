@@ -1,0 +1,59 @@
+# ============================================================================
+# 第 2 步：定义本体（业务概念的层级）
+#
+# 在配置台「本体」页新建 → 粘贴这份内容 → 保存 → 发布。
+#
+# 本体解决什么问题：
+#   问题：业务上客户分「大区」，华东大区包含华东和华南两个小区域。
+#         分析师说"我要看华东大区的业绩"，而数据里只有 region = 华东 / 华南。
+#   没有本体：他得自己记住"华东大区 = 华东 + 华南"，每次都手写 IN (华东, 华南)。
+#             漏一个就是错数字，而且没人会发现。
+#   有本体：字段声明归属到 SuperRegion，筛 SuperRegion = 华东大区
+#           自动编译成 IN ('华东大区', '华东', '华南')。
+# ============================================================================
+
+name: retail_org
+description: 零售业务的概念层级。定义客户大区、商品类目的父子关系
+
+ontology:
+  # --- 客户大区 ---
+  - concept: SuperRegion
+    type: EntityType
+    description: 大区。业务上比 region 粗一级 —— 华东大区含华东与华南
+  - concept: 华东大区
+    type: EntityType
+    extends: [SuperRegion]
+    description: 华东大区（业务口径，含华东、华南两个区域）
+  - concept: 华东
+    type: EntityType
+    extends: [华东大区]
+    description: 华东区域
+  - concept: 华南
+    type: EntityType
+    extends: [华东大区]
+    description: 华南区域
+  - concept: 北方大区
+    type: EntityType
+    extends: [SuperRegion]
+    description: 北方大区
+  - concept: 华北
+    type: EntityType
+    extends: [北方大区]
+    description: 华北区域
+
+  # --- 商品类目 ---
+  - concept: Category
+    type: EntityType
+    description: 商品类目
+  - concept: 电子
+    type: EntityType
+    extends: [Category]
+    description: 电子类商品
+  - concept: 家居
+    type: EntityType
+    extends: [Category]
+    description: 家居类商品
+  - concept: 食品
+    type: EntityType
+    extends: [Category]
+    description: 食品类商品

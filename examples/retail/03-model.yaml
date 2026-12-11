@@ -1,0 +1,195 @@
+# ============================================================================
+# 第 3 步：定义语义模型
+#
+# 在配置台「模型」页新建 → 新草稿 → 粘贴生成的内容 → 体检 → 预览 → 发布。
+#
+# 这份模型刻意包含三种"会出错的地方"，让你看到 Cairn 是怎么拦的：
+#   1. orders ↔ order_items 是一对多 —— 按地区汇总订单金额时不能 join 明细
+#   2. orders 与 returns 是两个事实 —— 同时查它们的指标要走分治聚合
+#   3. region 字段挂到概念上 —— 筛大区自动展开
+# ============================================================================
+
+version: "0.3.0.dev0"
+name: retail
+
+description: >
+  零售企业语义模型。覆盖订单、明细、退货三个事实，
+  客户与商品两个维度。演示 fan trap 与 chasm trap 的拦截。
+
+datasets:
+  # ── 维度：客户 ──
+  - name: customers
+    source: cairn_retail.customers
+    primary_key: [customer_id]
+    description: 客户维度。region 用于行级权限与大区筛选
+    fields:
+      - name: customer_id
+        expression: {sql: customer_id}
+        datatype: Integer
+      - name: customer_name
+        expression: {sql: customer_name}
+        datatype: String
+        description: 客户名称
+      - name: region
+        expression: {sql: region}
+        datatype: String
+        description: 区域。挂在**大区**概念上 —— 筛大区时才会展开成子区域
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: 华东大区}
+      - name: level
+        expression: {sql: level}
+        datatype: String
+        description: 客户等级（黄金/白银/普通）
+
+  # ── 维度：商品 ──
+  - name: products
+    source: cairn_retail.products
+    primary_key: [product_id]
+    description: 商品维度
+    fields:
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: Integer
+      - name: product_name
+        expression: {sql: product_name}
+        datatype: String
+        description: 商品名称
+      - name: category
+        expression: {sql: category}
+        datatype: String
+        description: 类目。挂在概念「Category」上
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: Category}
+      - name: cost
+        expression: {sql: cost}
+        datatype: Decimal
+        description: 成本价
+
+  # ── 事实：订单（一行一单）──
+  - name: orders
+    source: cairn_retail.orders
+    primary_key: [order_id]
+    description: 订单事实。与明细是一对多
+    fields:
+      - name: order_id
+        expression: {sql: order_id}
+        datatype: Integer
+      - name: customer_id
+        expression: {sql: customer_id}
+        datatype: Integer
+      - name: order_date
+        expression: {sql: order_date}
+        datatype: Date
+        dimension: {is_time: true}
+        description: 下单日期
+      - name: amount
+        expression: {sql: amount}
+        datatype: Decimal
+        description: 订单总额
+    metrics:
+      - name: revenue
+        expression: {sql: SUM(amount)}
+        datatype: Decimal
+        description: 营收。按订单粒度汇总
+
+  # ── 事实：订单明细（一行一商品）──
+  - name: order_items
+    source: cairn_retail.order_items
+    primary_key: [item_id]
+    description: 订单明细事实。一行一个商品
+    fields:
+      - name: item_id
+        expression: {sql: item_id}
+        datatype: Integer
+      - name: order_id
+        expression: {sql: order_id}
+        datatype: Integer
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: Integer
+      - name: quantity
+        expression: {sql: quantity}
+        datatype: Integer
+        description: 购买数量
+      - name: unit_price
+        expression: {sql: unit_price}
+        datatype: Decimal
+    metrics:
+      - name: units_sold
+        expression: {sql: SUM(quantity)}
+        datatype: Integer
+        description: 销售件数。按明细粒度汇总
+      - name: margin
+        expression: {sql: SUM(quantity * unit_price)}
+        datatype: Decimal
+        description: 明细金额。按明细粒度汇总
+
+  # ── 事实：退货（与订单不同粒度，共用客户维度）──
+  - name: returns
+    source: cairn_retail.returns
+    primary_key: [return_id]
+    description: 退货事实。与订单是不同事实，共用客户维度
+    fields:
+      - name: return_id
+        expression: {sql: return_id}
+        datatype: Integer
+      - name: customer_id
+        expression: {sql: customer_id}
+        datatype: Integer
+      - name: return_date
+        expression: {sql: return_date}
+        datatype: Date
+        dimension: {is_time: true}
+      - name: return_amount
+        expression: {sql: return_amount}
+        datatype: Decimal
+        description: 退货金额
+    metrics:
+      - name: refund_amount
+        expression: {sql: SUM(return_amount)}
+        datatype: Decimal
+        description: 退货总额
+
+# ── 关系：每条都必须声明基数（ADR-0003）──
+#
+# from 是「多」的一侧，to 是「一」的一侧。
+# 不写 cardinality 的话，依赖这条关系的查询会被拒绝 ——
+# 不是 Cairn 苛刻，是它无法证明 join 之后行数不会放大。
+relationships:
+  - name: orders_to_customers
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: "一个客户有多张订单"
+
+  - name: items_to_orders
+    from: order_items
+    to: orders
+    from_columns: [order_id]
+    to_columns: [order_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: "一张订单有多行明细。这条边不放大，反方向才放大"
+
+  - name: items_to_products
+    from: order_items
+    to: products
+    from_columns: [product_id]
+    to_columns: [product_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: "一个商品可以出现在多行明细里"
+
+  - name: returns_to_customers
+    from: returns
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: "一个客户有多笔退货"

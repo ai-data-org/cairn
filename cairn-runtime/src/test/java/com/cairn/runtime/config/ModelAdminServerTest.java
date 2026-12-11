@@ -109,6 +109,12 @@ class ModelAdminServerTest {
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
+    private HttpResponse<String> del(String path) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(base + path))
+                        .DELETE().build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
     private JsonNode json(HttpResponse<String> r) throws Exception {
         return JSON.readTree(r.body());
     }
@@ -304,6 +310,106 @@ class ModelAdminServerTest {
 
             assertThat(post("/admin/versions/" + draft.id() + "/publish", null).statusCode())
                     .isEqualTo(200);
+        }
+    }
+
+    @Nested
+    @DisplayName("删除（软删除）")
+    class Deletion {
+
+        @Test
+        @DisplayName("删模型：从列表消失，发布历史仍在库里")
+        void deleteModelKeepsHistory() throws Exception {
+            post("/admin/models", "{\"name\":\"gone\",\"description\":\"t\"}");
+            var created = post("/admin/models/gone/versions",
+                    JSON.createObjectNode().put("doc", MODEL).toString());
+            long vid = json(created).get("id").asLong();
+            post("/admin/versions/" + vid + "/publish", null);
+
+            var r = del("/admin/models/gone");
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("wasPublished").asBoolean())
+                    .as("删已发布的模型要能告知后果").isTrue();
+            // 列表里没有了
+            assertThat(get("/admin/models").body()).doesNotContain("\"gone\"");
+            // 但发布记录还在 —— 这是回溯事故的唯一证据
+            try (var st = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM cairn_model_release WHERE model_id = ?")) {
+                st.setLong(1, json(created) == null ? 0 : modelIdOf("gone"));
+                // 模型已被软删，findModelByName 找不到它 —— 直接查原始表
+                try (var rs = st.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isGreaterThan(0);
+                }
+            }
+        }
+
+        /** 软删后列表中查不到，直接读原始表拿 id 用于断言历史。 */
+        private long modelIdOf(String name) throws Exception {
+            try (var ps = conn.prepareStatement(
+                    "SELECT id FROM cairn_model WHERE name = ?")) {
+                ps.setString(1, name);
+                try (var rs = ps.executeQuery()) {
+                    rs.next();
+                    return rs.getLong(1);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("删不存在的模型 → 404")
+        void deleteMissingModel() throws Exception {
+            assertThat(del("/admin/models/nope").statusCode()).isEqualTo(404);
+        }
+
+        @Test
+        @DisplayName("**删正在生效的本体 → 409** —— 否则概念闭包静默变空")
+        void cannotDeleteActiveOntology() throws Exception {
+            // 先发布一个本体，让它成为生效的那个
+            post("/admin/ontologies", "{\"name\":\"live\",\"description\":\"t\"}");
+            var draft = post("/admin/ontologies/live/versions",
+                    JSON.createObjectNode().put("doc",
+                            "ontology:\n  - {concept: Dept, type: EntityType}\n").toString());
+            long oid = json(draft).get("id").asLong();
+            post("/admin/ontology-versions/" + oid + "/publish", null);
+
+            var r = del("/admin/ontologies/live");
+
+            assertThat(r.statusCode()).isEqualTo(409);
+            assertThat(json(r).get("message").asText()).contains("正在生效");
+        }
+
+        @Test
+        @DisplayName("删非生效的本体 → 200，从列表消失")
+        void deletesInactiveOntology() throws Exception {
+            // 两个本体都发布，最近发布的生效，先发布的可以删
+            post("/admin/ontologies", "{\"name\":\"older\",\"description\":\"t\"}");
+            var d1 = post("/admin/ontologies/older/versions",
+                    JSON.createObjectNode().put("doc",
+                            "ontology:\n  - {concept: A, type: EntityType}\n").toString());
+            post("/admin/ontology-versions/" + json(d1).get("id").asLong() + "/publish", null);
+
+            Thread.sleep(1100);
+            post("/admin/ontologies", "{\"name\":\"newer\",\"description\":\"t\"}");
+            var d2 = post("/admin/ontologies/newer/versions",
+                    JSON.createObjectNode().put("doc",
+                            "ontology:\n  - {concept: B, type: EntityType}\n").toString());
+            post("/admin/ontology-versions/" + json(d2).get("id").asLong() + "/publish", null);
+
+            var r = del("/admin/ontologies/older");
+
+            assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(200);
+            assertThat(get("/admin/ontologies").body()).doesNotContain("\"older\"");
+        }
+
+        @Test
+        @DisplayName("删一个从未发布的本体 → 200")
+        void deletesNeverPublishedOntology() throws Exception {
+            post("/admin/ontologies", "{\"name\":\"draftonly\",\"description\":\"t\"}");
+
+            assertThat(del("/admin/ontologies/draftonly").statusCode()).isEqualTo(200);
+            assertThat(get("/admin/ontologies").body()).doesNotContain("draftonly");
         }
     }
 

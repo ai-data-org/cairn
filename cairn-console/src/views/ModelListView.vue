@@ -113,6 +113,39 @@ function fmtTime(iso: string | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+// ── 删除（软删除，ADR 未单独成文：见 ModelStore.delete 的注释）──
+/**
+ * 待确认删除的模型。null = 没有待处理。
+ *
+ * 删除不可撤销，而且**已发布过的模型删掉后 `/query` 会开始返回 409** ——
+ * 所以先弹确认，并把后果写清楚，而不是一点就删。
+ */
+const pendingDelete = ref<ModelSummary | null>(null)
+const deleting = ref<string | null>(null)
+const deleteError = ref('')
+
+function askDelete(m: ModelSummary): void {
+  deleteError.value = ''
+  pendingDelete.value = m
+}
+
+async function confirmDelete(): Promise<void> {
+  if (!pendingDelete.value) return
+  const name = pendingDelete.value.name
+  deleting.value = name
+  deleteError.value = ''
+  try {
+    await api.deleteModel(name)
+    pendingDelete.value = null
+    await load()
+  } catch (e: unknown) {
+    // 删除失败要留在弹窗里 —— 关掉它用户就不知道发生了什么
+    deleteError.value = errorMessage(e)
+  } finally {
+    deleting.value = null
+  }
+}
+
 const showCreate = ref(false)
 const newName = ref('')
 const newDesc = ref('')
@@ -299,16 +332,24 @@ onMounted(load)
                 {{ m.lastUpdatedBy || '—' }}
               </td>
               <td class="col-actions">
-                <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${m.name}`">
-                  打开
-                </RouterLink>
+                <span class="row-actions">
+                  <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${m.name}`">
+                    打开
+                  </RouterLink>
+                  <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
+                    :disabled="deleting === m.name"
+                    @click="askDelete(m)">
+                    {{ deleting === m.name ? '删除中…' : '删除' }}
+                  </button>
+                </span>
               </td>
             </tr>
           </tbody>
         </table>
 
+        <!-- 始终显示：即使只有一页，"共 N 条"也是有用的信息，
+             而且用户不会因为「看不到分页」以为列表是全部。 -->
         <Pager
-          v-if="pageCount > 1"
           v-model:page="page"
           :page-count="pageCount"
           :total="filtered.length"
@@ -316,6 +357,39 @@ onMounted(load)
         />
       </div>
     </template>
+
+    <!-- 删除确认。**必须弹窗而不是一点就删** —— 删除不可撤销，
+         而且已发布过的模型删掉后 /query 会开始返回 409。 -->
+    <div v-if="pendingDelete" class="modal-mask" @click.self="pendingDelete = null">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="删除模型">
+        <h2 class="modal-title">删除「{{ pendingDelete.name }}」？</h2>
+        <div class="publish-warning">
+          <p>
+            删除后它<strong>不再出现在列表里</strong>，
+            用它的查询会收到 <code class="code-inline">409 model_not_published</code>。
+          </p>
+          <p v-if="pendingDelete.published" class="note note-warn">
+            <strong>这个模型已经发布过。</strong>
+            删除会让<strong>所有正在用它查询的请求立刻失败</strong>。
+            如果只是想停用某个版本，更好的做法是发布一版修正后的配置。
+          </p>
+          <p class="field-note">
+            发布历史（谁在什么时候发布了哪一版）<strong>会保留在数据库里</strong>，
+            出问题时仍可回溯。这里删的是「它还能不能被查询与编辑」。
+          </p>
+        </div>
+        <p v-if="deleteError" class="note note-danger" role="alert">{{ deleteError }}</p>
+        <div class="modal-actions">
+          <button class="btn btn-quiet" type="button" @click="pendingDelete = null">
+            取消
+          </button>
+          <button class="btn btn-danger" type="button"
+            :disabled="deleting === pendingDelete.name" @click="confirmDelete">
+            {{ deleting === pendingDelete.name ? '删除中…' : '确认删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="showCreate" class="modal-mask" @click.self="showCreate = false">
       <div class="modal" role="dialog" aria-modal="true" aria-label="新建模型">

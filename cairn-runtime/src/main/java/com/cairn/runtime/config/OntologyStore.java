@@ -62,7 +62,8 @@ public final class OntologyStore {
         List<OntologySummary> out = new ArrayList<>();
         try (Statement s = conn.createStatement();
              ResultSet rs = s.executeQuery(
-                     "SELECT id, name, description FROM cairn_ontology ORDER BY name")) {
+                     "SELECT id, name, description FROM cairn_ontology "
+                     + "WHERE deleted_at IS NULL ORDER BY name")) {
             while (rs.next()) {
                 out.add(new OntologySummary(rs.getLong(1), rs.getString(2), rs.getString(3)));
             }
@@ -148,7 +149,8 @@ public final class OntologyStore {
 
     public Optional<OntologySummary> findByName(String name) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, name, description FROM cairn_ontology WHERE name = ?")) {
+                "SELECT id, name, description FROM cairn_ontology "
+                     + "WHERE name = ? AND deleted_at IS NULL")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
@@ -184,6 +186,7 @@ public final class OntologyStore {
                      FROM cairn_ontology o
                      JOIN cairn_ontology_version v
                        ON v.ontology_id = o.id AND v.status = 'PUBLISHED'
+                     WHERE o.deleted_at IS NULL
                      ORDER BY v.published_at DESC, o.name ASC
                      LIMIT 1
                      """)) {
@@ -318,6 +321,42 @@ public final class OntologyStore {
             }
         }
         return versionById(versionId).orElseThrow();
+    }
+
+    /**
+     * 废弃一个本体（软删除）。理由见 {@code ModelStore.delete}。
+     *
+     * <h2>与模型不同：正在生效的本体不能删</h2>
+     *
+     * <p>删一个模型，{@code /query} 会返回 {@code model_not_published} ——
+     * 用户看到报错，会来问，那是可见的失败。
+     *
+     * <p>但删一个**正在生效**的本体，后果是概念闭包突然变成空：
+     * 模型里声明了概念归属的字段，按父概念筛选会**静默不展开**，
+     * 查询照跑，只是结果少了子类型。那正是这个项目一直在防的失败模式
+     * （见 ADR-0018 / ADR-0019）。
+     *
+     * <p>所以：生效中的本体必须先发布另一个本体顶替它，才能删。
+     *
+     * @param activeOntologyId 当前生效的本体 id（由调用方传入 —— store 不知道
+     *                         生效规则，那是 ADR-0020 的事）
+     * @throws IllegalArgumentException 本体不存在，或它是当前生效的那个
+     */
+    public void delete(long ontologyId, Long activeOntologyId) throws SQLException {
+        if (activeOntologyId != null && activeOntologyId == ontologyId) {
+            throw new IllegalArgumentException(
+                    "这个本体正在生效，不能删除 —— 删掉会让按概念筛选静默不展开子类型。"
+                            + "请先发布另一个本体顶替它。");
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE cairn_ontology SET deleted_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND deleted_at IS NULL
+                """)) {
+            ps.setLong(1, ontologyId);
+            if (ps.executeUpdate() == 0) {
+                throw new IllegalArgumentException("本体不存在或已废弃：" + ontologyId);
+            }
+        }
     }
 
     public void publish(long versionId, String by) throws SQLException {

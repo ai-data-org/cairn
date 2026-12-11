@@ -44,7 +44,10 @@ class OntologyStoreTest {
                       id BIGINT AUTO_INCREMENT PRIMARY KEY,
                       name VARCHAR(128) NOT NULL UNIQUE,
                       description VARCHAR(512),
-                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      -- 软删除列。生产库由 ModelStore.ensureSchema 幂等补齐，
+                      -- 测试这里直接建出来。
+                      deleted_at TIMESTAMP NULL
                     )
                     """);
             s.execute("""

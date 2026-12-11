@@ -99,6 +99,40 @@ function fmtTime(iso: string | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+// ── 删除（软删除）──
+/**
+ * 待确认删除的本体。null = 没有待处理。
+ *
+ * **生效中的本体在界面上直接禁用删除按钮**，同时在确认弹窗里
+ * 也再讲一次原因 —— 但真正的拦截在后端（409），前端只是提前告知。
+ * 不依赖前端拦截：用户可能绕过界面直接调 API。
+ */
+const pendingDelete = ref<OntologySummary | null>(null)
+const deleting = ref<string | null>(null)
+const deleteError = ref('')
+
+function askDelete(o: OntologySummary): void {
+  deleteError.value = ''
+  pendingDelete.value = o
+}
+
+async function confirmDelete(): Promise<void> {
+  if (!pendingDelete.value) return
+  const name = pendingDelete.value.name
+  deleting.value = name
+  deleteError.value = ''
+  try {
+    await api.deleteOntology(name)
+    pendingDelete.value = null
+    await load()
+  } catch (e: unknown) {
+    // 409（正在生效）也要显示在弹窗里，别让用户以为删成功了
+    deleteError.value = errorMessage(e)
+  } finally {
+    deleting.value = null
+  }
+}
+
 const showCreate = ref(false)
 const newName = ref('')
 const newDesc = ref('')
@@ -294,16 +328,25 @@ onMounted(load)
               <td class="time mono" data-label="最后发布">{{ fmtTime(o.lastPublishedAt) }}</td>
               <td class="time mono" data-label="最后改动">{{ o.lastUpdatedBy || '—' }}</td>
               <td class="col-actions">
-                <RouterLink class="btn btn-quiet btn-sm" :to="`/ontologies/${o.name}`">
-                  打开
-                </RouterLink>
+                <span class="row-actions">
+                  <RouterLink class="btn btn-quiet btn-sm" :to="`/ontologies/${o.name}`">
+                    打开
+                  </RouterLink>
+                  <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
+                    :disabled="o.active || deleting === o.name"
+                    :title="o.active ? '正在生效的本体不能删除 —— 删掉会让按概念筛选静默不展开' : ''"
+                    @click="askDelete(o)">
+                    {{ deleting === o.name ? '删除中…' : '删除' }}
+                  </button>
+                </span>
               </td>
             </tr>
           </tbody>
         </table>
 
+        <!-- 始终显示：即使只有一页，"共 N 条"也是有用的信息，
+             而且用户不会因为「看不到分页」以为列表是全部。 -->
         <Pager
-          v-if="pageCount > 1"
           v-model:page="page"
           :page-count="pageCount"
           :total="filtered.length"
@@ -315,6 +358,36 @@ onMounted(load)
         共 {{ stats.concepts }} 个概念在已发布的本体里。
       </p>
     </template>
+
+    <!-- 删除确认 -->
+    <div v-if="pendingDelete" class="modal-mask" @click.self="pendingDelete = null">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="删除本体">
+        <h2 class="modal-title">删除「{{ pendingDelete.name }}」？</h2>
+        <div class="publish-warning">
+          <p>删除后它<strong>不再出现在列表里</strong>，也不再生效。</p>
+          <p v-if="pendingDelete.published" class="note note-warn">
+            <strong>这个本体已经发布过。</strong>
+            所有模型里声明了概念归属、且指向这个概念层级的字段，
+            <strong>按概念筛选时都不再展开子类型</strong> —— 查询照跑，
+            但结果会少掉子概念。这正是最难被发现的那种错。
+          </p>
+          <p class="field-note">
+            如果它当前正在生效，后端会拒绝删除（409）。
+            要删它，先发布另一个本体顶替。
+          </p>
+        </div>
+        <p v-if="deleteError" class="note note-danger" role="alert">{{ deleteError }}</p>
+        <div class="modal-actions">
+          <button class="btn btn-quiet" type="button" @click="pendingDelete = null">
+            取消
+          </button>
+          <button class="btn btn-danger" type="button"
+            :disabled="deleting === pendingDelete.name" @click="confirmDelete">
+            {{ deleting === pendingDelete.name ? '删除中…' : '确认删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="showCreate" class="modal-mask" @click.self="showCreate = false">
       <div class="modal" role="dialog" aria-modal="true" aria-label="新建本体">

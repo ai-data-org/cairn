@@ -287,6 +287,12 @@ public final class ModelAdminServer {
             return;
         }
 
+        // /admin/ontologies/{name} —— DELETE 废弃一个本体（软删除）
+        if (path.matches("/admin/ontologies/[^/]+") && "DELETE".equals(method)) {
+            deleteOntology(ex, path.split("/")[3]);
+            return;
+        }
+
         if (path.matches("/admin/ontologies/[^/]+/versions")) {
             String name = path.split("/")[3];
             if ("GET".equals(method)) {
@@ -337,6 +343,12 @@ public final class ModelAdminServer {
             } else {
                 respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.<String, Object>of()));
             }
+            return;
+        }
+
+        // /admin/models/{name} —— DELETE 废弃一个模型（软删除）
+        if (path.matches("/admin/models/[^/]+") && "DELETE".equals(method)) {
+            deleteModel(ex, path.split("/")[3]);
             return;
         }
 
@@ -559,6 +571,66 @@ public final class ModelAdminServer {
     // ────────────────────────────────────────────────────────
     // 本体（ADR-0014）
     // ────────────────────────────────────────────────────────
+
+    /**
+     * 废弃一个模型（软删除）。
+     *
+     * <p>只标记，不硬删 —— {@code cairn_model_release} 里的发布历史是
+     * 回溯事故的唯一证据（见 {@code ModelStore.delete}）。
+     */
+    private void deleteModel(HttpExchange ex, String name) throws IOException, SQLException {
+        var model = store.findModelByName(name).orElse(null);
+        if (model == null) {
+            respond(ex, 404, error("not_found", "模型不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        // 已经发布过的模型删之前要说清后果：/query 会开始返回 409。
+        var published = store.published(model.id()).isPresent();
+        try {
+            store.delete(model.id());
+        } catch (IllegalArgumentException e) {
+            respond(ex, 409, error("cannot_delete", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+        log.info("模型已废弃：{}{}", name, published ? "（曾被发布，/query 将返回 409）" : "");
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "deleted");
+        out.put("name", name);
+        out.put("wasPublished", published);
+        if (published) {
+            out.put("note", "这个模型曾被发布。所有用它查询的请求现在会收到 "
+                    + "409 model_not_published。发布历史仍保留在数据库里。");
+        }
+        respond(ex, 200, out);
+    }
+
+    /**
+     * 废弃一个本体（软删除）。
+     *
+     * <p>**正在生效的本体不能删** —— 删掉会让按概念筛选静默不展开子类型。
+     * 那是不可见的失败，与「删模型后查询报 409」完全不同。
+     */
+    private void deleteOntology(HttpExchange ex, String name) throws IOException, SQLException {
+        var summary = ontologies.findByName(name).orElse(null);
+        if (summary == null) {
+            respond(ex, 404, error("not_found", "本体不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        Long activeId = conceptCheckEnabled
+                ? ontologies.latestPublished().map(OntologyStore.OntologySummary::id).orElse(null)
+                : null;
+        try {
+            ontologies.delete(summary.id(), activeId);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 409, error("cannot_delete", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+        log.info("本体已废弃：{}", name);
+        ObjectNode out = JSON.createObjectNode();
+        out.put("status", "deleted");
+        out.put("name", name);
+        respond(ex, 200, out);
+    }
 
     private void listOntologies(HttpExchange ex) throws IOException, SQLException {
         // 哪个本体现在生效。**必须标出来** —— 多个本体可以各自发布，

@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS cairn_model (
   name        VARCHAR(128) NOT NULL                COMMENT '模型名。字母开头，只含字母数字下划线短横，最长 64',
   description VARCHAR(512) NULL                    COMMENT '说明。给配置台的读者看，不参与编译',
   created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  -- 软删除。**不硬删**：cairn_model_release 存着「谁在什么时候发布了什么」，
+  -- 那是回溯事故的唯一证据（ADR-0011 的影响面分析也要它）。
+  -- 删除已发布过的模型时只标记，查询与列表都不再返回它。
+  deleted_at  TIMESTAMP    NULL                    COMMENT '废弃时间。非空表示已删除，不再出现在列表与查询中',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_model_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='语义模型。一个模型多个版本，同一时刻只有一个生效';
@@ -80,6 +84,10 @@ CREATE TABLE IF NOT EXISTS cairn_ontology (
   name        VARCHAR(128) NOT NULL                COMMENT '本体名。字母开头，只含字母数字下划线短横，最长 64',
   description VARCHAR(512) NULL                    COMMENT '说明',
   created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  -- 软删除，理由同 cairn_model.deleted_at。
+  -- 删一个正在生效的本体前，调用方要先确认它不是「最近发布」的那个，
+  -- 否则概念闭包会突然变成空 —— 见 ADR-0020。
+  deleted_at  TIMESTAMP    NULL                    COMMENT '废弃时间。非空表示已删除',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_ontology_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本体。业务概念的层级定义，可被多个模型共用';

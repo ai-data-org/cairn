@@ -73,7 +73,43 @@ public final class ModelStore {
                 }
             }
         }
+        // 已有库的补列。
+        //
+        // CREATE TABLE IF NOT EXISTS 对**已存在**的表什么都不做 —— 加了新列
+        // 之后老库不会自动有它。这里的 ALTER 必须幂等：查 information_schema
+        // 再决定要不要加，而不是靠捕获异常（那会把真实错误也吞掉）。
+        addColumnIfMissing(conn, "cairn_model", "deleted_at",
+                "TIMESTAMP NULL COMMENT '废弃时间。非空表示已删除'");
+        addColumnIfMissing(conn, "cairn_ontology", "deleted_at",
+                "TIMESTAMP NULL COMMENT '废弃时间。非空表示已删除'");
+
         ensureDefaultModel();
+    }
+
+    /**
+     * 幂等补列。
+     *
+     * <p>用 {@code information_schema} 判断而不是「试一下，失败就忽略」——
+     * 后者会把锁超时、权限不足也当成「列已存在」，于是迁移静默失败。
+     */
+    static void addColumnIfMissing(java.sql.Connection conn, String table,
+                                   String column, String definition) throws SQLException {
+        // 用 ResultSetMetaData 而不是 information_schema：
+        // 后者在 MySQL 与 H2 的 schema 名称、大小写处理上不一致
+        // （H2 报 Duplicate column name，说明上面的判断根本没命中）。
+        // 元数据接口是 JDBC 标准，两边行为一致。
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT * FROM " + table + " WHERE 1 = 0")) {
+            var meta = rs.getMetaData();
+            for (int i = 1; i <= meta.getColumnCount(); i++) {
+                if (column.equalsIgnoreCase(meta.getColumnName(i))) {
+                    return;
+                }
+            }
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        }
     }
 
     private static String stripComments(String sql) {
@@ -119,7 +155,8 @@ public final class ModelStore {
         List<ModelSummary> out = new ArrayList<>();
         try (Statement s = conn.createStatement();
              ResultSet rs = s.executeQuery(
-                     "SELECT id, name, description FROM cairn_model ORDER BY name")) {
+                     "SELECT id, name, description FROM cairn_model "
+                     + "WHERE deleted_at IS NULL ORDER BY name")) {
             while (rs.next()) {
                 out.add(new ModelSummary(rs.getLong(1), rs.getString(2), rs.getString(3)));
             }
@@ -201,7 +238,8 @@ public final class ModelStore {
 
     public Optional<ModelSummary> findModelByName(String name) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, name, description FROM cairn_model WHERE name = ?")) {
+                "SELECT id, name, description FROM cairn_model "
+                     + "WHERE name = ? AND deleted_at IS NULL")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
@@ -374,6 +412,43 @@ public final class ModelStore {
      * <p>发布前会重新校验模型 —— 因为草稿存进来之后可能被手工改过库，
      * 或者 Ossie 规范变了。
      */
+    /**
+     * 废弃一个模型（软删除）。
+     *
+     * <h2>为什么不硬删</h2>
+     *
+     * <p>{@code cairn_model_release} 存着「谁在什么时候发布了什么版本」——
+     * 那是回溯事故的唯一证据，ADR-0011 的影响面分析也依赖发布历史。
+     * 硬删会让「上周到底发布的是哪版、谁发的」永远查不到。
+     *
+     * <p>所以只标记 {@code deleted_at}：列表与查询不再返回它，
+     * 历史记录原样留着。
+     *
+     * <h2>已发布的模型可以先废弃</h2>
+     *
+     * <p>与本体不同：模型被删除后，{@code /query} 会返回
+     * {@code model_not_published}（没有已发布版本），那是**可见的报错**，
+     * 用户会来问。而本体被删除会导致概念闭包静默变空 —— 见
+     * {@code OntologyStore.delete} 的说明。
+     *
+     * @throws IllegalArgumentException 模型不存在
+     */
+    public void delete(long modelId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE cairn_model SET deleted_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND deleted_at IS NULL
+                """)) {
+            ps.setLong(1, modelId);
+            int n = ps.executeUpdate();
+            if (n == 0) {
+                // 0 行 = 不存在或已经删过。两种情况都该明确告知，
+                // 而不是静默成功（用户会以为删了别的东西）。
+                throw new IllegalArgumentException(
+                        "模型不存在或已废弃：" + modelId);
+            }
+        }
+    }
+
     public void publish(long versionId, String by, String note) throws SQLException {
         ModelVersion v = byId(versionId)
                 .orElseThrow(() -> new IllegalArgumentException("版本不存在：" + versionId));

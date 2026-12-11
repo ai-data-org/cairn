@@ -277,6 +277,17 @@ export const api = {
   createModel: (name: string, description: string) =>
     http.post<{ id: number; name: string }>('/models', { name, description }),
 
+  /**
+   * 废弃一个模型（软删除）。
+   *
+   * 已发布过的模型删掉后，`/query` 会开始返回 409 —— `wasPublished` 为 true
+   * 时前端要把这个后果告诉用户。
+   */
+  deleteModel: (name: string) =>
+    http.delete<{ status: string; name: string; wasPublished: boolean; note?: string }>(
+      `/models/${encodeURIComponent(name)}`,
+    ),
+
   listVersions: (modelName: string) =>
     http.get<{ modelId: number; modelName: string; versions: Omit<ModelVersion, 'doc'>[] }>(
       `/models/${encodeURIComponent(modelName)}/versions`,
@@ -322,6 +333,16 @@ export const api = {
     ),
 
   listOntologies: () => http.get<OntologyList>('/ontologies'),
+
+  /**
+   * 废弃一个本体（软删除）。
+   *
+   * **正在生效的本体会被拒（409）** —— 删掉它会让按概念筛选静默不展开。
+   */
+  deleteOntology: (name: string) =>
+    http.delete<{ status: string; name: string }>(
+      `/ontologies/${encodeURIComponent(name)}`,
+    ),
 
   createOntology: (name: string, description: string) =>
     http.post<{ id: number }>('/ontologies', { name, description }),
