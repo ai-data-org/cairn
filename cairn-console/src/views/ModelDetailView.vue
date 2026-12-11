@@ -520,6 +520,29 @@ async function lint(): Promise<void> {
   }
 }
 
+/**
+ * 用示例填预览框。
+ *
+ * 从**当前模型的真实指标**里挑一个 —— 写死 `revenue` 的话，
+ * 用户用的是别的模型时会立刻被拒（UNKNOWN_REFERENCE），
+ * 而那个错误会被当成「预览坏了」。
+ */
+function fillPreviewSample(): void {
+  // 优先用表单里读到的指标 —— 那是后端解析出来的，一定存在。
+  const fromForm = structure.value?.metrics?.[0]?.name
+    ?? structure.value?.datasets?.flatMap((d) => d.metrics ?? [])?.[0]?.name
+  if (fromForm) {
+    previewMetrics.value = fromForm
+    previewGroupBy.value = ''
+    return
+  }
+  // 表单没加载（当前停在 YAML 模式）时，结构是 null —— 那就从原文里
+  // 扫一个指标名。不这么做的话，按钮在 YAML 模式下就是个死按钮。
+  const m = /-\s*name:\s*([a-zA-Z_][\w]*)\s*\n(?:[\s\S]{0,200}?)expression:\s*\{[^}]*\b(?:SUM|COUNT|AVG|MAX|MIN)\s*\(/.exec(doc.value)
+  previewMetrics.value = m ? m[1] : ''
+  previewGroupBy.value = ''
+}
+
 async function preview(): Promise<void> {
   if (!current.value) return
   previewing.value = true
@@ -780,8 +803,8 @@ watch(() => current.value?.id, () => {
                   <input v-model="ds.description" class="input" @input="touchForm" />
                 </label>
 
-                <div class="concept-table">
-                  <div class="concept-row concept-head field-head">
+                <div class="form-grid">
+                  <div class="form-grid-row form-grid-head field-head">
                     <span>字段名</span>
                     <span>表达式</span>
                     <span>类型</span>
@@ -789,7 +812,7 @@ watch(() => current.value?.id, () => {
                     <span>概念</span>
                     <span>说明</span>
                   </div>
-                  <div v-for="(f, fi) in ds.fields" :key="fi" class="concept-row field-row">
+                  <div v-for="(f, fi) in ds.fields" :key="fi" class="form-grid-row field-row">
                     <input v-model="f.name" class="input mono" placeholder="amount" @input="touchForm" />
                     <input v-model="f.sql" class="input mono" placeholder="amount" @input="touchForm" />
                     <input v-model="f.datatype" class="input mono" placeholder="Decimal" @input="touchForm" />
@@ -822,32 +845,53 @@ watch(() => current.value?.id, () => {
               <strong>必须声明基数</strong> —— 不然依赖它的查询会被拒绝（那是 Cairn 在防止
               fan trap，见 ADR-0003）。
             </p>
-            <div class="concept-table">
-              <div class="concept-row concept-head rel-head">
-                <span>关系名</span>
-                <span>从（多侧）</span>
-                <span>到（一侧）</span>
-                <span>连接列</span>
-                <span>基数</span>
-                <span />
-              </div>
-              <div v-for="(r, ri) in structure.relationships" :key="ri" class="concept-row rel-row">
-                <input v-model="r.name" class="input mono" placeholder="orders_to_customer"
-                  @input="touchForm" />
-                <input v-model="r.from" class="input mono" placeholder="orders" @input="touchForm" />
-                <input v-model="r.to" class="input mono" placeholder="customer" @input="touchForm" />
-                <input class="input mono"
-                  :value="r.fromColumns.join(', ')"
-                  placeholder="customer_id"
-                  @input="setList(r, 'fromColumns', ($event.target as HTMLInputElement).value)" />
-                <select v-model="r.cardinality" class="input" @change="touchForm">
-                  <option value="">未声明</option>
-                  <option value="MANY_TO_ONE">多对一</option>
-                  <option value="ONE_TO_MANY">一对多</option>
-                  <option value="ONE_TO_ONE">一对一</option>
-                </select>
-                <button class="btn btn-quiet btn-sm" type="button"
-                  @click="removeRelationship(ri)">删除</button>
+            <!--
+              关系用**两行卡片**，不用六列表格。
+              六个输入框挤一行在 1024 宽的编辑器里放不下 —— 实测最后一列被
+              截断/溢出。而这些字段本来就分两层语义：
+                第一行：这条关系叫什么、会不会放大行数（最要紧的两个）
+                第二行：它连的是哪两张表的哪些列
+            -->
+            <div class="rel-cards">
+              <div v-for="(r, ri) in structure.relationships" :key="ri" class="rel-card">
+                <div class="rel-line">
+                  <label class="rel-field rel-name">
+                    <span class="rel-label">关系名</span>
+                    <input v-model="r.name" class="input mono" placeholder="orders_to_customer"
+                      @input="touchForm" />
+                  </label>
+                  <label class="rel-field rel-cardinality">
+                    <span class="rel-label">基数（会不会放大行数）</span>
+                    <select v-model="r.cardinality" class="input" @change="touchForm">
+                      <option value="">未声明 —— 依赖它的查询会被拒绝</option>
+                      <option value="MANY_TO_ONE">多对一（不放大）</option>
+                      <option value="ONE_TO_MANY">一对多（放大）</option>
+                      <option value="ONE_TO_ONE">一对一（不放大）</option>
+                    </select>
+                  </label>
+                  <button class="btn btn-quiet btn-sm rel-remove" type="button"
+                    @click="removeRelationship(ri)">删除</button>
+                </div>
+                <div class="rel-line rel-line-join">
+                  <label class="rel-field">
+                    <span class="rel-label">从（多侧）</span>
+                    <input v-model="r.from" class="input mono" placeholder="orders"
+                      @input="touchForm" />
+                  </label>
+                  <span class="rel-arrow" aria-hidden="true">→</span>
+                  <label class="rel-field">
+                    <span class="rel-label">到（一侧）</span>
+                    <input v-model="r.to" class="input mono" placeholder="customer"
+                      @input="touchForm" />
+                  </label>
+                  <label class="rel-field rel-columns">
+                    <span class="rel-label">连接列（逗号分隔）</span>
+                    <input class="input mono"
+                      :value="r.fromColumns.join(', ')"
+                      placeholder="customer_id"
+                      @input="setList(r, 'fromColumns', ($event.target as HTMLInputElement).value)" />
+                  </label>
+                </div>
               </div>
             </div>
             <button class="btn btn-quiet btn-sm" type="button" @click="addRelationship">
@@ -977,14 +1021,27 @@ watch(() => current.value?.id, () => {
             预览
             <span class="panel-sub">只生成 SQL，<strong>不执行、不返回数据</strong></span>
           </h3>
+          <!--
+            禁用原因要说出来。之前只有 placeholder（灰色示例文字），
+            用户以为已经填好了，然后困惑「编译按钮为什么点不了」。
+          -->
+          <p v-if="!previewMetrics.trim()" class="field-note preview-hint">
+            填一个指标名才能编译。不知道填什么？
+            <button class="link-btn" type="button" @click="fillPreviewSample">
+              用示例填一下
+            </button>
+          </p>
+
           <div class="preview-form">
             <label class="field">
               <span class="label">指标（逗号分隔）</span>
-              <input v-model="previewMetrics" class="input mono" placeholder="revenue" />
+              <input v-model="previewMetrics" class="input mono"
+                placeholder="例如 revenue" />
             </label>
             <label class="field">
               <span class="label">分组（逗号分隔）</span>
-              <input v-model="previewGroupBy" class="input mono" placeholder="customers.region" />
+              <input v-model="previewGroupBy" class="input mono"
+                placeholder="例如 customers.region" />
             </label>
             <label class="field">
               <span class="label">方言</span>
@@ -1213,35 +1270,129 @@ watch(() => current.value?.id, () => {
 
 .ds-body { padding: var(--space-3); }
 
-.concept-row {
+/*
+ * 表单里的表格（字段 / 关系）。
+ *
+ * **必须用独立命名空间。** `.concept-row` / `.concept-table` 是下方
+ * 「概念归属」那块的样式（三列：字段 / 下拉 / 状态），定义在本文件更靠后的
+ * 位置。新表格若复用同名类，会被那套三列规则覆盖 —— 实测排成三列两行、
+ * 第三列被截断。所以这里叫 form-grid / form-grid-row，与它彻底分开。
+ */
+.form-grid {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-top: var(--space-2);
+  /* 列宽有下限，窄屏时横向滚动而不是把输入框压到看不见 */
+  overflow-x: auto;
+}
+
+.form-grid-row {
   display: grid;
   gap: var(--space-2);
   align-items: center;
   padding: var(--space-2);
   border-top: 1px solid var(--line);
+  /*
+   * 关键：行宽不能小于内容最小宽度。
+   * 否则 grid 会把每列压到 0，输入框缩成一条线 —— 截图里第三列被截断
+   * 就是这种压扁的结果。
+   */
+  min-width: fit-content;
 }
 
-.concept-row:first-child { border-top: 0; }
+/* grid 子项默认 min-width:auto，输入框会被自身最小宽度撑破列宽 */
+.form-grid-row > * { min-width: 0; }
 
+.form-grid-row:first-child { border-top: 0; }
+
+/*
+ * 字段表六列：名 / 表达式 / 类型 / 时间 / 概念 / 说明
+ *
+ * 用 minmax(下限, 比例) 而不是纯 fr：纯 fr 在空间不足时会一起缩到 0。
+ * 下限保证每列至少能放下 4~5 个字符的输入框。
+ */
 .field-head, .field-row {
-  grid-template-columns: 1fr 1fr 0.7fr 0.35fr 0.8fr 1.4fr;
+  grid-template-columns:
+    minmax(110px, 1.2fr)   /* 字段名 */
+    minmax(110px, 1.2fr)   /* 表达式 */
+    minmax(80px, 0.8fr)    /* 类型 */
+    48px                   /* 时间（复选框，固定） */
+    minmax(70px, 0.7fr)    /* 概念（只读文本） */
+    minmax(120px, 1.4fr);  /* 说明 */
 }
 
-.rel-head, .rel-row {
-  grid-template-columns: 1.2fr 0.9fr 0.9fr 1.1fr 0.8fr auto;
-}
-
-.concept-table {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  overflow: hidden;
+/*
+ * 关系用卡片，不用六列表格。
+ *
+ * 六列在 1024 宽的编辑器里放不下 —— 实测最后一列被截断/溢出。
+ * 而这些字段本来分两层语义，拆两行反而更清楚：
+ *   上行：关系名 + 基数（会不会放大）+ 删除
+ *   下行：从 → 到 + 连接列
+ */
+.rel-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   margin-top: var(--space-2);
 }
 
-.concept-head {
+.rel-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+}
+
+.rel-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: flex-end;
+}
+
+.rel-line + .rel-line {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--line);
+}
+
+.rel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.rel-label {
+  font-size: 0.65rem;
+  letter-spacing: 0.05em;
+  color: var(--ink-faint);
+  text-transform: uppercase;
+}
+
+/* 关系名通常最长，给宽一点 */
+.rel-name { flex: 2 1 200px; }
+
+/* 基数下拉固定宽度：「多对一（不放大）」要放得下 */
+.rel-cardinality { flex: 0 0 240px; }
+
+.rel-remove { flex: 0 0 auto; margin-bottom: 1px; }
+
+.rel-arrow {
+  color: var(--ink-faint);
+  padding-bottom: 0.6em;
+  flex: 0 0 auto;
+}
+
+.rel-columns { flex: 2 1 200px; }
+
+.form-grid-head {
   background: var(--surface-sunk);
   color: var(--ink-soft);
   font-size: var(--text-sm);
+  position: sticky;
+  top: 0;
 }
 
 .field-concept { font-size: var(--text-sm); }
@@ -1268,8 +1419,15 @@ watch(() => current.value?.id, () => {
 @media (max-width: 900px) {
   .model-meta { grid-template-columns: 1fr; }
   .ds-head { grid-template-columns: 1fr; }
-  .field-head, .rel-head { display: none; }
-  .field-row, .rel-row { grid-template-columns: 1fr; }
+  /*
+   * 字段表**不塌成单列**：六个输入框竖着堆会让用户对不上哪行是哪行。
+   * 保留表格形态 + 横向滚动（.form-grid 已设 overflow-x），表头也保留。
+   */
+  /* 关系卡片本来就是 flex，窄屏让它整体竖排更好读 */
+  .rel-line { flex-direction: column; align-items: stretch; }
+  .rel-cardinality { flex: 1 1 auto; }
+  .rel-arrow { display: none; }
+  .rel-remove { align-self: flex-end; }
 }
 
 
@@ -1356,6 +1514,20 @@ watch(() => current.value?.id, () => {
 }
 
 /* ── 预览 ── */
+.preview-hint {
+  margin: 0 0 var(--space-2);
+}
+
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--danger-ink);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .preview-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
