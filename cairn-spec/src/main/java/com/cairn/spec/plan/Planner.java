@@ -60,6 +60,19 @@ public final class Planner {
                     List.of());
         }
 
+        // ── ①' 窗口函数的排序/分区列必须在 GROUP BY 里 ──
+        //
+        // 这是实测抓到的一个洞：`SUM(SUM(amount)) OVER (ORDER BY d)` 在不带
+        // 任何维度时，Cairn 生成了 `SELECT SUM(SUM(amount)) OVER (ORDER BY d)
+        // FROM orders` —— 没有 GROUP BY，却引用了非聚合列 d。MySQL 直接拒绝
+        // （ERROR 1140 ... only_full_group_by），而 Cairn 把它当「编译成功」返回。
+        //
+        // 那违背了「证明不了就不给数字」。所以在这里拦。
+        var windowProblem = windowColumnProblem(model, query, binding);
+        if (windowProblem != null) {
+            return PlanningResult.failed(List.of(windowProblem), List.of());
+        }
+
         // ── ② 按 measure 归属分组 ──
         Map<String, List<QueryBinder.BoundMetric>> groups = groupByDataset(binding.metrics());
         List<CompileResult.Diagnostic> problems = new ArrayList<>();
@@ -90,6 +103,48 @@ public final class Planner {
     // ────────────────────────────────────────────────────────────
     // 单事实路径
     // ────────────────────────────────────────────────────────────
+
+    /**
+     * 检查窗口函数的 PARTITION BY / ORDER BY 引用的列是否都在 GROUP BY 里。
+     *
+     * @return 有问题时的诊断；没问题返回 null
+     */
+    private static CompileResult.Diagnostic windowColumnProblem(
+            SemanticModel model, MetricQuery query, QueryBinder.Binding binding) {
+        // 已经分组了的字段（用全名，如 orders.d）
+        java.util.Set<String> grouped = new java.util.LinkedHashSet<>();
+        for (QueryBinder.BoundDimension d : binding.dimensions()) {
+            grouped.add(d.dataset() + "." + d.field().name());
+            grouped.add(d.field().name());
+        }
+
+        for (QueryBinder.BoundMetric m : binding.metrics()) {
+            var ds = model.dataset(m.dataset() == null ? "" : m.dataset()).orElse(null);
+            if (ds == null) {
+                continue;
+            }
+            // 这个指标能引用的字段集合 —— 只认本 dataset 的，避免跨表误报
+            java.util.Set<String> known = new java.util.LinkedHashSet<>();
+            ds.fields().forEach(f -> known.add(f.name()));
+
+            java.util.Set<String> need = com.cairn.spec.model.ExpressionInspector
+                    .windowOrderByColumns(m.expression(), known);
+            for (String col : need) {
+                if (grouped.contains(col) || grouped.contains(ds.name() + "." + col)) {
+                    continue;
+                }
+                return new CompileResult.Diagnostic(
+                        RejectionReason.MISSING_WINDOW_GROUP_BY,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "指标「" + m.name() + "」是窗口函数，它的排序/分区依据「"
+                                + ds.name() + "." + col + "」必须出现在 groupBy 里 —— "
+                                + "否则生成的 SQL 会引用没有分组的列，数据库直接拒绝执行。"
+                                + "把它加到分组里，或者改用不带窗口的指标。",
+                        java.util.List.of(ds.name() + "." + col, m.name()));
+            }
+        }
+        return null;
+    }
 
     private static PlanningResult planSingle(
             SemanticModel model, MetricQuery query,

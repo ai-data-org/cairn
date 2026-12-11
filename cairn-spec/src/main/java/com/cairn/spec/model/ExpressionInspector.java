@@ -98,6 +98,105 @@ public final class ExpressionInspector {
      * <p>这是保守判定:只要表达式里出现不可加函数,就判为不可加,
      * 哪怕它外面包着 SUM。
      */
+    /**
+     * 窗口函数（{@code OVER (...)}）的 {@code PARTITION BY} / {@code ORDER BY}
+     * 里引用了哪些**非聚合**列。
+     *
+     * <h2>为什么需要它</h2>
+     *
+     * <p>窗口函数作用在聚合之上时（{@code SUM(SUM(x)) OVER (ORDER BY d)}），
+     * 它排序依据的那一列**必须出现在 GROUP BY 里** —— 否则 SQL 是错的。
+     *
+     * <p>实测过一条真实失败：
+     *
+     * <pre>
+     *   -- 不带任何维度时 Cairn 生成的 SQL
+     *   SELECT SUM(SUM(amount)) OVER (ORDER BY d ROWS ...) FROM orders
+     *   -- MySQL: ERROR 1140 ... nonaggregated column 'orders.d' ...
+     *   is incompatible with sql_mode=only_full_group_by
+     * </pre>
+     *
+     * <p>Cairn 把它当成「编译成功」返回了 —— 那违背了「证明不了就不给数字」。
+     * 所以需要这个检测，在规划阶段就拦下来。
+     *
+     * <h2>只认非聚合列</h2>
+     *
+     * <p>{@code ORDER BY SUM(x)} 是合法的，不需要在 GROUP BY 里。
+     * 所以先剥掉聚合调用的实参再匹配，避免把 {@code SUM(x)} 里的 x 误报成
+     * 「必须在 GROUP BY」。
+     *
+     * @param sql          表达式
+     * @param knownFields  模型里已知的字段名（不带数据集前缀）。
+     *                     只返回这里面的 —— 不认识的名字可能是函数名或别名，
+     *                     误报会让一个正确的模型无法发布
+     * @return 必须出现在 GROUP BY 里的字段名。空表示没有这个约束
+     */
+    public static java.util.Set<String> windowOrderByColumns(
+            String sql, java.util.Set<String> knownFields) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (sql == null || sql.isBlank() || knownFields == null || knownFields.isEmpty()) {
+            return out;
+        }
+        // 找每一个 OVER ( ... )，取括号里的内容
+        java.util.regex.Matcher over = OVER_CLAUSE.matcher(sql);
+        while (over.find()) {
+            int open = sql.indexOf('(', over.start());
+            if (open < 0) {
+                continue;
+            }
+            int close = matchingParen(sql, open);
+            if (close < 0) {
+                continue;
+            }
+            String body = sql.substring(open + 1, close);
+            // 剥掉聚合调用：SUM(a) 里的 a 不需要在 GROUP BY 里
+            String stripped = stripAggregateCalls(body);
+            // 在剩余文本里找已知字段名
+            for (String f : knownFields) {
+                if (stripped.matches("(?s).*\\b" + java.util.regex.Pattern.quote(f)
+                        + "\\b.*")) {
+                    out.add(f);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** {@code OVER} 后面跟左括号。允许 {@code OVER w} 这种命名窗口，但这里不解析。 */
+    private static final Pattern OVER_CLAUSE = Pattern.compile(
+            "\\bOVER\\s*\\(", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 把聚合调用替换成占位符，剩下的就是「裸列引用」。
+     *
+     * <p>用 {@link #matchingParen} 做配对，所以嵌套的 {@code SUM(CASE WHEN ... END)}
+     * 也能正确剥掉。
+     */
+    private static String stripAggregateCalls(String s) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        java.util.regex.Matcher m = AGGREGATE_CALL.matcher(s);
+        while (i < s.length()) {
+            m.region(i, s.length());
+            if (!m.find()) {
+                out.append(s, i, s.length());
+                break;
+            }
+            out.append(s, i, m.start());
+            int open = s.indexOf('(', m.end() - 1);
+            int close = open < 0 ? -1 : matchingParen(s, open);
+            if (close < 0) {
+                // 括号配不上：原样保留，宁可保守（不剥）
+                out.append(s, m.start(), Math.min(s.length(), m.end()));
+                i = m.end();
+                continue;
+            }
+            out.append("0");  // 占位，长度无关
+            i = close + 1;
+        }
+        return out.toString();
+    }
+
     public static boolean isNonAdditive(String sql) {
         if (sql == null || sql.isBlank()) {
             return false;

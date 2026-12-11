@@ -120,9 +120,25 @@ public final class CairnMcpServer {
                         return err(jsonMapper, "缺少参数 metric");
                     }
                     try {
+                        var scan = tools.dimensionDetails(metric, principal(exchange));
+                        // 只给安全的 —— 这是 get_dimensions 的承诺。
+                        // 但带上 required/reason：agent 不必先撞一次拒绝才知道
+                        // 哪个维度是必须的。
+                        var dims = new java.util.ArrayList<java.util.Map<String, Object>>();
+                        for (var d : scan.safe()) {
+                            var o = new java.util.LinkedHashMap<String, Object>();
+                            o.put("name", d.name());
+                            o.put("required", d.required());
+                            if (d.required()) {
+                                o.put("requiredReason", d.requiredReason());
+                            }
+                            if (d.isTime()) {
+                                o.put("isTime", true);
+                            }
+                            dims.add(o);
+                        }
                         return ok(jsonMapper, Map.of(
-                                "metric", metric,
-                                "dimensions", tools.getDimensions(metric, principal(exchange))));
+                                "metric", metric, "dimensions", dims));
                     } catch (IllegalArgumentException e) {
                         return err(jsonMapper, e.getMessage());
                     }

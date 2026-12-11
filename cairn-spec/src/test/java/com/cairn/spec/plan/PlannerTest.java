@@ -1,6 +1,7 @@
 package com.cairn.spec.plan;
 
 import com.cairn.spec.ir.MetricQuery;
+import com.cairn.spec.ir.TimeGrain;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.ossie.OssieLoader;
 import org.junit.jupiter.api.DisplayName;
@@ -167,6 +168,76 @@ class PlannerTest {
             var r = planStar(MetricQuery.of(List.of("revenue"), List.of("region")));
 
             assertThat(r).isInstanceOf(PlanningResult.Planned.class);
+        }
+    }
+
+    @Nested
+    @DisplayName("窗口函数：排序列必须在 GROUP BY 里")
+    class WindowFunctions {
+
+        /** 一个窗口指标，按 d 排序。 */
+        private static final String MODEL = """
+                version: "0.3.0.dev0"
+                name: win
+                datasets:
+                  - name: orders
+                    source: t.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: d
+                        expression: {sql: d}
+                        datatype: Date
+                        dimension: {is_time: true}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: cum
+                        expression: {sql: SUM(SUM(amount)) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}
+                        datatype: Decimal
+                """;
+
+        private PlanningResult plan(String... groupBy) throws Exception {
+            var model = com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            MODEL.getBytes(java.nio.charset.StandardCharsets.UTF_8)), "<win>");
+            return Planner.plan(model, new MetricQuery(
+                    List.of("cum"), List.of(groupBy), List.of(), TimeGrain.DAY, null));
+        }
+
+        @Test
+        @DisplayName("**不带维度 → 拒绝**，而不是生成数据库会拒绝的 SQL")
+        void rejectsWhenOrderByColumnNotGrouped() throws Exception {
+            // 实测过的真实失败：Cairn 曾生成
+            //   SELECT SUM(SUM(amount)) OVER (ORDER BY d ...) FROM orders
+            // 没有 GROUP BY 却引用了非聚合列 d，MySQL 报 ERROR 1140。
+            // 而规划器把它当「成功」返回了。
+            var r = plan();
+
+            assertThat(r).isInstanceOf(PlanningResult.Failure.class);
+            var f = (PlanningResult.Failure) r;
+            assertThat(f.diagnostics().get(0).reason())
+                    .isEqualTo(RejectionReason.MISSING_WINDOW_GROUP_BY);
+            assertThat(f.diagnostics().get(0).message())
+                    .contains("orders.d").contains("cum");
+        }
+
+        @Test
+        @DisplayName("带上排序列 → 通过")
+        void acceptsWhenGrouped() throws Exception {
+            assertThat(plan("orders.d")).isInstanceOf(PlanningResult.Planned.class);
+        }
+
+        @Test
+        @DisplayName("按别的列分组不算数 —— 仍要拒绝")
+        void rejectsWhenGroupedByOtherColumn() throws Exception {
+            var r = plan("orders.id");
+
+            assertThat(r).isInstanceOf(PlanningResult.Failure.class);
+            assertThat(((PlanningResult.Failure) r).diagnostics().get(0).reason())
+                    .isEqualTo(RejectionReason.MISSING_WINDOW_GROUP_BY);
         }
     }
 

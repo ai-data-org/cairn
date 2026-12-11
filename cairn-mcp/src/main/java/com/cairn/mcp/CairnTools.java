@@ -128,6 +128,21 @@ public final class CairnTools {
         return Toolbox.safeDimensionNames(model, metric, policy, who, closure, dialect);
     }
 
+    /**
+     * 安全维度 + 每个维度的元数据。
+     *
+     * <p>与 {@link #getDimensions} 的区别：那个只给名字，这个告诉你
+     * **哪些是必须的、为什么必须**。
+     *
+     * <p>{@code required=true} 的维度含义是：**去掉它，这个指标就查不了**。
+     * agent 拿到它之后不必先撞一次 {@code MISSING_WINDOW_GROUP_BY} 才知道。
+     */
+    public Toolbox.DimensionScan dimensionDetails(String metric, Principal who) {
+        var m = model.metric(metric).orElseThrow(
+                () -> new IllegalArgumentException("指标不存在：" + metric));
+        return Toolbox.scanDimensions(model, m, policy, who, closure, dialect);
+    }
+
     // ────────────────────────────────────────────────────────
     // query_metrics —— 编译并（若配了数据源）执行
     // ────────────────────────────────────────────────────────

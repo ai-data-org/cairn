@@ -125,6 +125,19 @@ public enum RejectionReason {
     MASKED_FILTER(false),
 
     /**
+     * 窗口函数的排序/分区列没有出现在 GROUP BY 里。
+     *
+     * <p>{@code SUM(SUM(amount)) OVER (ORDER BY d)} 这类指标作用在聚合之上，
+     * 它的排序依据 {@code d} 必须被分组 —— 否则生成的是
+     * {@code SELECT ... OVER (ORDER BY d) FROM t}（没有 GROUP BY），
+     * 引用未聚合列，数据库直接拒绝。
+     *
+     * <p>这是**可以自我修复**的：把那个列加进 groupBy 就行。所以
+     * {@code recoverable = true}，建议里会直接说出加哪个列。
+     */
+    MISSING_WINDOW_GROUP_BY(true),
+
+    /**
      * 策略对查询要读的表判定为「一行都看不到」。
      *
      * <p>{@link com.cairn.spec.auth.RowScope.Denied} 是**默认值**，
@@ -177,6 +190,7 @@ public enum RejectionReason {
             case MASKED_DIMENSION -> "不能用脱敏列做分组维度";
             case MASKED_FILTER -> "不能用脱敏列做筛选条件";
             case ROW_SCOPE_DENIED -> "策略判定这个主体在这些表上没有可见的数据";
+            case MISSING_WINDOW_GROUP_BY -> "这个指标是窗口函数，它的排序依据必须出现在分组里";
             case INVALID_QUERY -> "查询本身不成立";
         };
     }
@@ -197,6 +211,7 @@ public enum RejectionReason {
             case MASKED_DIMENSION -> "换一个维度，或申请该列的完整访问权限";
             case MASKED_FILTER -> "不要用这一列筛选；换一列，或申请该列的完整访问权限";
             case ROW_SCOPE_DENIED -> "联系管理员申请这张表的数据权限";
+            case MISSING_WINDOW_GROUP_BY -> "把提示里指出的那个字段加到 groupBy 里";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
         };
     }

@@ -172,6 +172,122 @@ class ToolboxTest {
     }
 
     @Nested
+    @DisplayName("required —— 必须带上的维度")
+    class Required {
+
+        /** 一个窗口函数指标：它必须按 d 分组才查得了。 */
+        private static final String WINDOW_MODEL = """
+                version: "0.3.0.dev0"
+                name: win
+                datasets:
+                  - name: orders
+                    source: t.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: d
+                        expression: {sql: d}
+                        datatype: Date
+                        dimension: {is_time: true}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: cum
+                        expression: {sql: SUM(SUM(amount)) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}
+                        datatype: Decimal
+                      - name: plain
+                        expression: {sql: SUM(amount)}
+                        datatype: Decimal
+                """;
+
+        private com.cairn.spec.model.SemanticModel winModel() throws Exception {
+            return com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            WINDOW_MODEL.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<win>");
+        }
+
+        @Test
+        @DisplayName("窗口函数指标：排序依据那个维度标 required，并说清为什么")
+        void marksWindowOrderBy() throws Exception {
+            var model = winModel();
+            var scan = Toolbox.scanDimensions(model, model.metric("cum").orElseThrow(),
+                    com.cairn.spec.auth.Policies.open(),
+                    com.cairn.spec.auth.Principal.anonymous(),
+                    com.cairn.spec.ir.ConceptClosure.none(),
+                    com.cairn.spec.emit.SqlDialect.MYSQL);
+
+            var d = scan.safe().stream()
+                    .filter(o -> o.name().equals("orders.d"))
+                    .findFirst().orElseThrow();
+            assertThat(d.required()).isTrue();
+            assertThat(d.requiredReason())
+                    .as("必须说清为什么 —— agent 要照着它去改")
+                    .contains("窗口函数").contains("orders.d");
+        }
+
+        @Test
+        @DisplayName("普通指标不标 required —— 不能误伤")
+        void plainMetricNotRequired() throws Exception {
+            var model = winModel();
+            var scan = Toolbox.scanDimensions(model, model.metric("plain").orElseThrow(),
+                    com.cairn.spec.auth.Policies.open(),
+                    com.cairn.spec.auth.Principal.anonymous(),
+                    com.cairn.spec.ir.ConceptClosure.none(),
+                    com.cairn.spec.emit.SqlDialect.MYSQL);
+
+            assertThat(scan.safe())
+                    .as("SUM(amount) 不需要任何维度")
+                    .allSatisfy(o -> assertThat(o.required()).isFalse());
+        }
+
+        @Test
+        @DisplayName("**required 的承诺**：去掉它，这个指标编译必失败")
+        void requiredImpliesRemovingItFails() throws Exception {
+            var model = winModel();
+            var metric = model.metric("cum").orElseThrow();
+            var scan = Toolbox.scanDimensions(model, metric,
+                    com.cairn.spec.auth.Policies.open(),
+                    com.cairn.spec.auth.Principal.anonymous(),
+                    com.cairn.spec.ir.ConceptClosure.none(),
+                    com.cairn.spec.emit.SqlDialect.MYSQL);
+
+            var req = scan.safe().stream()
+                    .filter(Toolbox.DimensionOption::required)
+                    .toList();
+            assertThat(req).isNotEmpty();
+
+            for (var d : req) {
+                // 去掉这个维度 → 必须被拒
+                var without = com.cairn.spec.Cairn.compile(model,
+                        new com.cairn.spec.ir.MetricQuery(
+                                java.util.List.of(metric.name()), java.util.List.of(),
+                                java.util.List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                        com.cairn.spec.emit.SqlDialect.MYSQL,
+                        com.cairn.spec.auth.Policies.open(),
+                        com.cairn.spec.auth.Principal.anonymous(),
+                        com.cairn.spec.ir.ConceptClosure.none());
+                assertThat(without).as("required 的 %s 去掉后居然能编译", d.name())
+                        .isInstanceOf(com.cairn.spec.plan.CompileResult.Rejected.class);
+
+                // 带上它 → 必须能编译
+                var with = com.cairn.spec.Cairn.compile(model,
+                        new com.cairn.spec.ir.MetricQuery(
+                                java.util.List.of(metric.name()), java.util.List.of(d.name()),
+                                java.util.List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                        com.cairn.spec.emit.SqlDialect.MYSQL,
+                        com.cairn.spec.auth.Policies.open(),
+                        com.cairn.spec.auth.Principal.anonymous(),
+                        com.cairn.spec.ir.ConceptClosure.none());
+                assertThat(with).as("带上 required 的 %s 也编译不了", d.name())
+                        .isInstanceOf(com.cairn.spec.plan.CompileResult.Compiled.class);
+            }
+        }
+    }
+
+    @Nested
     @DisplayName("safeDimensionNames")
     class SafeNames {
 

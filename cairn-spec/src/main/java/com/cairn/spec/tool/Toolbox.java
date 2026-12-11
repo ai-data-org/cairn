@@ -135,12 +135,28 @@ public final class Toolbox {
      * @param concept 本体概念归属，没有则为 null
      * @param isTime  是否时间字段
      */
+    /**
+     * 一个维度选项。
+     *
+     * @param name  可传入 {@code groupBy} 的写法
+     * @param field 字段名
+     * @param concept 本体概念归属，没有则为 null
+     * @param isTime 是否时间字段
+     * @param required 这个指标**是否必须**带上它才能查
+     * @param requiredReason required 时说明为什么 —— 给 agent 读，不要让它猜
+     */
     public record DimensionOption(
             String name,
             String field,
             String concept,
-            boolean isTime
+            boolean isTime,
+            boolean required,
+            String requiredReason
     ) {
+        /** 兼容构造器：不是必须的维度。 */
+        public DimensionOption(String name, String field, String concept, boolean isTime) {
+            this(name, field, concept, isTime, false, null);
+        }
     }
 
     /**
@@ -204,12 +220,21 @@ public final class Toolbox {
         List<DimensionOption> safe = new ArrayList<>();
         List<UnsafeDimension> unsafe = new ArrayList<>();
 
+        // 先看：这个指标**单独**查会不会被「窗口函数缺 GROUP BY」拒绝。
+        // 会的话，能解救它的维度就是 required —— 依据是规划器的真实判定，
+        // 不是另写一套规则。
+        CompileResult alone = compileOne(model, metric.name(), null, policy, who, closure, dialect);
+        boolean needsDimension = alone instanceof CompileResult.Rejected rj
+                && rj.primaryReason() == RejectionReason.MISSING_WINDOW_GROUP_BY;
+
         for (Dataset ds : model.datasets().values()) {
             for (Field f : ds.fields()) {
                 String ref = ds.name() + "." + f.name();
                 CompileResult r = compileOne(model, metric.name(), ref, policy, who, closure, dialect);
                 if (r instanceof CompileResult.Compiled) {
-                    safe.add(new DimensionOption(ref, f.name(), f.concept(), f.isTime()));
+                    safe.add(new DimensionOption(ref, f.name(), f.concept(), f.isTime(),
+                            needsDimension,
+                            needsDimension ? requiredReason(metric, ds, f) : null));
                 } else {
                     var rejected = (CompileResult.Rejected) r;
                     unsafe.add(new UnsafeDimension(
@@ -241,11 +266,25 @@ public final class Toolbox {
     private static CompileResult compileOne(SemanticModel model, String metric, String dimension,
                                             AccessPolicy policy, Principal who,
                                             ConceptClosure closure, SqlDialect dialect) {
+        // dimension 为 null = 只查这个指标（判定「它是否必须带维度」用）
+        List<String> groupBy = dimension == null ? List.of() : List.of(dimension);
         return com.cairn.spec.Cairn.compile(
                 model,
-                new MetricQuery(List.of(metric), List.of(dimension),
+                new MetricQuery(List.of(metric), groupBy,
                         List.of(), TimeGrain.DAY, null),
                 dialect, policy, who, closure);
+    }
+
+    /**
+     * 说明「为什么这个维度是必须的」。
+     *
+     * <p>直接用规划器给出的诊断文字 —— 它已经说清了是哪个字段、为什么。
+     * 自己再拼一句话会与真实原因脱节，而 agent 会照着自己那句话去修。
+     */
+    private static String requiredReason(Metric metric, Dataset ds, Field f) {
+        return "指标「" + metric.name() + "」是窗口函数，它的排序/分区依据「"
+                + ds.name() + "." + f.name() + "」必须出现在 groupBy 里，"
+                + "否则生成的 SQL 会引用未分组的列，数据库拒绝执行";
     }
 
     // ────────────────────────────────────────────────────────
