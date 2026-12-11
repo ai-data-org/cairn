@@ -66,6 +66,15 @@ public final class ModelAdminServer {
     private final String defaultDialect;
     /** 本体存储 —— 与模型同库（ADR-0014）。 */
     private final OntologyStore ontologies;
+    /**
+     * 发布时表校验用的业务库连接。默认从 {@code CAIRN_JDBC_URL} 开临时连接；
+     * 测试可以注入一个 H2 连接，不必改环境变量。
+     *
+     * <p>**每次调用都要返回一条可用的连接**，由调用方负责关。
+     * 返回 null 表示「没有业务库」→ 跳过校验。
+     */
+    private java.util.concurrent.Callable<java.sql.Connection> tableCheckConn =
+            TableExistenceCheck::openFromEnv;
     /** 当前生效的本体。本体发布后刷新。 */
     private volatile com.cairn.ontology.Ontology activeOntology =
             com.cairn.ontology.Ontology.empty();
@@ -103,6 +112,18 @@ public final class ModelAdminServer {
         this.auditConn = auditConn;
         this.defaultDialect = defaultDialect;
         this.ontologies = new OntologyStore(store.connection());
+    }
+
+    /**
+     * 注入业务库连接提供者（测试用）。
+     *
+     * <p>生产不调它 —— 默认实现读 {@code CAIRN_JDBC_URL}。
+     * 暴露这个是因为「改环境变量」在测试里不可行（JVM 不鼓励改 env），
+     * 而表校验必须能测到「真拦」这条路径，不能只测「跳过」。
+     */
+    void setTableCheckConnection(java.util.concurrent.Callable<java.sql.Connection> supplier) {
+        this.tableCheckConn = supplier == null
+                ? TableExistenceCheck::openFromEnv : supplier;
     }
 
     /** 注入当前生效的本体。启动时与本体发布后调用。 */
@@ -550,9 +571,54 @@ public final class ModelAdminServer {
             respond(ex, 422, out);
             return;
         }
+
+        // 发布前校验 source 指向的物理表真实存在。
+        //
+        // 之前这个问题要到**有人真的查询**才暴露：source 拼错时，模型加载、
+        // lint、发布三道都不报错，直到执行 SQL 才炸。那意味着「发布成功」
+        // 和「能用」之间有个没人知道的缝。
+        //
+        // **连不上库时跳过而不是拒绝**：发布本身只写配置库，不需要业务库。
+        // 把「没配数据源」当成校验失败，会把一次正常发布卡在一个
+        // 跟发布无关的问题上。但跳过时要在响应里说清楚「没验」，见下。
+        var tableCheck = checkTables(model);
+        if (!tableCheck.ok()) {
+            ObjectNode out = JSON.createObjectNode();
+            out.put("status", "error");
+            out.put("code", "missing_table");
+            out.put("message", "模型里有表在业务库里不存在。发布出去后，"
+                    + "任何用到它的查询都会在执行时失败（报 table doesn't exist）。");
+            // 明细放 details 里 —— 与其它端点的错误响应约定一致
+            // （前端 http.ts 只把 details 传给调用方，顶层字段会被丢掉）。
+            ObjectNode details = out.putObject("details");
+            ArrayNode arr = details.putArray("missing");
+            for (var m : tableCheck.missing()) {
+                ObjectNode n = arr.addObject();
+                n.put("dataset", m.dataset());
+                n.put("source", m.source());
+            }
+            details.put("fix", "检查 source 是否拼错、库/schema 名是否正确，"
+                    + "或者迁移是否还没在业务库执行。");
+            details.put("checkedAgainst", "CAIRN_JDBC_URL 指向的那个库");
+            respond(ex, 422, out);
+            return;
+        }
+
+        // 校验通过 / 跳过时，把「到底验了没有」带给前端。
+        // 跳过了却不说，用户会以为验过 —— 那正是本项目在防的「看起来正常」。
+        java.util.Map<String, Object> checkNote;
+        if (tableCheck.skipped()) {
+            checkNote = java.util.Map.of("skipped", true, "reason", tableCheck.reason());
+        } else {
+            checkNote = java.util.Map.of("skipped", false,
+                    "checkedDatasets", model.datasets().size());
+        }
+
         store.publish(id, by, note);
         var v = store.byId(id).orElseThrow();
-        respond(ex, 200, versionBody(v));
+        var resp = versionBody(v);
+        resp.set("tableCheck", JSON.valueToTree(checkNote));
+        respond(ex, 200, resp);
     }
 
     private ObjectNode versionBody(ModelVersion v) {
@@ -578,6 +644,34 @@ public final class ModelAdminServer {
      * <p>只标记，不硬删 —— {@code cairn_model_release} 里的发布历史是
      * 回溯事故的唯一证据（见 {@code ModelStore.delete}）。
      */
+    /**
+     * 校验模型里 source 指向的表存在。
+     *
+     * <p>按需开一条**临时连接**：发布是低频动作，借用查询服务的池会让发布
+     * 依赖查询服务的生命周期。用完立刻关。
+     */
+    private TableExistenceCheck.Result checkTables(SemanticModel model) {
+        java.sql.Connection conn = null;
+        try {
+            conn = tableCheckConn.call();
+            return TableExistenceCheck.check(model, conn,
+                    com.cairn.spec.emit.SqlDialect.of(defaultDialect));
+        } catch (Exception e) {
+            // 连不上：跳过，不拒绝。理由见 publish 里的注释
+            log.warn("发布前表校验跳过：{}", e.getMessage());
+            return TableExistenceCheck.Result.skip(
+                    "连接业务库失败，未校验表是否存在：" + e.getMessage());
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (java.sql.SQLException ignored) {
+                    // 关闭失败不影响结论
+                }
+            }
+        }
+    }
+
     private void deleteModel(HttpExchange ex, String name) throws IOException, SQLException {
         var model = store.findModelByName(name).orElse(null);
         if (model == null) {

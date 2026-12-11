@@ -565,18 +565,36 @@ async function doPublish(): Promise<void> {
   if (!current.value) return
   publishing.value = true
   publishError.value = ''
+  publishMissingTables.value = []
   try {
-    await api.publish(current.value.id, actor.value, publishNote.value)
+    const r = await api.publish(current.value.id, actor.value, publishNote.value)
     showPublish.value = false
     publishNote.value = ''
     await load()
-    saveOk.value = '已发布。所有后续查询将使用这个版本。'
+    // 校验可能被跳过（没配业务库）—— 那要告诉用户「没验」，不能让他以为验过了
+    const tc = (r as { tableCheck?: { skipped: boolean; reason?: string } }).tableCheck
+    if (tc?.skipped) {
+      saveOk.value = '已发布，但**没有**校验表是否存在（' + (tc.reason ?? '')
+        + '）。发布后请自己确认 source 指向的表真实存在。'
+    } else {
+      saveOk.value = '已发布，所有后续查询将使用这个版本。表存在性已校验。'
+    }
   } catch (e: unknown) {
-    publishError.value = errorMessage(e)
+    if (e instanceof ApiError && e.code === 'missing_table') {
+      // 402 的 details 里有具体哪几张表 —— 只说「表不存在」用户没法修
+      const missing = (e.details as { missing?: Array<{ dataset: string; source: string }> })
+      publishMissingTables.value = missing?.missing ?? []
+      publishError.value = e.message
+    } else {
+      publishError.value = errorMessage(e)
+    }
   } finally {
     publishing.value = false
   }
 }
+
+/** 发布被拒时缺的表。空数组 = 没有这个问题。 */
+const publishMissingTables = ref<Array<{ dataset: string; source: string }>>([])
 
 function splitCsv(s: string): string[] {
   return s.split(',').map((x) => x.trim()).filter(Boolean)
@@ -1175,6 +1193,18 @@ watch(() => current.value?.id, () => {
           <input v-model="publishNote" class="input" placeholder="补充了 products 表的关联" />
         </label>
         <p v-if="publishError" class="note note-danger" role="alert">{{ publishError }}</p>
+        <div v-if="publishMissingTables.length > 0" class="missing-tables">
+          <p class="missing-head">这些表在业务库里找不到：</p>
+          <ul>
+            <li v-for="(m, i) in publishMissingTables" :key="i">
+              <code class="mono">{{ m.source }}</code>
+              <span class="dim">（数据集 {{ m.dataset }}）</span>
+            </li>
+          </ul>
+          <p class="field-note">
+            检查 source 是否拼错、库/schema 名是否正确，或者迁移还没在业务库执行。
+          </p>
+        </div>
         <div class="modal-actions">
           <button class="btn btn-quiet" type="button" @click="showPublish = false">取消</button>
           <button
@@ -1415,6 +1445,24 @@ watch(() => current.value?.id, () => {
 }
 
 .metric-list li { display: flex; gap: var(--space-2); align-items: baseline; }
+
+.missing-tables {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+}
+
+.missing-head { margin: 0 0 var(--space-1); font-weight: 600; }
+
+.missing-tables ul {
+  margin: 0;
+  padding-left: 1.2em;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 
 @media (max-width: 900px) {
   .model-meta { grid-template-columns: 1fr; }

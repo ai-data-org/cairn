@@ -414,6 +414,123 @@ class ModelAdminServerTest {
     }
 
     @Nested
+    @DisplayName("发布时表存在性校验")
+    class TableCheckOnPublish {
+
+        private java.sql.Connection bizConn;
+
+        /** 造一个业务库（H2），里面只有一张 orders 表。 */
+        private void setUpBizDb() throws Exception {
+            bizConn = java.sql.DriverManager.getConnection(
+                    "jdbc:h2:mem:biz" + System.nanoTime()
+                            + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
+            try (var st = bizConn.createStatement()) {
+                st.execute("CREATE TABLE orders (order_id INT PRIMARY KEY)");
+            }
+            // 注入：发布时用这条连接查表
+            admin.setTableCheckConnection(() -> bizConn);
+        }
+
+        @org.junit.jupiter.api.AfterEach
+        void closeBiz() throws Exception {
+            if (bizConn != null && !bizConn.isClosed()) {
+                bizConn.close();
+            }
+        }
+
+        private String doc(String... sources) {
+            StringBuilder sb = new StringBuilder("version: \"0.3.0.dev0\"\nname: t\ndatasets:\n");
+            for (int i = 0; i < sources.length; i++) {
+                sb.append("  - name: ds").append(i).append("\n")
+                        .append("    source: ").append(sources[i]).append("\n")
+                        .append("    primary_key: [id]\n")
+                        .append("    fields:\n")
+                        .append("      - name: id\n")
+                        .append("        expression: {sql: id}\n");
+            }
+            return sb.toString();
+        }
+
+        private long draft(String name, String d) throws Exception {
+            post("/admin/models", "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+            var created = post("/admin/models/" + name + "/versions",
+                    JSON.createObjectNode().put("doc",
+                            "version: \"0.3.0.dev0\"\nname: " + name
+                                    + "\ndatasets:\n  - name: seed\n    source: dw.seed\n"
+                                    + "    primary_key: [id]\n    fields:\n      - name: id\n"
+                                    + "        expression: {sql: id}\n").toString());
+            long id = json(created).get("id").asLong();
+            int rev = json(created).get("rev").asInt();
+            put("/admin/versions/" + id,
+                    JSON.createObjectNode().put("doc", d).put("rev", rev).toString());
+            return id;
+        }
+
+        @Test
+        @DisplayName("表不存在 → 发布被拒（422 missing_table），并指明 dataset 与 source")
+        void blocksMissingTable() throws Exception {
+            setUpBizDb();
+            long id = draft("m1", doc("orders", "ordrs"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).isEqualTo(422);
+            var body = json(r);
+            assertThat(body.get("code").asText()).isEqualTo("missing_table");
+            // 明细在 details 里 —— 前端的 http 层只透传 details
+            assertThat(body.get("details").get("missing").toString())
+                    .contains("ordrs").contains("ds1");
+        }
+
+        @Test
+        @DisplayName("表都存在 → 发布成功，响应里说「验了 N 张」")
+        void passesWhenAllExist() throws Exception {
+            setUpBizDb();
+            long id = draft("m2", doc("orders"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(200);
+            assertThat(json(r).get("tableCheck").get("skipped").asBoolean()).isFalse();
+            assertThat(json(r).get("tableCheck").get("checkedDatasets").asInt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("没有业务库 → **跳过而不拒绝**，响应里明确说没验")
+        void skipsWithoutBusinessDb() throws Exception {
+            // 不注入连接，默认的 openFromEnv 在测试环境没有 CAIRN_JDBC_URL
+            admin.setTableCheckConnection(() -> null);
+            long id = draft("m3", doc("any_table"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode())
+                    .as("没配库不该让发布失败 —— 发布只写配置库")
+                    .isEqualTo(200);
+            var tc = json(r).get("tableCheck");
+            assertThat(tc.get("skipped").asBoolean())
+                    .as("必须说清「没验」，不能让用户以为验过了").isTrue();
+            assertThat(tc.get("reason").asText()).contains("无法校验");
+        }
+
+        @Test
+        @DisplayName("连库失败 → 跳过，不阻止发布")
+        void skipsOnConnectionFailure() throws Exception {
+            admin.setTableCheckConnection(() -> {
+                throw new java.sql.SQLException("连接被拒绝");
+            });
+            long id = draft("m4", doc("orders"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("tableCheck").get("skipped").asBoolean()).isTrue();
+            assertThat(json(r).get("tableCheck").get("reason").asText())
+                    .contains("连接业务库失败");
+        }
+    }
+
+    @Nested
     @DisplayName("模型表单（结构化读写，ADR-0021）")
     class ModelStructure {
 
