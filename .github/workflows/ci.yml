@@ -129,6 +129,13 @@ jobs:
           print("差分测试确实在真库上跑过了")
           PY
 
+      - name: Docs HTML document check
+        # 防的是「在 UTF-8 默认环境的机器上看不出问题」的那类缺陷：
+        # docs 下的 HTML 若是从 Artifact 片段落盘的（缺 charset），
+        # 在中文 Windows / 老浏览器上会整页乱码，而开发机永远复现不了。
+        # 细节见 bin/check-docs.sh 的注释。
+        run: ./bin/check-docs.sh
+
       - name: Console type-check & build
         # 前端产物不进版本库（见 .gitignore），但类型错误必须拦在合并前
         working-directory: cairn-console
