@@ -1,74 +1,77 @@
 /* ═══════════════ 设计令牌 ═══════════════
  *
- * 方向：**终端质感**。与 chatdata-agent 的管理台同一套视觉语言。
- * 暖白底、等宽字体、近黑作为"强"元素。整站单色——层级靠明度差，不靠色相。
- * 小圆角、克制的边框。
+ * 方向：**控制台 / Control plane**。左侧固定导航 + 白色工作区 + 靛蓝强调色。
+ *
+ * 参考的是 AgentScope Service 的控制台语言（用户指定的参考站点）：
+ *   · 画布是冷灰（slate-100），工作区是纯白 —— 两层底色把「壳」和「内容」分开
+ *   · 主操作是靛蓝实底（indigo-600），不是近黑 —— 一眼能找到"下一步做什么"
+ *   · 大圆角（12 / 16px）+ 极淡描边（slate-200/90），靠描边立住，不靠投影
+ *   · 字体是 IBM Plex Sans（拉丁）+ 苹方（中文），等宽只用于标识符与数字
  *
  * 三条原则：
- *   1. **没有彩色**。配置台做的是改模型，一次误操作会让所有查询出错，
- *      视觉上不该有任何"活泼"。唯一的彩色是状态（草稿/已发布/校验失败）。
- *   2. **强度靠明度差，不靠色相**。主按钮是近黑，不是彩色块。
- *   3. **等宽字体承载性格**。中文由系统字体回退，拉丁字母与数字走等宽——
- *      这是数据工具该有的样子。
+ *   1. **颜色有语义**。靛蓝只给「主操作 + 当前导航项」，其余是中性灰。
+ *      状态色（绿/橙/红）只出现在状态上，不当装饰。
+ *   2. **层级靠底色分层 + 字重**，不靠阴影堆叠。阴影只给浮层（弹窗、抽屉）。
+ *   3. **圆角分三档**：小控件 8、常规 12、卡片 16。混用会让页面看着像拼的。
  *
  * 令牌全部集中在 :root，改这里就等于改整站。
  */
 
 :root {
   /* ── 色彩 ── */
-  --paper:        hsl(0 20% 99%);    /* 页面底，暖白（不是冷灰蓝） */
-  --surface:      hsl(0 0% 100%);    /* 卡片、弹窗 */
-  --surface-sunk: hsl(0 8% 97%);     /* 凹陷区：表头、输入框、次级块 */
+  --paper:        #f1f5f9;   /* 画布（slate-100）：侧栏之外的一切 */
+  --surface:      #ffffff;   /* 工作区、侧栏、卡片 */
+  --surface-sunk: #f8fafc;   /* 凹陷区：表头、输入框、次级块（slate-50） */
 
-  --ink:          hsl(0 5% 12%);     /* 正文与标题，近黑 */
-  --ink-soft:     hsl(0 1% 39%);     /* 次要文字 */
-  --ink-faint:    hsl(30 2% 62%);    /* 提示、占位、表头 */
+  --ink:          #0f172a;   /* 正文与标题（slate-900） */
+  --ink-soft:     #475569;   /* 次要文字（slate-600） */
+  --ink-faint:    #94a3b8;   /* 提示、占位、表头（slate-400） */
 
-  --line:         hsl(30 2% 87%);    /* 分隔线、卡片描边 */
-  --line-strong:  hsl(30 3% 74%);    /* 输入框边界 */
+  --line:         #e2e8f0;   /* 分隔线、卡片描边（slate-200） */
+  --line-strong:  #cbd5e1;   /* 输入框边界（slate-300） */
 
-  /* 强调色**就是近黑**——整站单色，靠明度差建立层级。 */
-  --accent:       hsl(0 5% 12%);
-  --accent-2:     hsl(0 5% 12%);     /* 保留变量以免调用方报错：不再有渐变 */
-  --accent-deep:  hsl(0 5% 12%);     /* 强调文字 */
-  --accent-soft:  hsl(0 6% 95%);     /* 选中/悬停底：中性浅灰 */
+  /* 强调色：靛蓝。**只给主操作与当前导航项**，不做装饰。 */
+  --accent:       #4f46e5;   /* indigo-600：主按钮底 */
+  --accent-deep:  #4338ca;   /* indigo-700：悬停 */
+  --accent-ink:   #3730a3;   /* indigo-800：选中项的文字 */
+  --accent-soft:  #eef2ff;   /* indigo-50：选中项底 */
+  --accent-line:  #c7d2fe;   /* indigo-200：选中项描边 */
 
-  /* 主操作是一块近黑，不是彩色块 */
-  --gradient-accent: hsl(0 5% 12%);
+  /* 主操作是一块靛蓝实底。变量名保留，调用方不用改。 */
+  --gradient-accent: var(--accent);
 
-  --off-soft:     hsl(0 6% 94%);     /* 停用态、中性胶囊 */
+  --off-soft:     #f1f5f9;   /* 停用态、中性胶囊 */
 
   /* 状态色。只在状态上出现，不当装饰。 */
-  --ok:           #12b76a;
-  --ok-soft:      #e8f8f0;
-  --ok-ink:       #0a8a50;
-  --warn:         #f79009;
-  --warn-soft:    #fff4e5;
-  --warn-ink:     #b54708;
-  --danger:       #d92d20;
-  --danger-soft:  #fef3f2;
-  --danger-ink:   #b42318;
+  --ok:           #10b981;
+  --ok-soft:      #ecfdf5;
+  --ok-ink:       #047857;
+  --warn:         #f59e0b;
+  --warn-soft:    #fffbeb;
+  --warn-ink:     #b45309;
+  --danger:       #ef4444;
+  --danger-soft:  #fef2f2;
+  --danger-ink:   #b91c1c;
 
   /* ── 字体 ──
-   * 拉丁字母与数字走等宽（性格），中文回退到系统黑体（可读性）。
+   * 拉丁走 IBM Plex Sans（控制台质感），中文回退到苹方。
    * 顺序不能反：CJK 字体放前面会让所有拉丁字母也变成系统黑体。 */
-  --font-ui: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
-             "Liberation Mono", "PingFang SC", "Hiragino Sans GB",
-             "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
-               "Liberation Mono", monospace;
+  --font-ui: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB",
+             "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo,
+               Consolas, monospace;
   --font-display: var(--font-ui);
 
   /* ── 字阶 ── */
-  --text-xs:   0.75rem;
-  --text-sm:   0.8125rem;
-  --text-base: clamp(0.9375rem, 0.9rem + 0.2vw, 1rem);
-  --text-lg:   clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
-  --text-xl:   clamp(1.25rem, 1.1rem + 0.7vw, 1.5rem);
-  --text-2xl:  clamp(1.5rem, 1.2rem + 1.4vw, 2rem);
-  --text-display: clamp(2.2rem, 1.2rem + 4vw, 2.75rem);
+  --text-xs:   0.75rem;     /* 12 */
+  --text-sm:   0.875rem;    /* 14：界面主力字号 */
+  --text-base: 0.9375rem;   /* 15 */
+  --text-lg:   1.0625rem;   /* 17 */
+  --text-xl:   1.25rem;     /* 20 */
+  --text-2xl:  1.5rem;      /* 24 */
+  --text-display: 2rem;     /* 32：页面标题 */
 
-  --track-label: 0.07em;
+  --track-label: 0.06em;
 
   /* ── 间距 ── */
   --space-1: 0.25rem;
@@ -79,30 +82,31 @@
   --space-6: 2rem;
   --space-7: 3rem;
 
-  /* 小圆角。终端质感来自"方"，大圆角会把气质拉回通用 SaaS */
-  --radius-sm: 4px;
-  --radius:    6px;
-  --radius-lg: 12px;
+  /* 圆角三档：小控件 / 常规 / 卡片。 */
+  --radius-sm: 8px;
+  --radius:    12px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
 
   /* ── 阴影 ──
-   * 中性灰，不用蓝紫。描边负责"立住"，投影只负责层次。 */
-  --shadow-sm: 0 0 0 1px var(--line),
-               0 2px 8px rgba(0, 0, 0, 0.03);
-  --shadow:    0 0 0 1px var(--line),
-               0 8px 24px rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.12);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.18);
+   * 描边负责"立住"，投影只负责浮层。工作区里的卡片不加投影。 */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04),
+               0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow:    0 1px 2px rgba(15, 23, 42, 0.04),
+               0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 10px 24px rgba(15, 23, 42, 0.10);
+  --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.16);
 
   /* ── 布局 ──
    * 断点常量写在这里供参考，实际媒体查询要写字面量（CSS 变量不能用在
    * @media 条件里）。三档：
-   *   · < 640px   手机：单列、表格转卡片、导航收进抽屉
-   *   · 640–1024  平板：两列、表格仍可横向滚动
-   *   · > 1024    桌面：完整布局
+   *   · < 900px   手机/窄平板：侧栏收进抽屉
+   *   · 900–1200  平板：侧栏常驻，内容两列
+   *   · > 1200    桌面：完整布局
    */
-  --topbar-h: 68px;
-  --content-max: 1280px;
+  --sidebar-w: 256px;
+  --topbar-h: 56px;
+  --content-max: 1160px;
 
   /* ── 动效 ── */
   --duration-fast:   120ms;
@@ -111,8 +115,8 @@
   --ease-out:        cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out:     cubic-bezier(0.65, 0, 0.35, 1);
 
-  /* 焦点环：近黑细边 + 中性浅灰光晕。可见性靠那条边，光晕只负责"有反应"。 */
-  --focus-ring: 0 0 0 1px var(--ink), 0 0 0 4px rgba(0, 0, 0, 0.10);
+  /* 焦点环：靛蓝细边 + 淡光晕。可见性靠那条边，光晕只负责"有反应"。 */
+  --focus-ring: 0 0 0 1px var(--accent), 0 0 0 4px rgba(79, 70, 229, 0.16);
 }
 
 /* 尊重系统的减弱动效设置。 */

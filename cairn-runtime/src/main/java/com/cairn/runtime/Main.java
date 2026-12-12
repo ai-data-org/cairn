@@ -61,6 +61,30 @@ public final class Main {
     }
 
     /**
+     * 注册表里的数据源。为空时返回 null，调用方回落到环境变量。
+     *
+     * <p>为什么「一个都没有」就回落而不是报错：注册表是新增能力，
+     * 老部署没有那张表、也没有记录。要求他们先迁移才能启动，
+     * 会让一次升级变成一次停机。
+     */
+    private static com.cairn.exec.DataSources dataSourcesFromStore(
+            com.cairn.runtime.config.ModelStore store) {
+        try {
+            var configs = new com.cairn.runtime.config.DataSourceStore(store.connection())
+                    .toConfigs();
+            if (configs.isEmpty()) {
+                return null;
+            }
+            log.info("数据源来自注册表：{}",
+                    configs.stream().map(com.cairn.exec.DataSourceConfig::name).toList());
+            return new com.cairn.exec.HikariPooledDataSources(configs);
+        } catch (Exception e) {
+            log.warn("读数据源注册表失败，回落到环境变量：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * 起查询服务。
      *
      * <p>文件模式与配置库模式共用这一段 —— 区别只在模型从哪来。
@@ -73,10 +97,23 @@ public final class Main {
                                          boolean open,
                                          com.cairn.ontology.Ontology ontology)
             throws Exception {
+        return serveWith(port, modelProvider, open, ontology, null);
+    }
+
+    /**
+     * @param storeSources 注册表里的数据源。null 时用环境变量里的通配数据源
+     */
+    private static CairnServer serveWith(int port,
+                                         com.cairn.runtime.config.ModelProvider modelProvider,
+                                         boolean open,
+                                         com.cairn.ontology.Ontology ontology,
+                                         com.cairn.exec.DataSources storeSources)
+            throws Exception {
         // 数据源从环境变量读。**不要从命令行读密码** ——
         // 命令行会进 shell 历史与进程列表。
         //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
-        com.cairn.exec.DataSources sources = dataSourcesFromEnv();
+        com.cairn.exec.DataSources sources =
+                storeSources != null ? storeSources : dataSourcesFromEnv();
         var runner = sources.isEmpty() ? null
                 : new com.cairn.exec.QueryRunner(sources);
         if (runner == null) {
@@ -102,9 +139,17 @@ public final class Main {
         var auditPool = audit instanceof ClosableAudit ca ? ca : null;
         java.lang.AutoCloseable allPools = combine(pool, auditPool);
 
+        // 默认方言：注册表里所有数据源方言一致时用它。
+        //
+        // 不能回落到环境变量推断 —— 注册表模式下 CAIRN_JDBC_URL 可能
+        // 根本没设，那会落到 PostgreSQL，于是 MySQL 数据源拿到的 SQL
+        // 全是双引号，执行时报语法错，而错误看起来像 SQL 生成器坏了。
+        var dialect = storeSources != null
+                ? dialectOfSources(storeSources, datasourceDialect())
+                : datasourceDialect();
         return CairnServer.start(port, modelProvider, policy, runner,
                 audit == null ? com.cairn.runtime.audit.AuditSink.stderr() : audit,
-                allPools, ontology, datasourceDialect());
+                allPools, ontology, dialect);
         // 不退出主线程 —— HttpServer 的线程池需要进程存活
     }
 
@@ -165,6 +210,8 @@ public final class Main {
 
         var admin = com.cairn.runtime.config.ModelAdminServer.start(
                 consolePort, store, auditReadConn, datasourceDialect().name());
+        // 界面要说实话：--open 下策略存了也不生效
+        admin.setPolicyEnforced(!open);
 
         // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
         // 带 enabled 标记：它决定「模型声明概念时要不要校验」。
@@ -175,9 +222,32 @@ public final class Main {
         Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
         // 查询服务复用文件模式的那套（数据源、审计、池）
-        var queryServer = serveWith(port, provider, open, ontology);
+        // 数据源：注册表优先，环境变量兜底。
+        //
+        // 注册表里一个都没有时，回落到旧的单通配数据源 ——
+        // 那是最早的部署方式，不能因为加了注册表就让老部署起不来。
+        var queryServer = serveWith(port, provider, open, ontology, dataSourcesFromStore(store));
         // 本体在配置台里发布后要让查询侧立刻拿到新的，否则要重启才生效
         admin.onOntologyChanged(queryServer::swapOntology);
+
+        // 权限策略同样来自库（ADR-0007 默认拒绝）。
+        //
+        // 顺序很重要：serveWith 先给了全拒，这里再换成库里那份。
+        // 反过来做的话，从建服务到读库之间有一个窗口是全放行 ——
+        // 那段时间进来的查询会看到全部数据。
+        if (open) {
+            log.warn("--open 忽略库里的权限策略。保存策略后会立即生效。");
+        } else {
+            var stored = admin.loadPolicy();
+            queryServer.swapPolicy(stored);
+            String desc = stored instanceof com.cairn.spec.auth.RuleBasedPolicy r
+                    ? (r.rules().isEmpty() ? "未配置（全拒）" : r.rules().size() + " 条规则")
+                    : stored.getClass().getSimpleName();
+            log.info("权限策略：{}", desc);
+        }
+        // 配置台保存后热更新。**必须接** —— 不接的话运维改了策略，
+        // 查询侧还是旧的，而界面上显示「已保存」。
+        admin.onPolicyChanged(queryServer::swapPolicy);
     }
 
     /** 委托给 {@link RuntimeConfig} —— 与 MCP 入口共用同一套「先库后文件」顺序。 */
@@ -284,6 +354,33 @@ public final class Main {
     }
 
     /** 委托给 {@link RuntimeConfig}。 */
+    /**
+     * 注册表数据源的公共方言。
+     *
+     * <p>全部一致时用它；不一致时保留 {@code fallback}（环境变量推断的结果），
+     * 因为那种情况下「默认方言」本身没有正确答案 —— 调用方必须显式传
+     * {@code dialect}，而保留 fallback 至少让只查单一数据源的请求仍能跑。
+     */
+    private static com.cairn.spec.emit.SqlDialect dialectOfSources(
+            com.cairn.exec.DataSources sources,
+            com.cairn.spec.emit.SqlDialect fallback) {
+        java.util.Set<com.cairn.spec.emit.SqlDialect> dialects = new java.util.LinkedHashSet<>();
+        for (String name : sources.names()) {
+            var c = sources.config(name);
+            if (c != null) {
+                dialects.add(c.dialect());
+            }
+        }
+        if (dialects.size() == 1) {
+            return dialects.iterator().next();
+        }
+        if (dialects.size() > 1) {
+            log.warn("注册表里的数据源方言不一致：{}。请求必须显式指定 dialect。",
+                    dialects);
+        }
+        return fallback;
+    }
+
     private static com.cairn.exec.DataSources dataSourcesFromEnv() {
         return RuntimeConfig.dataSources();
     }

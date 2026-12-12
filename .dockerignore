@@ -1,0 +1,14 @@
+# 构建上下文越小越快。这些都不该进镜像。
+target/
+**/target/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+cairn-runtime/src/main/resources/console/
+.git/
+.idea/
+.playwright-mcp/
+*.log
+*.png
+docs/

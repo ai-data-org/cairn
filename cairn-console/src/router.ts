@@ -5,6 +5,9 @@ import LineageView from './views/LineageView.vue'
 import CrossModelLineageView from './views/CrossModelLineageView.vue'
 import OntologyListView from './views/OntologyListView.vue'
 import OntologyDetailView from './views/OntologyDetailView.vue'
+import PolicyView from './views/PolicyView.vue'
+import AuditView from './views/AuditView.vue'
+import DataSourceView from './views/DataSourceView.vue'
 
 export const router = createRouter({
   history: createWebHistory('/console/'),
@@ -27,6 +30,13 @@ export const router = createRouter({
       name: 'crossLineage',
       component: CrossModelLineageView,
     },
+    // 权限策略。独立一页而不是塞进某个模型的设置里 ——
+    // 它按「角色 × 资源」定义，不属于任何一个模型
+    { path: '/policy', name: 'policy', component: PolicyView },
+    // 审计。与策略并列在「治理」组：一个是「允许什么」，一个是「实际发生了什么」
+    { path: '/audit', name: 'audit', component: AuditView },
+    // 数据源。归在「治理」：它是环境配置，不是模型内容
+    { path: '/datasources', name: 'datasources', component: DataSourceView },
     { path: '/ontologies', name: 'ontologies', component: OntologyListView },
     {
       path: '/ontologies/:name',

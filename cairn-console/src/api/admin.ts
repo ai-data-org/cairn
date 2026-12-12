@@ -620,4 +620,264 @@ export const api = {
    */
   publishOntology: (id: number, by: string) =>
     http.post<OntologyVersion & OntologyImpact>(`/ontology-versions/${id}/publish`, { by }),
+
+  // ── 数据源注册 ──
+
+  /**
+   * 列数据源，并附上**模型实际引用的 source 前缀**。
+   *
+   * 登记时最容易错的地方是名字对不上：用户按直觉填模型名（`retail`），
+   * 而模型里写的是 `source: cairn_retail.orders`，前缀是 `cairn_retail`。
+   * 两个名字对不上，查询报 `datasource_missing`，看起来像模型配错了。
+   */
+  listDataSources: () => http.get<{
+    datasources: DataSourceEntry[]
+    referenced: Array<{ prefix: string; registered: boolean }>
+    /** `true` = 服务在用环境变量里的通配数据源，未登记的前缀也能查。 */
+    wildcardFallback: boolean
+  }>('/datasources'),
+
+  createDataSource: (body: {
+    name: string
+    jdbcUrl: string
+    username?: string
+    dialect?: string
+    description?: string
+    by?: string
+  }) => http.post<{ id: number; name: string; passwordEnv: string; passwordPresent: boolean }>(
+    '/datasources', body),
+
+  updateDataSource: (name: string, body: {
+    name?: string
+    jdbcUrl?: string
+    username?: string
+    dialect?: string
+    description?: string
+    rev: number
+    by?: string
+  }) => http.put<{ rev: number; name: string; passwordEnv: string; note?: string }>(
+    `/datasources/${encodeURIComponent(name)}`, body),
+
+  deleteDataSource: (name: string) =>
+    http.delete<{ status: string; name: string }>(
+      `/datasources/${encodeURIComponent(name)}`),
+
+  /**
+   * 试连。**真去连一次**，不走连接池 —— 池里可能有早就断了的连接。
+   *
+   * 返回 200 且 `ok=false` 也是正常结果（连不上是一种答案），
+   * 只有 4xx 才是「请求本身有问题」。
+   */
+  testDataSource: (name: string) =>
+    http.post<{
+      ok: boolean
+      elapsedMs: number
+      product?: string
+      message: string
+      passwordEnv: string
+    }>(`/datasources/${encodeURIComponent(name)}/test`),
+
+  // ── 审计（ADR-0009）──
+
+  /**
+   * 查审计记录。
+   *
+   * `available=false` 表示**查不了**（没接审计库 / 表不存在），
+   * 与「查了但没有记录」是两回事。前者不能说成后者 ——
+   * 合规场景下那个区别决定结论对不对。
+   */
+  queryAudit: (q: AuditQueryParams) => {
+    const p = new URLSearchParams()
+    if (q.days) p.set('days', String(q.days))
+    if (q.user) p.set('user', q.user)
+    if (q.outcome) p.set('outcome', q.outcome)
+    if (q.q) p.set('q', q.q)
+    if (q.page) p.set('page', String(q.page))
+    if (q.size) p.set('size', String(q.size))
+    const qs = p.toString()
+    return http.get<AuditPage>(`/audit${qs ? '?' + qs : ''}`)
+  },
+
+  // ── 权限策略（ADR-0007 默认拒绝）──
+
+  /**
+   * 读当前策略。
+   *
+   * <p>`configured=false` 表示**从未配置**，此时全拒 ——
+   * 这跟「配置了一份空策略」在界面上的说法必须不同。
+   *
+   * <p>`parseError` 非空表示**库里那份坏了**。此时 `doc` 照样返回，
+   * 让运维看着原文修，而不是去翻数据库。
+   */
+  getPolicy: () => http.get<PolicyDoc>('/policy'),
+
+  /**
+   * 保存策略。`rev` 是读到的版本号，不匹配返回 409。
+   *
+   * 服务端**先解析再写**，格式错当场 400 并指到具体规则。
+   */
+  savePolicy: (doc: string, rev: number, by: string) =>
+    http.put<{ rev: number; ruleCount: number; status: string; enforced?: boolean; note?: string }>(
+      '/policy',
+      { doc, rev, by },
+    ),
+
+  /**
+   * 试算：这个身份能不能查这个资源。
+   *
+   * 不执行查询，只跑权限判定 —— 运维写完策略要能当场验证，
+   * 而不是让业务方真去查一次看报不报错。
+   */
+  checkPolicy: (req: PolicyCheckRequest) =>
+    http.post<PolicyCheckResult>('/policy/check', req),
+}
+
+/** 策略文档（原文 + 解析结果）。 */
+export interface PolicyDoc {
+  doc: string
+  rev: number
+  updatedBy?: string
+  updatedAt?: string
+  configured: boolean
+  /**
+   * 查询侧是否真的在按策略拦人。
+   *
+   * `false` = 服务以 `--open` 跑着，策略存了也不生效。
+   * 界面必须把这件事说出来 —— 否则用户会以为自己的策略没起作用。
+   */
+  enforced?: boolean
+  note?: string
+  ruleCount?: number
+  /** 解析后的结构化视图。`default` + `rules`。 */
+  parsed?: {
+    default: 'allow' | 'deny'
+    rules: PolicyRuleView[]
+  }
+  /** 库里那份解析不了时的原因。有它就说明现在跑的是全拒。 */
+  parseError?: string
+  /**
+   * 被前面的规则挡住、永远不会生效的规则名。
+   *
+   * 匹配是「第一条命中生效」，所以「先 allow 整表、再 allow 同表但脱敏」
+   * 这种写法里第二条永远不会生效 —— 而写的人以为脱敏了。静默越权。
+   */
+  shadowedRules?: string[]
+}
+
+/** 规则在界面上的样子。与 PolicyLoader 的输出对齐。 */
+export interface PolicyRuleView {
+  name: string
+  roles: string[]
+  metric?: string | null
+  dataset?: string | null
+  effect: 'allow' | 'deny'
+  rows?: Array<{ field: string; operator: string; value: string }>
+  mask?: string[]
+}
+
+export interface PolicyCheckRequest {
+  user: string
+  roles?: string[]
+  attrs?: Record<string, string>
+  model?: string
+  metric?: string
+  dataset?: string
+}
+
+export interface PolicyCheckResult {
+  user: string
+  roles: string[]
+  /** 查询侧是否真的在拦人。`false` = 结果只是「如果生效会怎样」。 */
+  enforced?: boolean
+  metric?: string
+  dataset?: string
+  metricVerdict?: 'ALLOW' | 'DENY'
+  metricExplain?: string
+  datasetVerdict?: 'ALLOW' | 'DENY'
+  datasetExplain?: string
+  rowScope?: {
+    kind: 'UNRESTRICTED' | 'RESTRICTED' | 'DENIED'
+    why?: string
+    filters?: Array<{ field: string; operator: string; value: string }>
+  }
+  /** 被脱敏的列。空数组 = 不遮任何列。 */
+  maskedFields?: string[]
+  /**
+   * 行级条件里引用了模型里不存在的字段。
+   *
+   * 有它就意味着真去查会得到 `POLICY_MISCONFIGURED` —— 那看起来像引擎坏了，
+   * 其实是策略写错。这里当场指出来。
+   */
+  badRowFields?: string[]
+  note?: string
+}
+
+
+// ── 审计 ──
+
+export interface AuditQueryParams {
+  days?: number
+  user?: string
+  outcome?: string
+  q?: string
+  page?: number
+  size?: number
+}
+
+export interface AuditEntry {
+  traceId: string
+  at?: string
+  userId: string
+  roles: string[]
+  outcome: 'COMPILED' | 'REJECTED' | 'EXECUTED' | 'FAILED' | string
+  reason?: string
+  metrics: string[]
+  groupBy: string[]
+  filterFields: string[]
+  grain?: string
+  rowCount?: number
+  truncated?: boolean
+  elapsedMs?: number
+  errorMsg?: string
+  sql?: string
+}
+
+export interface AuditCount {
+  key: string
+  count: number
+}
+
+export interface AuditPage {
+  /** `false` = 查不了（没接审计库 / 表不存在），**不是「没有记录」**。 */
+  available: boolean
+  reason?: string
+  days?: number
+  page?: number
+  size?: number
+  total?: number
+  entries?: AuditEntry[]
+  stats?: {
+    byOutcome: Record<string, number>
+    topReasons: AuditCount[]
+    topUsers: AuditCount[]
+    topMetrics: AuditCount[]
+  }
+}
+
+
+// ── 数据源 ──
+
+export interface DataSourceEntry {
+  id: number
+  name: string
+  jdbcUrl: string
+  username: string | null
+  dialect: string
+  /** 密码所在的环境变量名。**不是密码本身**。 */
+  passwordEnv: string
+  description: string | null
+  rev: number
+  updatedBy: string | null
+  /** 那个环境变量现在有没有值。`false` = 现在连不上。 */
+  passwordPresent: boolean
 }

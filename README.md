@@ -131,7 +131,10 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 - 本体子类型闭包（`extends`），按父概念筛选自动展开
 - MCP server（stdio），5 个工具，`get_dimensions` 只返回安全维度
 
-**未完成**：M7 递归派生（ADR-0013 主动推迟）。
+**M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
+审计查询界面、数据源注册（密码不落库）、Dockerfile + compose。
+
+**未完成**：M7 递归派生（ADR-0013 主动推迟）、M7 规模化的服务端分页与跨模型搜索。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -246,6 +249,11 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
 - [ADR 0020](docs/decisions/0020-active-ontology-selection.md) —— 多个本体并存时，最近发布的那个生效
 - [ADR 0021](docs/decisions/0021-form-and-yaml-dual-mode.md) —— 表单与 YAML 双模式编辑，接受注释损失
+- [ADR 0022](docs/decisions/0022-preview-metric-defaults.md) —— 预览时指标自动填上，编译按钮不再是灰的
+- [ADR 0023](docs/decisions/0023-lineage-in-console.md) —— 血缘进配置台：指标读什么、改一列影响谁
+- [ADR 0024](docs/decisions/0024-cross-model-lineage.md) —— 跨模型血缘：三类连接，强弱分明
+- [ADR 0025](docs/decisions/0025-policy-as-data.md) —— 权限策略是数据不是代码，带试算
+- [ADR 0026](docs/decisions/0026-datasource-registry.md) —— 数据源注册，密码不落库
 
 ## 本体层
 
@@ -329,8 +337,88 @@ cp -r dist/* ../cairn-runtime/src/main/resources/console/
 **关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
 预览只返回 SQL 不返回数据（ADR-0010）。
 
+配置台有六页：模型、本体、血缘、权限策略、审计、数据源。
+
+| 页 | 回答的问题 |
+|---|---|
+| 模型 | 有哪些模型、哪个能查、改一版会怎样 |
+| 本体 | 业务概念的层级，按父概念筛选自动展开 |
+| 血缘 | 改一列会影响谁（单模型 + 跨模型） |
+| 权限策略 | 谁能查什么。默认拒绝，保存即生效，带**试算** |
+| 审计 | 谁在什么时候查了什么、结果如何 |
+| 数据源 | 连哪里。**密码不落库**，只从环境变量读 |
+
 从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
 见 [docs/sop.md](docs/sop.md)。
+
+### 权限策略
+
+策略是一份 YAML（或 JSON），存在配置库里，界面上可改、可试算、保存后热生效：
+
+```yaml
+default: deny          # 默认拒绝：没被放行的，一律看不到
+
+rules:
+  - name: 销售看 orders
+    roles: [sales]
+    dataset: orders
+    effect: allow
+    mask: [orders.amount]        # 金额脱敏
+
+  - name: 销售只看本区域客户
+    roles: [sales]
+    dataset: customers
+    effect: allow
+    rows:
+      - field: customers.region
+        operator: EQ
+        value: $attr.region      # 从调用方身份取，取不到就拒绝
+```
+
+两条容易踩的坑，界面会当场指出来：
+
+- **规则按顺序匹配，第一条命中即生效。** 把「脱敏」写成第二条会被前一条挡住 ——
+  结果是金额没被遮，而写的人以为遮了。配置台会把这种「永远不会生效」的规则报出来。
+- **行级条件的字段必须属于那条规则的表。** 写 `dataset: orders` 却用
+  `customers.region` 过滤，查询会报 `POLICY_MISCONFIGURED`。试算会直接告诉你
+  哪个字段不存在。
+
+### 数据源
+
+数据源可以从环境变量搬到配置库（`/console/datasources`）。每个数据源可以有
+**自己的方言**，一个部署里同时连 MySQL 与 PG 时用得上。
+
+**密码不存库。** 约定是 `CAIRN_DS_<名字大写，非字母数字换下划线>_PASSWORD`：
+
+```bash
+export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
+```
+
+理由：配置库是普通 MySQL 库，明文存业务库密码等于把「能读配置库」
+提权成「能读所有业务库」。
+
+名字必须与模型里 `source` 的**前缀**一致（`source: cairn_retail.orders`
+的前缀是 `cairn_retail`，不是模型名）。对不上时查询报 `datasource_missing`，
+配置台会把未登记的前缀列出来。
+
+### 审计
+
+`/console/audit` 回答「谁在什么时候查了什么」。只记意图与事实，
+不记返回数据；筛选条件的**字段名**会记，**值不记**。
+
+没接审计库时页面会明确说「查不到」，而不是显示一个空列表 ——
+后者在合规场景下会得出「这段时间没人查过」这种错误结论。
+
+### Docker
+
+```bash
+docker compose up -d
+# 配置台 http://localhost:8081/console/
+```
+
+compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开）加一个 Cairn。
+首次启动**什么都不能查** —— 没有已发布模型，也没有权限策略。去配置台
+发布一个模型、配一条策略，然后才查得到。
 
 ## Agent 接入（MCP）
 

@@ -113,3 +113,48 @@ CREATE TABLE IF NOT EXISTS cairn_ontology_version (
   UNIQUE KEY uk_cairn_ontology_version (ontology_id, version_no),
   KEY idx_cairn_ontology_version_status (ontology_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本体版本。内容不可变，发布后概念展开才生效';
+
+-- ---------------------------------------------------------------------
+-- 权限策略。**单行表** —— 全库只有一份生效的策略。
+--
+-- 为什么不像模型那样做多版本：策略是全局开关，同时只可能有一个
+-- 生效版本。做多版本会让「现在到底用哪份」变成第二个问题，
+-- 而这个问题的答案只能是「最新那份」—— 那就等于没有多版本。
+--
+-- 但**保留修改痕迹**：updated_by / updated_at 与 rev 乐观锁。
+-- 权限改动是审计对象，要知道谁在什么时候改的。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_access_policy (
+  id         INT          NOT NULL DEFAULT 1      COMMENT '固定为 1。单行表，防止插入第二份',
+  doc        LONGTEXT     NOT NULL                COMMENT '策略文档原文（YAML/JSON）。格式见 PolicyLoader',
+  rev        INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号。保存时提交读到的值，不匹配返回 409',
+  updated_by VARCHAR(128) NULL                    COMMENT '最后修改人',
+  updated_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  PRIMARY KEY (id),
+  CONSTRAINT ck_cairn_access_policy_single CHECK (id = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限策略。单行表，全库只有一份生效策略';
+
+-- ---------------------------------------------------------------------
+-- 数据源注册。把「连哪里」从环境变量搬进库。
+--
+-- **密码不存这里**。password_env 存的是环境变量**名**，
+-- 密码本身仍然只从进程环境读。理由：配置库是普通 MySQL 库，
+-- 明文存业务库密码等于把「能读配置库」提权成「能读所有业务库」。
+--
+-- 软删除：历史审计里还引着数据源名，物理删会让回溯断掉。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_datasource (
+  id           BIGINT       NOT NULL AUTO_INCREMENT,
+  name         VARCHAR(64)  NOT NULL                COMMENT '数据源名。与模型里 dataset 的 source 前缀对应',
+  jdbc_url     VARCHAR(1024) NOT NULL               COMMENT 'JDBC URL。不含密码',
+  username     VARCHAR(128) NULL                    COMMENT '连接用户名',
+  dialect      VARCHAR(16)  NOT NULL                COMMENT '方言：mysql / postgresql / doris',
+  password_env VARCHAR(128) NOT NULL                COMMENT '密码所在的环境变量名。**不是密码本身**',
+  description  VARCHAR(512) NULL                    COMMENT '说明',
+  rev          INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号',
+  updated_by   VARCHAR(128) NULL                    COMMENT '最后修改人',
+  updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  deleted_at   TIMESTAMP    NULL                    COMMENT '废弃时间。非空表示已删除',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_datasource_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据源注册表。密码不落库';

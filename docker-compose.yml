@@ -1,0 +1,78 @@
+# Cairn 的可运行部署：一个 MySQL + 一个 Cairn。
+#
+# 三个库分开建，与 ADR-0009 一致：
+#   · cairn_store —— 配置（模型、本体、策略、数据源）
+#   · cairn_audit —— 审计。**故意与配置分库**
+#   · cairn_retail —— 演示用的业务库（零售数据）
+#
+# 起：  docker compose up -d
+# 看：  http://localhost:8081/console/
+#
+# 首次启动什么都不能查 —— 没有已发布模型（ADR-0010）。去配置台发布
+# 一个模型、配一条策略，然后才查得到。
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: cairn-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+      # 三个库一次建好。业务库预置零售演示数据。
+      MYSQL_DATABASE: cairn_store
+    ports:
+      # 只绑回环：这台 MySQL 不该从局域网可达
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - cairn-mysql-data:/var/lib/mysql
+      - ./examples/docker-init.sql:/docker-entrypoint-initdb.d/10-cairn.sql:ro
+      - ./examples/retail/01-demo-tables.sql:/docker-entrypoint-initdb.d/20-retail.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-cairn}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
+  cairn:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cairn
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "8080:8080"   # 查询
+      - "8081:8081"   # 配置台
+    environment:
+      # ── 配置库 ──
+      CAIRN_STORE_JDBC_URL: jdbc:mysql://mysql:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false
+      CAIRN_STORE_JDBC_USER: root
+      CAIRN_STORE_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+
+      # ── 审计库。**与配置库分库** —— 见 ADR-0009 ──
+      CAIRN_AUDIT_JDBC_URL: jdbc:mysql://mysql:3306/cairn_audit?allowPublicKeyRetrieval=true&useSSL=false
+      CAIRN_AUDIT_JDBC_USER: root
+      CAIRN_AUDIT_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+
+      # ── 业务库 ──
+      #
+      # 这组是**兜底**：数据源注册表里有记录时它会被忽略。
+      # 但注册表为空时（全新部署）它让演示数据立刻能查，
+      # 不用先去配置台登记数据源。
+      CAIRN_JDBC_URL: jdbc:mysql://mysql:3306/cairn_retail?allowPublicKeyRetrieval=true&useSSL=false
+      CAIRN_JDBC_USER: root
+      CAIRN_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+      CAIRN_JDBC_DIALECT: mysql
+
+      # ── 数据源密码（注册表模式下用） ──
+      # 名字规则见 DataSourceStore.passwordEnvName()：
+      # CAIRN_DS_<名字大写，非字母数字换下划线>_PASSWORD
+      CAIRN_DS_CAIRN_RETAIL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+
+      CAIRN_LOG_LEVEL: ${CAIRN_LOG_LEVEL:-INFO}
+
+volumes:
+  cairn-mysql-data:

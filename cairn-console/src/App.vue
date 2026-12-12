@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 /**
- * 配置台外壳：顶栏 + 内容区。视觉语言与 chatdata-agent 管理台一致。
+ * 配置台外壳：左侧固定导航 + 顶部上下文条 + 白色工作区。
  *
- * ## 为什么导航是浮起的药丸，不是下划线
+ * ## 为什么是侧栏而不是顶栏导航
  *
- * 与 chatdata 的管理台同一套语言：当前项是一块浮在浅灰底上的白药丸。
- * 下划线式导航在单色站里几乎看不见区别 —— 都是近黑的细线。
+ * 参考的是 AgentScope Service 的控制台：导航常驻左侧，主区只剩内容。
+ * 顶栏导航在只有三项时还行，但配置台的每一项下面还会有子页面
+ * （模型 → 版本 → 血缘），侧栏能容纳分组，顶栏不能。
  *
  * ## 为什么没有登录
  *
@@ -17,11 +18,28 @@ import { useRoute } from 'vue-router'
  */
 const route = useRoute()
 
-const NAV = [
-  { path: '/models', label: '模型' },
-  { path: '/ontologies', label: '本体' },
-  { path: '/lineage', label: '血缘' },
-]
+/**
+ * 导航分组。分组标题是**小号全大写**——它是结构标记，不是内容，
+ * 视觉上必须弱于导航项本身。
+ */
+const NAV_GROUPS = [
+  {
+    label: '语义层',
+    items: [
+      { path: '/models', label: '模型', icon: 'cube' },
+      { path: '/ontologies', label: '本体', icon: 'tree' },
+      { path: '/lineage', label: '血缘', icon: 'link' },
+    ],
+  },
+  {
+    label: '治理',
+    items: [
+      { path: '/policy', label: '权限策略', icon: 'shield' },
+      { path: '/audit', label: '审计', icon: 'list' },
+      { path: '/datasources', label: '数据源', icon: 'database' },
+    ],
+  },
+] as const
 
 /**
  * 当前项的判定要做**逐段**前缀匹配，不能只是 startsWith。
@@ -34,10 +52,20 @@ function isActive(path: string): boolean {
   return route.path === path || route.path.startsWith(path + '/')
 }
 
+/** 顶栏左侧的那句话：当前在哪一节。 */
+const sectionLabel = computed(() => {
+  for (const g of NAV_GROUPS) {
+    for (const it of g.items) {
+      if (isActive(it.path)) return it.label
+    }
+  }
+  return '配置台'
+})
+
 /**
  * 窄屏下的导航抽屉。
  *
- * 顶栏在手机上放不下「品牌 + 导航项」，硬挤的结果是每项缩成一两个字。
+ * 侧栏 256px 在 900px 以下会吃掉四分之一屏宽，主区放不下表格。
  */
 const menuOpen = ref(false)
 
@@ -56,171 +84,323 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
+  <div class="shell" :class="{ 'shell-drawer': menuOpen }">
+    <!-- 抽屉打开时的遮罩：点空白处关闭。桌面不显示。 -->
+    <div
+      v-if="menuOpen"
+      class="drawer-mask"
+      aria-hidden="true"
+      @click="menuOpen = false"
+    />
+
+    <aside class="sidebar" aria-label="配置台导航">
+      <div class="side-brand">
         <span class="logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
             <path d="M12 4 5 8v8l7 4 7-4V8l-7-4Z" stroke="currentColor"
-              stroke-width="1.6" stroke-linejoin="round" />
+              stroke-width="1.7" stroke-linejoin="round" />
             <circle cx="12" cy="12" r="2.2" fill="currentColor" />
           </svg>
         </span>
-        <span class="wordmark">Cairn</span>
-        <span class="brand-meta mono">CONFIG</span>
+        <span class="brand-text">
+          <span class="wordmark">Cairn</span>
+          <span class="brand-sub">Semantic control plane</span>
+        </span>
       </div>
 
-      <!-- 窄屏才出现：导航收进抽屉 -->
-      <button
-        class="menu-toggle"
-        type="button"
-        :aria-expanded="menuOpen"
-        aria-controls="console-nav"
-        aria-label="导航菜单"
-        @click="menuOpen = !menuOpen"
-      >
-        <span class="menu-bar" :class="{ 'menu-bar-open': menuOpen }" />
-      </button>
-
-      <nav
-        id="console-nav"
-        class="nav"
-        :class="{ 'nav-open': menuOpen }"
-        aria-label="配置台导航"
-      >
-        <RouterLink
-          v-for="item in NAV"
-          :key="item.path"
-          :to="item.path"
-          class="nav-item"
-          :class="{ 'nav-item-active': isActive(item.path) }"
-        >
-          {{ item.label }}
-        </RouterLink>
+      <nav class="side-nav">
+        <div v-for="group in NAV_GROUPS" :key="group.label" class="nav-group">
+          <div class="nav-group-label">{{ group.label }}</div>
+          <RouterLink
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            class="side-link"
+            :class="{ 'side-link-active': isActive(item.path) }"
+          >
+            <svg class="side-icon" viewBox="0 0 24 24" width="16" height="16"
+              fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <template v-if="item.icon === 'cube'">
+                <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
+                <path d="M4 7.5 12 12l8-4.5M12 12v9" />
+              </template>
+              <template v-else-if="item.icon === 'tree'">
+                <circle cx="12" cy="5" r="2.2" />
+                <circle cx="6" cy="18" r="2.2" />
+                <circle cx="18" cy="18" r="2.2" />
+                <path d="M12 7.2v4.3M6 15.8v-2.3h12v2.3" />
+              </template>
+              <template v-else-if="item.icon === 'link'">
+                <path d="M9.5 14.5 14.5 9.5" />
+                <path d="M11 6.5 12.8 4.7a3.6 3.6 0 0 1 5.1 5.1L16 11.6" />
+                <path d="M13 17.5 11.2 19.3a3.6 3.6 0 0 1-5.1-5.1L8 12.4" />
+              </template>
+              <template v-else-if="item.icon === 'shield'">
+                <path d="M12 3.5 5 6.5v5.2c0 4 2.9 7.5 7 8.8 4.1-1.3 7-4.8 7-8.8V6.5L12 3.5Z" />
+                <path d="m9.2 11.8 2 2 3.6-3.8" />
+              </template>
+              <template v-else-if="item.icon === 'list'">
+                <path d="M8 6.5h11M8 12h11M8 17.5h11" />
+                <circle cx="4.5" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
+                <circle cx="4.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
+                <circle cx="4.5" cy="17.5" r="1.1" fill="currentColor" stroke="none" />
+              </template>
+              <template v-else>
+                <ellipse cx="12" cy="6" rx="7" ry="3" />
+                <path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6" />
+                <path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" />
+              </template>
+            </svg>
+            <span>{{ item.label }}</span>
+          </RouterLink>
+        </div>
       </nav>
-    </header>
 
-    <main class="content">
-      <RouterView />
-    </main>
+      <div class="side-foot">
+        <span class="foot-dot" aria-hidden="true" />
+        <span>未配置登录 · 部署在内网之后</span>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button
+          class="menu-toggle"
+          type="button"
+          :aria-expanded="menuOpen"
+          aria-controls="console-nav"
+          aria-label="导航菜单"
+          @click="menuOpen = !menuOpen"
+        >
+          <span class="menu-bar" :class="{ 'menu-bar-open': menuOpen }" />
+        </button>
+
+        <span class="topbar-title">{{ sectionLabel }}</span>
+
+        <div class="topbar-right">
+          <span class="env-chip mono">CONFIG</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <RouterView />
+      </main>
+    </div>
   </div>
 </template>
 
 <style scoped>
+/* ── 骨架 ──
+ * 侧栏固定宽度，主列吃掉剩余空间。两者都是白底 ——
+ * 分层靠那条 1px 的描边，不靠底色差（底色差在投影/夜览下会消失）。 */
 .shell {
   min-height: 100dvh;
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  background: var(--surface);
 }
 
-.topbar {
+.main-col {
   display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: 0 var(--space-5);
-  /* 固定高度在窄屏会让换行的内容溢出到内容区，用 min-height */
-  min-height: var(--topbar-h);
-  flex-wrap: wrap;
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--line);
-  /* sticky 本身就是 positioned：抽屉的 `top: 100%` 相对它定位 */
+  flex-direction: column;
+  min-width: 0;
+  min-height: 100dvh;
+}
+
+/* ── 侧栏 ── */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-3);
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  /* 侧栏自身滚动：导航项变多时不该把整页撑高 */
   position: sticky;
   top: 0;
-  z-index: 10;
+  height: 100dvh;
+  overflow-y: auto;
 }
 
-.brand {
+.side-brand {
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: var(--space-2) var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
 }
 
 .logo {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 31px;
-  height: 31px;
-  border-radius: 9px;
-  background: var(--gradient-accent);
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent);
   color: #fff;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .wordmark {
   font-family: var(--font-display);
-  font-size: var(--text-base);
-  font-weight: 750;
-  letter-spacing: 0.04em;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--ink);
+  line-height: 1.25;
 }
 
-.brand-meta {
-  margin-left: var(--space-1);
-  font-size: 9px;
-  letter-spacing: 0.16em;
+.brand-sub {
+  font-size: 0.6875rem;
+  color: var(--ink-faint);
+  line-height: 1.4;
+}
+
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 分组标题：全大写、极小、极淡。它是结构标记，不是内容。 */
+.nav-group-label {
+  padding: 0 var(--space-2) var(--space-1);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
   color: var(--ink-faint);
 }
 
-/* 导航是一组分段控件，不是页眉下划线——靠"浮起的白药丸"表达当前项 */
-.nav {
+.side-link {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px 4px;
-  padding: 4px;
-  border-radius: 11px;
-  background: var(--surface-sunk);
-  min-width: 0;
-  /* 桌面贴着品牌靠左。两侧都留白比把导航推到最右边更像工具栏。 */
-  margin-right: auto;
-}
-
-.nav-item {
-  display: inline-flex;
-  align-items: center;
-  /* 文字不换行、不被 flex 压扁 */
-  white-space: nowrap;
-  flex: none;
-  padding: 6px 11px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 550;
-  color: var(--ink-soft);
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink);
   text-decoration: none;
-  cursor: pointer;
   transition:
-    color var(--duration-fast) var(--ease-out),
     background-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
+    color var(--duration-fast) var(--ease-out);
 }
 
-.nav-item:hover {
+.side-link:hover {
+  background: var(--surface-sunk);
+}
+
+/* 当前项：淡靛蓝底 + 靛蓝字。与参考站同一套（indigo-50 / indigo-800）。 */
+.side-link-active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.side-icon {
+  flex: none;
+  color: currentColor;
+  opacity: 0.75;
+}
+
+.side-link-active .side-icon {
+  opacity: 1;
+}
+
+.side-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+  padding: var(--space-3) var(--space-2) var(--space-1);
+  border-top: 1px solid var(--line);
+  font-size: 0.6875rem;
+  color: var(--ink-faint);
+}
+
+.foot-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+/* ── 顶栏 ── */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--topbar-h);
+  padding: 0 var(--space-5);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.topbar-title {
+  font-size: 0.875rem;
+  font-weight: 600;
   color: var(--ink);
 }
 
-.nav-item-active {
-  background: var(--surface);
-  color: var(--accent-deep);
-  font-weight: 650;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
-/* 菜单按钮：桌面隐藏，窄屏才出现 */
+.env-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--ink-soft);
+}
+
+/* ── 内容区 ──
+ * 限宽 + 居中。不设上限的话，宽屏上一行文字会拉到 200 字符，
+ * 眼睛找不到下一行的开头。 */
+.content {
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-5) var(--space-7);
+  min-width: 0;
+}
+
+/* ── 菜单按钮：桌面隐藏，窄屏才出现 ── */
 .menu-toggle {
   display: none;
-  margin-left: auto;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  cursor: pointer;
   position: relative;
+  flex: none;
 }
 
 .menu-bar,
@@ -228,7 +408,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .menu-bar::after {
   position: absolute;
   left: 50%;
-  width: 16px;
+  width: 15px;
   height: 1.5px;
   background: var(--ink);
   border-radius: 1px;
@@ -258,7 +438,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   top: 5px;
 }
 
-/* 展开时变成 X */
 .menu-bar-open {
   background: transparent;
 }
@@ -271,77 +450,52 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   transform: translateY(-5px) rotate(-45deg);
 }
 
-/*
- * 内容区。左右内边距是必须的 ——
- * 没有它的话表格与按钮会贴着视口边缘，操作列被切掉。
- */
-.content {
-  width: 100%;
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: 28px 34px 40px;
-  min-width: 0;
+.drawer-mask {
+  display: none;
 }
 
 /*
- * 窄屏：导航收进抽屉。
+ * 窄屏（<= 900px）：侧栏变成抽屉。
  *
- * 让顶栏 flex-wrap、导航换到第二行在 400px 时会把内容区顶下去一大截。
- * 抽屉更干净。
+ * 256px 的常驻侧栏在 900px 下吃掉 28% 屏宽，表格会挤成两列可见。
+ * 抽屉 + 遮罩是移动端控制台的标准做法。
  */
-@media (max-width: 860px) {
-  .topbar {
-    padding: 0 var(--space-4);
-    gap: var(--space-3);
+@media (max-width: 900px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .menu-toggle {
     display: block;
   }
 
-  .nav {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    flex-direction: column;
-    /* 桌面那套 flex-wrap: wrap 在这里必须关掉：
-       抽屉是纵向列表，wrap 会让分组并排成两栏 */
-    flex-wrap: nowrap;
-    align-items: stretch;
-    gap: 2px;
-    padding: var(--space-2);
-    border-radius: 0;
-    border-bottom: 1px solid var(--line);
-    background: var(--surface);
-    box-shadow: 0 12px 24px -12px rgba(0, 0, 0, 0.18);
-
-    /* 默认收起。用 max-height 而不是 display:none 才能有过渡 */
-    max-height: 0;
-    overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      max-height var(--duration) var(--ease-out),
-      opacity var(--duration-fast) var(--ease-out);
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(280px, 82vw);
+    height: 100dvh;
+    border-right: 1px solid var(--line);
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-102%);
+    transition: transform var(--duration) var(--ease-out);
   }
 
-  .nav-open {
-    max-height: min(80dvh, 900px);
-    overflow-y: auto;
-    opacity: 1;
-    pointer-events: auto;
+  .shell-drawer .sidebar {
+    transform: none;
   }
 
-  .nav-item {
-    padding: 11px 14px;
-    border-radius: var(--radius);
-    text-align: left;
+  .drawer-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(15, 23, 42, 0.35);
+    backdrop-filter: blur(2px);
   }
 
-  .nav-item-active {
-    box-shadow: none;
-    background: var(--accent-soft);
+  .topbar {
+    padding: 0 var(--space-4);
   }
 
   .content {
@@ -349,18 +503,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   }
 }
 
-/* 手机：再收紧一点 */
 @media (max-width: 520px) {
-  .wordmark {
-    font-size: 14px;
-  }
-
-  .brand-meta {
-    display: none;
-  }
-
   .content {
     padding: var(--space-4) var(--space-3) var(--space-5);
+  }
+
+  .env-chip {
+    display: none;
   }
 }
 </style>

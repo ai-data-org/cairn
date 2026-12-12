@@ -67,7 +67,17 @@ public final class CairnServer {
 
     /** 模型来源。文件加载时是固定一个；Web 平台用 StoreBackedProvider（ADR-0010）。 */
     private final com.cairn.runtime.config.ModelProvider modelProvider;
-    private final AccessPolicy policy;
+    /**
+     * 生效中的权限策略。
+     *
+     * <p><b>必须可变</b>，理由与 {@link #ontology} 相同：运维在配置台里
+     * 改完策略，查询侧要立即用新的。之前这里是 final，改完策略得重启
+     * 服务 —— 而运维会以为改生效了，于是「我刚配的权限没起作用」
+     * 变成一次安全事故的成因。
+     *
+     * <p>用 volatile 而不是锁：读多写极少，策略对象本身不可变。
+     */
+    private volatile AccessPolicy policy;
     private final HttpServer server;
     /**
      * 执行器。**为 null 时 {@code /query} 返回 503** ——
@@ -123,7 +133,7 @@ public final class CairnServer {
         this.defaultDialect = defaultDialect == null
                 ? SqlDialect.POSTGRESQL : defaultDialect;
         this.modelProvider = modelProvider;
-        this.policy = policy;
+        this.policy = policy == null ? Policies.denyAll() : policy;
         this.server = server;
         this.runner = runner;
         this.audit = audit;
@@ -259,6 +269,27 @@ public final class CairnServer {
 
     public int port() {
         return server.getAddress().getPort();
+    }
+
+    /**
+     * 换掉生效中的权限策略。配置台保存策略后调用。
+     *
+     * <p>与 {@link #swapOntology} 同一个理由：不换的话，运维改完策略
+     * 得重启才生效 —— 而他不会知道要重启，于是「配了但没起作用」
+     * 变成一次安全事故的成因。
+     *
+     * @param p 新策略。**null 视为全拒** —— 不是「保持不变」。
+     *          传 null 通常意味着调用方拿不到策略，那必须落到最安全的一边
+     * @return 换之前的策略
+     */
+    public AccessPolicy swapPolicy(AccessPolicy p) {
+        var prev = this.policy;
+        this.policy = p == null ? Policies.denyAll() : p;
+        String desc = this.policy instanceof com.cairn.spec.auth.RuleBasedPolicy r
+                ? r.rules().size() + " 条规则"
+                : this.policy.getClass().getSimpleName();
+        log.info("查询侧权限策略已更新：{}", desc);
+        return prev;
     }
 
     public void stop() {

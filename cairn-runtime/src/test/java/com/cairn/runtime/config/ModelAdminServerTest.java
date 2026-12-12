@@ -1710,4 +1710,462 @@ class ModelAdminServerTest {
         }
     }
 
+    @Nested
+    @DisplayName("权限策略：读写、热更新、试算")
+    class Policy {
+
+        private static final String POLICY = """
+                default: deny
+                rules:
+                  - name: 销售看华东
+                    roles: [sales]
+                    dataset: orders
+                    effect: allow
+                    rows:
+                      - field: orders.region
+                        operator: EQ
+                        value: $attr.region
+                    mask: [orders.amount]
+                  - name: 财务看全部
+                    roles: [finance]
+                    dataset: orders
+                    effect: allow
+                """;
+
+        /** 建并发布模型 m（含 orders.region / amount / revenue）。 */
+        private void publish() throws Exception {
+            post("/admin/models", "{\"name\":\"m\",\"description\":\"t\"}");
+            var draft = post("/admin/models/m/versions",
+                    JSON.createObjectNode().put("doc", MODEL).toString());
+            long id = json(draft).get("id").asLong();
+            assertThat(post("/admin/versions/" + id + "/publish", "{\"by\":\"t\"}").statusCode())
+                    .isEqualTo(200);
+        }
+
+        private HttpResponse<String> save(String doc, int rev) throws Exception {
+            return put("/admin/policy",
+                    JSON.createObjectNode().put("doc", doc).put("rev", rev).put("by", "t")
+                            .toString());
+        }
+
+        @Test
+        @DisplayName("从未配置时 GET 说清楚「现在全拒」")
+        void emptySaysDenyAll() throws Exception {
+            var body = json(get("/admin/policy"));
+
+            assertThat(body.get("configured").asBoolean()).isFalse();
+            assertThat(body.get("rev").asInt()).isZero();
+            assertThat(body.get("note").asText()).contains("全部拒绝");
+        }
+
+        @Test
+        @DisplayName("保存后 GET 能读回来，带解析后的规则摘要")
+        void roundTrip() throws Exception {
+            assertThat(save(POLICY, 0).statusCode()).isEqualTo(200);
+
+            var body = json(get("/admin/policy"));
+
+            assertThat(body.get("configured").asBoolean()).isTrue();
+            assertThat(body.get("rev").asInt()).isEqualTo(1);
+            assertThat(body.get("ruleCount").asInt()).isEqualTo(2);
+            assertThat(body.get("parsed").get("default").asText()).isEqualTo("deny");
+            assertThat(body.get("parsed").get("rules").toString()).contains("销售看华东");
+        }
+
+        @Test
+        @DisplayName("保存时通知查询侧 —— 不通知的话运维以为改了没生效")
+        void saveNotifiesListener() throws Exception {
+            var seen = new java.util.concurrent.atomic.AtomicReference<String>();
+            admin.onPolicyChanged(p -> seen.set(p.getClass().getSimpleName()
+                    + ":" + ((com.cairn.spec.auth.RuleBasedPolicy) p).rules().size()));
+
+            save(POLICY, 0);
+
+            assertThat(seen.get()).isEqualTo("RuleBasedPolicy:2");
+            assertThat(admin.activePolicy()).isInstanceOf(
+                    com.cairn.spec.auth.RuleBasedPolicy.class);
+        }
+
+        @Test
+        @DisplayName("rev 不匹配 → 409，不覆盖别人的改动")
+        void optimisticLock() throws Exception {
+            save(POLICY, 0);
+
+            var r = save(POLICY, 0);
+
+            assertThat(r.statusCode()).isEqualTo(409);
+            assertThat(json(r).get("code").asText()).isEqualTo("conflict");
+            assertThat(json(r).get("actualRev").asInt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("格式错 → 400 且**不写库**（存进去的一定能用）")
+        void badPolicyRejected() throws Exception {
+            var r = save("rules:\n  - effect: allow\n", 0);
+
+            assertThat(r.statusCode()).isEqualTo(400);
+            assertThat(json(r).get("code").asText()).isEqualTo("bad_policy");
+            // 消息要点到具体是哪条规则缺什么，不能只说「格式错误」
+            assertThat(json(r).get("message").asText()).contains("name");
+            // 库里还是空的
+            assertThat(json(get("/admin/policy")).get("configured").asBoolean()).isFalse();
+        }
+
+        @Test
+        @DisplayName("库里策略坏了 → GET 照样返回原文 + parseError（要能看着原文修）")
+        void brokenStoredPolicyStillReadable() throws Exception {
+            save(POLICY, 0);
+            conn.createStatement().executeUpdate(
+                    "UPDATE cairn_access_policy SET doc = 'rules: notanarray' WHERE id = 1");
+
+            var body = json(get("/admin/policy"));
+
+            assertThat(body.get("doc").asText()).contains("notanarray");
+            assertThat(body.get("parseError").asText()).isNotBlank();
+        }
+
+        @Test
+        @DisplayName("非 GET / PUT → 405")
+        void wrongMethod() throws Exception {
+            assertThat(post("/admin/policy", "{}").statusCode()).isEqualTo(405);
+        }
+
+        // ── 试算 ──
+
+        private HttpResponse<String> check(String body) throws Exception {
+            return post("/admin/policy/check", body);
+        }
+
+        @Test
+        @DisplayName("销售看 orders：命中行级规则，看到 $attr 解析后的条件")
+        void checkRowScope() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"alice","roles":["sales"],"attrs":{"region":"east"},
+                     "model":"m","dataset":"orders"}
+                    """));
+
+            assertThat(body.get("datasetVerdict").asText()).isEqualTo("ALLOW");
+            assertThat(body.get("rowScope").get("kind").asText()).isEqualTo("RESTRICTED");
+            assertThat(body.get("rowScope").get("filters").toString()).contains("east");
+            // 两条规则都命中（一条给行级、一条给脱敏），先到的那条决定 verdict
+            assertThat(body.get("datasetExplain").asText()).contains("销售");
+        }
+
+        @Test
+        @DisplayName("没角色 → DENY，并且说清楚是「没有规则匹配」")
+        void checkDenied() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"bob","model":"m","dataset":"orders"}
+                    """));
+
+            assertThat(body.get("datasetVerdict").asText()).isEqualTo("DENY");
+            assertThat(body.get("datasetExplain").asText()).contains("默认拒绝");
+        }
+
+        @Test
+        @DisplayName("属性缺失 → 行级作用域是 DENIED，不是「不限」")
+        void checkMissingAttr() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"alice","roles":["sales"],"model":"m","dataset":"orders"}
+                    """));
+
+            // 这条是最容易配错的：属性没给，绝不能退化成「看全部」
+            assertThat(body.get("rowScope").get("kind").asText()).isEqualTo("DENIED");
+        }
+
+        @Test
+        @DisplayName("指标维度也能试算")
+        void checkMetric() throws Exception {
+            publish();
+            save("""
+                    default: deny
+                    rules:
+                      - name: 财务能看营收
+                        roles: [finance]
+                        metric: revenue
+                        effect: allow
+                    """, 0);
+
+            var ok = json(check("""
+                    {"user":"f","roles":["finance"],"model":"m","metric":"revenue"}
+                    """));
+            assertThat(ok.get("metricVerdict").asText()).isEqualTo("ALLOW");
+
+            var no = json(check("""
+                    {"user":"f","roles":["sales"],"model":"m","metric":"revenue"}
+                    """));
+            assertThat(no.get("metricVerdict").asText()).isEqualTo("DENY");
+        }
+
+        @Test
+        @DisplayName("模型没发布 → 409，而不是拿草稿算一个假答案")
+        void checkUnpublishedModel() throws Exception {
+            post("/admin/models", "{\"name\":\"d\",\"description\":\"t\"}");
+            post("/admin/models/d/versions",
+                    JSON.createObjectNode().put("doc", MODEL).toString());
+
+            var r = check("{\"user\":\"a\",\"model\":\"d\",\"dataset\":\"orders\"}");
+
+            assertThat(r.statusCode()).isEqualTo(409);
+            assertThat(json(r).get("code").asText()).isEqualTo("model_not_published");
+        }
+
+        @Test
+        @DisplayName("模型里没有这张表 → 404 并列出可用的")
+        void checkUnknownDataset() throws Exception {
+            publish();
+
+            var r = check("{\"user\":\"a\",\"model\":\"m\",\"dataset\":\"nope\"}");
+
+            assertThat(r.statusCode()).isEqualTo(404);
+            assertThat(json(r).get("details").get("available").asText()).contains("orders");
+        }
+
+        @Test
+        @DisplayName("非 POST → 405")
+        void checkWrongMethod() throws Exception {
+            assertThat(get("/admin/policy/check").statusCode()).isEqualTo(405);
+        }
+
+        @Test
+        @DisplayName("行级条件的值渲染成人能读的，不是 record 的 toString")
+        void filterValueIsRendered() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"alice","roles":["sales"],"attrs":{"region":"east"},
+                     "model":"m","dataset":"orders"}
+                    """));
+
+            // 曾经输出 Text[value=east] —— 界面上像程序崩了
+            var filters = body.get("rowScope").get("filters");
+            assertThat(filters.get(0).get("value").asText()).isEqualTo("east");
+        }
+
+        @Test
+        @DisplayName("试算结果带脱敏列 —— ALLOW 不等于看到原值")
+        void checkReportsMasked() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"alice","roles":["sales"],"attrs":{"region":"east"},
+                     "model":"m","dataset":"orders"}
+                    """));
+
+            // 返回的是表内裸字段名（规则里写全名或裸名都行，这里统一成裸名）
+            assertThat(body.get("maskedFields").toString()).contains("\"amount\"");
+        }
+
+        @Test
+        @DisplayName("行级条件引用不存在的字段 → 试算当场报出来")
+        void checkReportsBadRowField() throws Exception {
+            publish();
+            save("""
+                    default: deny
+                    rules:
+                      - name: 引用了不存在的列
+                        roles: [sales]
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.nosuch
+                            operator: EQ
+                            value: east
+                    """, 0);
+
+            var body = json(check("""
+                    {"user":"a","roles":["sales"],"model":"m","dataset":"orders"}
+                    """));
+
+            assertThat(body.get("badRowFields").toString()).contains("orders.nosuch");
+        }
+
+        @Test
+        @DisplayName("被挡住的规则要报出来 —— 它写了但永远不会生效")
+        void shadowedRulesReported() throws Exception {
+            save("""
+                    default: deny
+                    rules:
+                      - name: 销售能看
+                        roles: [sales]
+                        dataset: orders
+                        effect: allow
+                      - name: 销售看不到金额
+                        roles: [sales]
+                        dataset: orders
+                        effect: allow
+                        mask: [amount]
+                    """, 0);
+
+            var body = json(get("/admin/policy"));
+
+            assertThat(body.get("shadowedRules").toString()).contains("销售看不到金额");
+        }
+
+        @Test
+        @DisplayName("--open 下界面要知道策略没生效")
+        void openModeNotEnforced() throws Exception {
+            admin.setPolicyEnforced(false);
+
+            var body = json(get("/admin/policy"));
+
+            assertThat(body.get("enforced").asBoolean()).isFalse();
+            assertThat(body.get("note").asText()).contains("--open");
+        }
+    }
+
+    @Nested
+    @DisplayName("数据源注册：登记、试连、名字与模型前缀对不上")
+    class DataSources {
+
+        private HttpResponse<String> create(String body) throws Exception {
+            return post("/admin/datasources", body);
+        }
+
+        @Test
+        @DisplayName("一开始是空的")
+        void empty() throws Exception {
+            var body = json(get("/admin/datasources"));
+
+            assertThat(body.get("datasources")).isEmpty();
+            assertThat(body.get("wildcardFallback").asBoolean()).isFalse();
+        }
+
+        @Test
+        @DisplayName("登记后能读回来，且**不返回密码**")
+        void createAndList() throws Exception {
+            var r = create("""
+                    {"name":"dw","jdbcUrl":"jdbc:mysql://h:3306/x","username":"ro",
+                     "dialect":"mysql","description":"数仓"}
+                    """);
+
+            assertThat(r.statusCode()).isEqualTo(201);
+            var created = json(r);
+            // 密码环境变量名按约定算出来，不是用户填的
+            assertThat(created.get("passwordEnv").asText()).isEqualTo("CAIRN_DS_DW_PASSWORD");
+            assertThat(created.get("passwordPresent").asBoolean()).isFalse();
+
+            var list = json(get("/admin/datasources"));
+            var ds = list.get("datasources").get(0);
+            assertThat(ds.get("name").asText()).isEqualTo("dw");
+            assertThat(ds.get("dialect").asText()).isEqualTo("mysql");
+            // **响应里不能有密码字段** —— 这个 record 会被序列化
+            assertThat(ds.has("password")).isFalse();
+            assertThat(ds.has("passwordEnv")).isTrue();
+        }
+
+        @Test
+        @DisplayName("名字非法 → 400（它要拼进环境变量名）")
+        void badName() throws Exception {
+            var r = create("""
+                    {"name":"a b","jdbcUrl":"jdbc:mysql://h/x"}
+                    """);
+
+            assertThat(r.statusCode()).isEqualTo(400);
+            assertThat(json(r).get("message").asText()).contains("字母");
+        }
+
+        @Test
+        @DisplayName("重名 → 400")
+        void duplicate() throws Exception {
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/x\"}");
+
+            var r = create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/y\"}");
+
+            assertThat(r.statusCode()).isEqualTo(400);
+            assertThat(json(r).get("message").asText()).contains("已存在");
+        }
+
+        @Test
+        @DisplayName("改名会连带换掉密码环境变量名 —— 必须提示")
+        void renameChangesEnv() throws Exception {
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/x\"}");
+
+            var r = put("/admin/datasources/dw", """
+                    {"name":"warehouse","rev":1}
+                    """);
+
+            assertThat(r.statusCode()).isEqualTo(200);
+            var body = json(r);
+            assertThat(body.get("passwordEnv").asText()).isEqualTo("CAIRN_DS_WAREHOUSE_PASSWORD");
+            assertThat(body.get("note").asText()).contains("CAIRN_DS_WAREHOUSE_PASSWORD");
+        }
+
+        @Test
+        @DisplayName("试连：密码环境变量没设置 → 明确说缺哪个变量，不是「连接失败」")
+        void testWithoutPassword() throws Exception {
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://127.0.0.1:1/x\"}");
+
+            var body = json(post("/admin/datasources/dw/test", null));
+
+            assertThat(body.get("ok").asBoolean()).isFalse();
+            assertThat(body.get("message").asText()).contains("CAIRN_DS_DW_PASSWORD");
+        }
+
+        @Test
+        @DisplayName("列出模型引用的 source 前缀，并标明有没有登记")
+        void reportsReferencedPrefixes() throws Exception {
+            // 发布一个 source 前缀是 dw 的模型
+            post("/admin/models", "{\"name\":\"m\",\"description\":\"t\"}");
+            var draft = post("/admin/models/m/versions",
+                    JSON.createObjectNode().put("doc", """
+                            version: "0.3.0.dev0"
+                            name: m
+                            datasets:
+                              - name: orders
+                                source: dw.orders
+                                primary_key: [id]
+                                fields:
+                                  - name: id
+                                    expression: {sql: id}
+                            """).toString());
+            long id = json(draft).get("id").asLong();
+            post("/admin/versions/" + id + "/publish", "{\"by\":\"t\"}");
+
+            var body = json(get("/admin/datasources"));
+            var refs = body.get("referenced");
+
+            assertThat(refs.toString()).contains("dw");
+            assertThat(refs.get(0).get("registered").asBoolean()).isFalse();
+
+            // 登记之后就应该显示已登记
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/x\"}");
+            var after = json(get("/admin/datasources"));
+            assertThat(after.get("referenced").get(0).get("registered").asBoolean()).isTrue();
+        }
+
+        @Test
+        @DisplayName("删除是软删 —— 名字可以重新登记")
+        void softDelete() throws Exception {
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/x\"}");
+
+            assertThat(del("/admin/datasources/dw").statusCode()).isEqualTo(200);
+            assertThat(json(get("/admin/datasources")).get("datasources")).isEmpty();
+
+            assertThat(create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/y\"}")
+                    .statusCode()).isEqualTo(201);
+        }
+
+        @Test
+        @DisplayName("不存在的数据源 → 404")
+        void missing() throws Exception {
+            assertThat(put("/admin/datasources/nope", "{\"rev\":1}").statusCode())
+                    .isEqualTo(404);
+            assertThat(del("/admin/datasources/nope").statusCode()).isEqualTo(404);
+            assertThat(post("/admin/datasources/nope/test", null).statusCode())
+                    .isEqualTo(404);
+        }
+    }
+
 }

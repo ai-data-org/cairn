@@ -107,6 +107,38 @@ public final class ModelAdminServer {
     private volatile java.util.function.Consumer<com.cairn.ontology.Ontology>
             ontologyListener = o -> { };
 
+    /** 权限策略存储。与模型同库 —— 它是配置，不是数据。 */
+    private final AccessPolicyStore accessPolicies;
+
+    /** 数据源注册。密码不在这里 —— 见 DataSourceStore 的类注释。 */
+    private final DataSourceStore dataSources;
+
+    /**
+     * 策略更新后的回调。**查询服务也要换** —— 只刷配置台自己的那份，
+     * 运维在界面上看到「已保存」，去查询发现还是旧规则。
+     */
+    private volatile java.util.function.Consumer<com.cairn.spec.auth.AccessPolicy>
+            policyListener = p -> { };
+
+    /**
+     * 当前生效的策略。**与查询侧那份是同一个对象** ——
+     * 试算必须用真正在跑的策略，不能用库里那份。
+     *
+     * <p>两者会不一致的情形：保存成功但监听器抛异常、或者有人直接
+     * 改了库。那时候「试算说 ALLOW，真查却是 FORBIDDEN」比不给试算更糟。
+     */
+    private volatile com.cairn.spec.auth.AccessPolicy activePolicy =
+            com.cairn.spec.auth.RuleBasedPolicy.empty();
+
+    /**
+     * 查询侧是不是真的在按这份策略拦人。
+     *
+     * <p>{@code --open} 模式下查询侧是全放行，库里那份策略不生效。
+     * 这时候如果界面还说「未配置策略，所有查询都会被拒绝」，
+     * 就是在撒谎 —— 用户按这句话去配策略，配完发现行为没变。
+     */
+    private volatile boolean policyEnforced = true;
+
     private ModelAdminServer(ModelStore store, HttpServer server,
                              java.sql.Connection auditConn, String defaultDialect) {
         this.store = store;
@@ -114,6 +146,8 @@ public final class ModelAdminServer {
         this.auditConn = auditConn;
         this.defaultDialect = defaultDialect;
         this.ontologies = new OntologyStore(store.connection());
+        this.accessPolicies = new AccessPolicyStore(store.connection());
+        this.dataSources = new DataSourceStore(store.connection());
     }
 
     /**
@@ -155,6 +189,42 @@ public final class ModelAdminServer {
     public void onOntologyChanged(
             java.util.function.Consumer<com.cairn.ontology.Ontology> listener) {
         this.ontologyListener = listener == null ? o -> { } : listener;
+    }
+
+    /** 注册策略变更的监听者。查询服务用它把新策略接过去。 */
+    public void onPolicyChanged(
+            java.util.function.Consumer<com.cairn.spec.auth.AccessPolicy> listener) {
+        this.policyListener = listener == null ? p -> { } : listener;
+    }
+
+    /** 启动时读一次策略。库里没有 → 全拒。 */
+    public com.cairn.spec.auth.AccessPolicy loadPolicy() {
+        com.cairn.spec.auth.AccessPolicy p;
+        try {
+            p = accessPolicies.load();
+        } catch (Exception e) {
+            // 库里那份坏了。**回退到全拒**，不是回退到上次成功的那份 ——
+            // 见 AccessPolicyStore 的类注释
+            log.error("权限策略加载失败，回退到全拒：{}", e.getMessage());
+            p = com.cairn.spec.auth.RuleBasedPolicy.empty();
+        }
+        activePolicy = p;
+        return p;
+    }
+
+    /** 当前生效的策略（试算用）。 */
+    public com.cairn.spec.auth.AccessPolicy activePolicy() {
+        return activePolicy;
+    }
+
+    /**
+     * 告诉界面查询侧到底有没有在拦人。
+     *
+     * @param enforced {@code false} 表示服务以 {@code --open} 跑着，
+     *                 策略存了但不生效
+     */
+    public void setPolicyEnforced(boolean enforced) {
+        this.policyEnforced = enforced;
     }
 
     public static ModelAdminServer start(int port, ModelStore store) throws IOException, SQLException {
@@ -375,6 +445,63 @@ public final class ModelAdminServer {
                 crossModelLineage(ex);
             } else {
                 respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/datasources —— 数据源注册。密码不在这里（环境变量），
+        // 所以响应里只有 URL / 用户名 / 环境变量名
+        if (path.equals("/admin/datasources")) {
+            switch (method) {
+                case "GET" -> listDataSources(ex);
+                case "POST" -> createDataSource(ex);
+                default -> respond(ex, 405, error("method", "只支持 GET / POST",
+                        java.util.Map.of()));
+            }
+            return;
+        }
+        if (path.matches("/admin/datasources/[^/]+/test") && "POST".equals(method)) {
+            testDataSource(ex, path.split("/")[3]);
+            return;
+        }
+        if (path.matches("/admin/datasources/[^/]+")) {
+            String name = path.split("/")[3];
+            switch (method) {
+                case "PUT" -> updateDataSource(ex, name);
+                case "DELETE" -> deleteDataSource(ex, name);
+                default -> respond(ex, 405, error("method", "只支持 PUT / DELETE",
+                        java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/audit —— 审计查询。合规的第一问：「谁在什么时候查了什么」
+        if (path.equals("/admin/audit")) {
+            if ("GET".equals(method)) {
+                queryAudit(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/policy —— 权限策略。单例文档，GET 读 / PUT 写
+        if (path.equals("/admin/policy")) {
+            switch (method) {
+                case "GET" -> getPolicy(ex);
+                case "PUT" -> savePolicy(ex);
+                default -> respond(ex, 405, error("method", "只支持 GET / PUT",
+                        java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/policy/check —— 试算：这个身份能不能查这个资源
+        if (path.equals("/admin/policy/check")) {
+            if ("POST".equals(method)) {
+                checkPolicy(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
             }
             return;
         }
@@ -2072,6 +2199,584 @@ public final class ModelAdminServer {
         respond(ex, 200, out);
     }
 
+    // ────────────────────────────────────────────────────────
+    // 数据源注册
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 列出数据源。
+     *
+     * <p>**不返回密码**，只返回它所在的环境变量名。运维需要知道的是
+     * 「这个数据源的密码该 export 到哪个变量」，不是密码本身。
+     */
+    private void listDataSources(HttpExchange ex) throws IOException, SQLException {
+        ObjectNode out = JSON.createObjectNode();
+        ArrayNode arr = out.putArray("datasources");
+        var registered = dataSources.list();
+        for (var e : registered) {
+            arr.add(dsJson(e));
+        }
+
+        // 模型实际用了哪些 source 前缀 —— 这是登记时最容易错的地方。
+        //
+        // 用户按直觉会填「模型名」（retail），而模型里写的是
+        // source: cairn_retail.orders，前缀是 cairn_retail。
+        // 两个名字对不上，查询时报 datasource_missing，
+        // 而错误信息看起来像模型配错了。
+        //
+        // 所以这里把「已发布模型引用的前缀」与「已登记的名字」比一遍，
+        // 差集就是**必须补登记**的那些。
+        var used = new java.util.TreeSet<String>();
+        for (var m : store.listModels()) {
+            var pub = store.published(m.id()).orElse(null);
+            if (pub == null) {
+                continue;
+            }
+            com.cairn.spec.model.SemanticModel model;
+            try {
+                model = ModelStore.validate(pub.doc());
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            for (var d : model.datasets().values()) {
+                used.add(com.cairn.exec.DataSourceConfig.datasourceOf(d.source()));
+            }
+        }
+        var names = new java.util.TreeSet<String>();
+        for (var e : registered) {
+            names.add(e.name());
+        }
+        ArrayNode refs = out.putArray("referenced");
+        for (String u : used) {
+            ObjectNode n = refs.addObject();
+            n.put("prefix", u);
+            n.put("registered", names.contains(u));
+        }
+        // 通配 "*" 兜底时，未登记的前缀也能查 —— 那说明用的是环境变量
+        out.put("wildcardFallback", names.contains("*"));
+
+        respond(ex, 200, out);
+    }
+
+    private void createDataSource(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String name = text(body, "name");
+        String url = text(body, "jdbcUrl");
+        String dialect = textOr(body, "dialect", "mysql");
+        String user = textOr(body, "username", "");
+        String desc = textOr(body, "description", "");
+        String by = textOr(body, "by", "console");
+
+        try {
+            long id = dataSources.create(name, url, user, dialect, desc, by);
+            ObjectNode out = JSON.createObjectNode();
+            out.put("id", id);
+            out.put("name", name);
+            out.put("passwordEnv", DataSourceStore.passwordEnvName(name));
+            // 密码是否已设置 —— 没设置的话用户现在就该去 export 它，
+            // 而不是等到查询失败才发现
+            out.put("passwordPresent", System.getenv(
+                    DataSourceStore.passwordEnvName(name)) != null);
+            respond(ex, 201, out);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage(), java.util.Map.of()));
+        }
+    }
+
+    private void updateDataSource(HttpExchange ex, String name) throws IOException, SQLException {
+        var existing = dataSources.byName(name);
+        if (existing == null) {
+            respond(ex, 404, error("not_found", "数据源不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        JsonNode body = readBody(ex);
+        String newName = textOr(body, "name", existing.name());
+        String url = textOr(body, "jdbcUrl", existing.jdbcUrl());
+        String dialect = textOr(body, "dialect", existing.dialect());
+        String user = textOr(body, "username", existing.username());
+        String desc = textOr(body, "description", existing.description());
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt() : existing.rev();
+        String by = textOr(body, "by", "console");
+
+        try {
+            int next = dataSources.update(existing.id(), newName, url, user, dialect,
+                    desc, rev, by);
+            ObjectNode out = JSON.createObjectNode();
+            out.put("rev", next);
+            out.put("name", newName);
+            out.put("passwordEnv", DataSourceStore.passwordEnvName(newName));
+            if (!newName.equals(existing.name())) {
+                // 改名字会让密码环境变量也变。必须说出来，否则用户
+                // 会以为「只是改了个显示名」，然后查询全部失败。
+                out.put("note", "名字改了，密码环境变量也跟着变成 "
+                        + DataSourceStore.passwordEnvName(newName)
+                        + "。记得同步导出。");
+            }
+            respond(ex, 200, out);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_request", e.getMessage(), java.util.Map.of()));
+        }
+    }
+
+    private void deleteDataSource(HttpExchange ex, String name) throws IOException, SQLException {
+        var existing = dataSources.byName(name);
+        if (existing == null) {
+            respond(ex, 404, error("not_found", "数据源不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        dataSources.delete(name);
+        respond(ex, 200, JSON.createObjectNode().put("status", "deleted").put("name", name));
+    }
+
+    /**
+     * 试连。
+     *
+     * <p>**真去连一次**，不走连接池 —— 池里可能有一条早就断了但还没被
+     * 淘汰的连接，它会让测试通过而实际查询失败。
+     */
+    private void testDataSource(HttpExchange ex, String name) throws IOException, SQLException {
+        var existing = dataSources.byName(name);
+        if (existing == null) {
+            respond(ex, 404, error("not_found", "数据源不存在：" + name, java.util.Map.of()));
+            return;
+        }
+        var r = dataSources.test(existing);
+        ObjectNode out = JSON.createObjectNode();
+        out.put("ok", r.ok());
+        out.put("elapsedMs", r.elapsedMs());
+        if (r.product() != null) {
+            out.put("product", r.product());
+        }
+        out.put("message", r.message());
+        out.put("passwordEnv", existing.passwordEnv());
+        respond(ex, 200, out);
+    }
+
+    private static ObjectNode dsJson(DataSourceStore.Entry e) {
+        ObjectNode n = JSON.createObjectNode();
+        n.put("id", e.id());
+        n.put("name", e.name());
+        n.put("jdbcUrl", e.jdbcUrl());
+        n.put("username", e.username());
+        n.put("dialect", e.dialect());
+        n.put("passwordEnv", e.passwordEnv());
+        n.put("description", e.description());
+        n.put("rev", e.rev());
+        n.put("updatedBy", e.updatedBy());
+        // 密码在不在 —— 界面据此显示「已配置 / 未配置」
+        n.put("passwordPresent", System.getenv(e.passwordEnv()) != null);
+        return n;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 审计查询
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 审计记录：谁、什么时候、查了什么、结果如何。
+     *
+     * <h2>为什么这里要说「没接审计库」而不是「没有记录」</h2>
+     *
+     * <p>两者在界面上长得一样（都是空列表），但含义完全不同：
+     * 前者是「这个部署没开审计」，后者是「开了但没人查过」。
+     * 把前者显示成后者，合规审计时会得出「这段时间没人查过敏感数据」
+     * 这种**错误结论** —— 而那个结论是要签字的。
+     */
+    private void queryAudit(HttpExchange ex) throws IOException, SQLException {
+        // 审计查询的关键字可能是中文（指标名、用户名），必须解码 ——
+        // 不解码的话界面上搜「华东」永远搜不到
+        var q = decodedQueryParams(ex);
+        ObjectNode out = JSON.createObjectNode();
+
+        if (auditConn == null) {
+            out.put("available", false);
+            out.put("reason", "服务端没有接审计库，查不到历史记录。"
+                    + "这不等于「没有人查过」—— 请联系运维开启审计。");
+            respond(ex, 200, out);
+            return;
+        }
+
+        var aq = new com.cairn.runtime.config.AuditQuery(auditConn);
+        if (!aq.available()) {
+            out.put("available", false);
+            out.put("reason", "审计库已连接，但 cairn_audit 表不存在。"
+                    + "服务可能刚部署，还没有产生过查询记录。");
+            respond(ex, 200, out);
+            return;
+        }
+
+        var filter = new com.cairn.runtime.config.AuditQuery.Filter(
+                intParam(q, "days", 7),
+                q.get("user"),
+                q.get("outcome"),
+                q.get("q"),
+                intParam(q, "page", 1),
+                intParam(q, "size", 50));
+
+        var page = aq.query(filter);
+
+        out.put("available", true);
+        out.put("days", filter.days());
+        out.put("page", page.page());
+        out.put("size", page.size());
+        out.put("total", page.total());
+
+        ArrayNode arr = out.putArray("entries");
+        for (var e : page.entries()) {
+            ObjectNode n = arr.addObject();
+            n.put("traceId", e.traceId());
+            if (e.at() != null) {
+                n.put("at", e.at().toString());
+            }
+            n.put("userId", e.userId());
+            ArrayNode roles = n.putArray("roles");
+            e.roles().forEach(roles::add);
+            n.put("outcome", e.outcome());
+            if (e.reason() != null) {
+                n.put("reason", e.reason());
+            }
+            ArrayNode ms = n.putArray("metrics");
+            e.metrics().forEach(ms::add);
+            ArrayNode gb = n.putArray("groupBy");
+            e.groupBy().forEach(gb::add);
+            ArrayNode ff = n.putArray("filterFields");
+            e.filterFields().forEach(ff::add);
+            if (e.grain() != null) {
+                n.put("grain", e.grain());
+            }
+            if (e.rowCount() != null) {
+                n.put("rowCount", e.rowCount());
+            }
+            if (e.truncated() != null) {
+                n.put("truncated", e.truncated());
+            }
+            if (e.elapsedMs() != null) {
+                n.put("elapsedMs", e.elapsedMs());
+            }
+            if (e.errorMsg() != null) {
+                n.put("errorMsg", e.errorMsg());
+            }
+            if (e.sqlText() != null) {
+                n.put("sql", e.sqlText());
+            }
+        }
+
+        ObjectNode st = out.putObject("stats");
+        ObjectNode byOutcome = st.putObject("byOutcome");
+        page.stats().byOutcome().forEach(byOutcome::put);
+        ArrayNode reasons = st.putArray("topReasons");
+        page.stats().topReasons().forEach(c -> {
+            ObjectNode o = reasons.addObject();
+            o.put("key", c.key());
+            o.put("count", c.count());
+        });
+        ArrayNode users = st.putArray("topUsers");
+        page.stats().topUsers().forEach(c -> {
+            ObjectNode o = users.addObject();
+            o.put("key", c.key());
+            o.put("count", c.count());
+        });
+        ArrayNode metrics = st.putArray("topMetrics");
+        page.stats().topMetrics().forEach(c -> {
+            ObjectNode o = metrics.addObject();
+            o.put("key", c.key());
+            o.put("count", c.count());
+        });
+
+        respond(ex, 200, out);
+    }
+
+    private static int intParam(java.util.Map<String, String> q, String key, int fallback) {
+        String v = q.get(key);
+        if (v == null || v.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            // 参数不合法时用默认值 —— 列表页不该因为一个坏参数整个 400
+            return fallback;
+        }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 权限策略
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 读当前策略。
+     *
+     * <p>除了原文，还返回**解析后的规则摘要** —— 界面上要能直接展示
+     * 「有几条规则、每条给谁」，而不是让用户去读 YAML。
+     *
+     * <p>解析失败时照样返回原文 + {@code parseError}：运维需要看到
+     * 库里那份坏掉的原文才能修。只报错不返回原文等于让他去翻数据库。
+     */
+    private void getPolicy(HttpExchange ex) throws IOException, SQLException {
+        var doc = accessPolicies.current();
+        ObjectNode out = JSON.createObjectNode();
+        out.put("doc", doc.doc());
+        out.put("rev", doc.rev());
+        if (doc.updatedBy() != null) {
+            out.put("updatedBy", doc.updatedBy());
+        }
+        if (doc.updatedAt() != null) {
+            out.put("updatedAt", doc.updatedAt().toString());
+        }
+        out.put("configured", !doc.isEmpty());
+        out.put("enforced", policyEnforced);
+
+        if (doc.isEmpty()) {
+            out.put("note", policyEnforced
+                    ? "还没有配置策略。当前全部拒绝 —— 任何查询都会返回 FORBIDDEN。"
+                    : "还没有配置策略。服务以 --open 运行，查询全放行 —— "
+                            + "策略存了也不会生效。");
+            respond(ex, 200, out);
+            return;
+        }
+        try {
+            var p = com.cairn.spec.auth.PolicyLoader.load(doc.doc(), "cairn_access_policy");
+            out.set("parsed", JSON.valueToTree(p.toMap()));
+            out.put("ruleCount", p.rules().size());
+            // 写了但永远不会生效的规则。静默越权的来源，必须报出来。
+            ArrayNode shadowed = out.putArray("shadowedRules");
+            p.shadowedRules().forEach(shadowed::add);
+        } catch (com.cairn.spec.auth.PolicyLoader.PolicyFormatException e) {
+            // 库里的策略坏了。**不抛出** —— 界面要能显示原文供修复
+            out.put("parseError", e.getMessage());
+            out.put("ruleCount", 0);
+        }
+        respond(ex, 200, out);
+    }
+
+    /**
+     * 保存策略。
+     *
+     * <p>**先解析再存** —— 见 {@link AccessPolicyStore#save}。
+     * 格式错的策略当场 400，带规则名与字段名，而不是存进去等下次启动炸。
+     */
+    private void savePolicy(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String doc = text(body, "doc");
+        if (doc == null || doc.isBlank()) {
+            respond(ex, 400, error("bad_request", "缺 doc（策略文档原文）", java.util.Map.of()));
+            return;
+        }
+        int rev = body.hasNonNull("rev") ? body.get("rev").asInt() : 0;
+        String by = textOr(body, "by", "unknown");
+
+        try {
+            int next = accessPolicies.save(doc, rev, by);
+            var loaded = accessPolicies.load();
+            activePolicy = loaded;
+            // 通知查询服务换策略 —— 不换的话运维会以为改了没生效。
+            // --open 时不通知：那个模式的语义就是「全放行」，
+            // 在这里偷偷换成拒绝会让本地调试莫名其妙地失败。
+            if (policyEnforced) {
+                policyListener.accept(loaded);
+            }
+
+            ObjectNode out = JSON.createObjectNode();
+            out.put("rev", next);
+            out.put("ruleCount", loaded.rules().size());
+            out.put("status", "saved");
+            out.put("enforced", policyEnforced);
+            if (!policyEnforced) {
+                out.put("note", "服务以 --open 运行，策略已保存但查询侧仍全放行。");
+            }
+            respond(ex, 200, out);
+        } catch (AccessPolicyStore.ConflictException e) {
+            ObjectNode out = error("conflict", e.getMessage(), java.util.Map.of());
+            out.put("expectedRev", e.expected());
+            out.put("actualRev", e.actual());
+            respond(ex, 409, out);
+        } catch (com.cairn.spec.auth.PolicyLoader.PolicyFormatException e) {
+            // 格式错：400，带上解析器的详细消息（它已经指到规则名与字段）
+            respond(ex, 400, error("bad_policy", e.getMessage(), java.util.Map.of()));
+        }
+    }
+
+    /**
+     * 试算：这个身份能不能查这个资源。
+     *
+     * <h2>为什么需要它</h2>
+     *
+     * <p>策略写完，运维没法确认「华东销售到底能不能看 orders」——
+     * 只能让销售真的去查一次，看报不报错。那既慢又要打扰业务方。
+     *
+     * <p>这个端点让运维**当场试**：填身份、填资源，看命中哪条规则、
+     * 最终判定是什么。它不执行查询，只跑权限判定。
+     *
+     * <h2>它必须能解释「为什么」</h2>
+     *
+     * <p>只返回 ALLOW / DENY 没有用 —— 运维要知道是哪条规则生效了。
+     * 所以返回命中规则名与行级作用域。
+     */
+    private void checkPolicy(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String user = textOr(body, "user", "anonymous");
+
+        java.util.Set<String> roles = new java.util.LinkedHashSet<>();
+        for (String r : strings(body.get("roles"))) {
+            roles.add(r);
+        }
+        java.util.Map<String, String> attrs = new java.util.LinkedHashMap<>();
+        JsonNode attrsNode = body.get("attrs");
+        if (attrsNode != null && attrsNode.isObject()) {
+            attrsNode.fields().forEachRemaining(e ->
+                    attrs.put(e.getKey(), e.getValue().asText()));
+        }
+        var who = new com.cairn.spec.auth.Principal(user, roles, attrs);
+
+        // 三个都是可选的 —— 只填身份也能试算「这个身份有没有任何权限」。
+        // 用 optional() 而不是 text()：后者缺字段就抛 400，
+        // 而这里缺字段是正常的。
+        String modelName = optional(body, "model");
+        String metricName = optional(body, "metric");
+        String datasetName = optional(body, "dataset");
+
+        // 用**当前生效**的策略，不是库里那份 —— 若两者不一致说明
+        // 保存后没通知到查询侧，那本身是个要报出来的问题
+        var policy = activePolicy;
+        if (!(policy instanceof com.cairn.spec.auth.RuleBasedPolicy rp)) {
+            respond(ex, 200, JSON.createObjectNode()
+                    .put("note", "当前策略不是规则驱动型，无法试算"));
+            return;
+        }
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("user", user);
+        out.put("enforced", policyEnforced);
+        ArrayNode rs = out.putArray("roles");
+        roles.forEach(rs::add);
+        if (metricName != null) {
+            out.put("metric", metricName);
+        }
+        if (datasetName != null) {
+            out.put("dataset", datasetName);
+        }
+
+        // 需要模型才能算行级作用域（要知道表里有哪些字段）
+        com.cairn.spec.model.SemanticModel model = null;
+        if (modelName != null) {
+            var summary = store.findModelByName(modelName).orElse(null);
+            if (summary == null) {
+                respond(ex, 404, error("unknown_model", "模型不存在：" + modelName,
+                        java.util.Map.of()));
+                return;
+            }
+            var published = store.published(summary.id()).orElse(null);
+            if (published == null) {
+                respond(ex, 409, error("model_not_published",
+                        "模型「" + modelName + "」没有已发布版本，无法试算", java.util.Map.of()));
+                return;
+            }
+            try {
+                model = ModelStore.validate(published.doc());
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, error("bad_doc", e.getMessage(), java.util.Map.of()));
+                return;
+            }
+        }
+
+        if (metricName != null && model != null) {
+            var m = model.metric(metricName).orElse(null);
+            if (m == null) {
+                respond(ex, 404, error("unknown_metric",
+                        "模型里没有指标：" + metricName,
+                        java.util.Map.of("available", model.metrics().keySet())));
+                return;
+            }
+            out.put("metricVerdict",
+                    policy.canUseMetric(who, model, m) == com.cairn.spec.auth.AccessPolicy.Verdict.ALLOW
+                            ? "ALLOW" : "DENY");
+            out.put("metricExplain", rp.explain(who, metricName, null));
+        }
+
+        if (datasetName != null && model != null) {
+            var d = model.dataset(datasetName).orElse(null);
+            if (d == null) {
+                respond(ex, 404, error("unknown_dataset",
+                        "模型里没有表：" + datasetName,
+                        java.util.Map.of("available", model.datasets().keySet())));
+                return;
+            }
+            out.put("datasetVerdict",
+                    policy.canUseDataset(who, model, d) == com.cairn.spec.auth.AccessPolicy.Verdict.ALLOW
+                            ? "ALLOW" : "DENY");
+            out.put("datasetExplain", rp.explain(who, null, datasetName));
+
+            // 行级作用域 —— 这是最容易被配错的地方（属性引用拼错、
+            // 字段名不存在），必须能当场看到
+            var scope = policy.rowScope(who, model, d);
+
+            // 行级条件里的字段**必须在模型里存在**。不存在的话查询会在
+            // 规划期报 POLICY_MISCONFIGURED —— 那看起来像引擎坏了，
+            // 其实是策略写错。在这里当场指出来，比等用户去查一次好得多。
+            if (scope instanceof com.cairn.spec.auth.RowScope.Restricted rr) {
+                ArrayNode bad = out.putArray("badRowFields");
+                for (var f : rr.filters()) {
+                    int dot = f.field().indexOf('.');
+                    String ds = dot < 0 ? datasetName : f.field().substring(0, dot);
+                    String fn = dot < 0 ? f.field() : f.field().substring(dot + 1);
+                    var target = model.dataset(ds).orElse(null);
+                    if (target == null) {
+                        bad.add(f.field() + "（模型里没有表 " + ds + "）");
+                    } else if (target.field(fn) == null) {
+                        bad.add(f.field() + "（表 " + ds + " 里没有字段 " + fn + "）");
+                    }
+                }
+            }
+            ObjectNode s = out.putObject("rowScope");
+            if (scope instanceof com.cairn.spec.auth.RowScope.Restricted r) {
+                s.put("kind", "RESTRICTED");
+                ArrayNode fs = s.putArray("filters");
+                for (var f : r.filters()) {
+                    ObjectNode fo = fs.addObject();
+                    fo.put("field", f.field());
+                    fo.put("operator", f.operator().name());
+                    fo.put("value", renderValue(f.value()));
+                }
+            } else if (scope instanceof com.cairn.spec.auth.RowScope.Unrestricted) {
+                s.put("kind", "UNRESTRICTED");
+            } else {
+                s.put("kind", "DENIED");
+                s.put("why", "这个身份在这张表上一行都看不到 —— "
+                        + "可能是规则没命中，或行级条件引用的属性这个身份没有");
+            }
+
+            // 脱敏列。**必须显示** —— 用户会以为「ALLOW 就是看到原值」，
+            // 而这里可能已经悄悄遮了几列。不显示的话，他会拿一个被遮的
+            // 金额去做判断，然后发现数字对不上。
+            var masked = policy.maskedFields(who, model, d);
+            ArrayNode ms = out.putArray("maskedFields");
+            masked.forEach(ms::add);
+        }
+
+        respond(ex, 200, out);
+    }
+
+    /**
+     * 把过滤条件的值渲染成给人看的样子。
+     *
+     * <p>不能直接 {@code String.valueOf} —— {@code Value} 是 record，
+     * 那会输出 {@code Text[value=east]}，界面上像是程序崩了。
+     */
+    private static String renderValue(com.cairn.spec.ir.Filter.Value v) {
+        return switch (v) {
+            case com.cairn.spec.ir.Filter.Value.Text t -> t.value();
+            case com.cairn.spec.ir.Filter.Value.Number n ->
+                    n.value() == Math.rint(n.value())
+                            ? String.valueOf((long) n.value())
+                            : String.valueOf(n.value());
+            case com.cairn.spec.ir.Filter.Value.Bool b -> String.valueOf(b.value());
+            case com.cairn.spec.ir.Filter.Value.Null ignored -> "NULL";
+            case com.cairn.spec.ir.Filter.Value.List l -> l.items().stream()
+                    .map(ModelAdminServer::renderValue)
+                    .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+        };
+    }
+
     /** 解析 query string。值不做 URL 解码 —— 调用方传的是模型里的标识符。 */
     private static java.util.Map<String, String> queryParams(HttpExchange ex) {
         String q = ex.getRequestURI().getRawQuery();
@@ -2092,6 +2797,21 @@ public final class ModelAdminServer {
     // 工具
     // ────────────────────────────────────────────────────────
 
+    /**
+     * 与 {@link #queryParams} 相同，但做 URL 解码。
+     *
+     * <p>两个版本并存是刻意的：模型名、字段名是标识符，不该被解码
+     * （模型名里出现 {@code +} 时解码会把它变成空格）；
+     * 而搜索关键字是自然语言，必须解码。
+     */
+    private static java.util.Map<String, String> decodedQueryParams(HttpExchange ex) {
+        java.util.Map<String, String> raw = queryParams(ex);
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        raw.forEach((k, v) -> out.put(k,
+                java.net.URLDecoder.decode(v, java.nio.charset.StandardCharsets.UTF_8)));
+        return out;
+    }
+
     private static JsonNode readBody(HttpExchange ex) throws IOException {
         try (InputStream in = ex.getRequestBody()) {
             byte[] bytes = in.readAllBytes();
@@ -2108,6 +2828,16 @@ public final class ModelAdminServer {
             throw new IllegalArgumentException("缺少字段：" + key);
         }
         return v.asText();
+    }
+
+    /** 可缺省的文本字段。缺失、null、空白都返回 null。 */
+    private static String optional(JsonNode n, String key) {
+        JsonNode v = n == null ? null : n.get(key);
+        if (v == null || v.isNull()) {
+            return null;
+        }
+        String s = v.asText();
+        return s.isBlank() ? null : s;
     }
 
     private static String textOr(JsonNode n, String key, String fallback) {
