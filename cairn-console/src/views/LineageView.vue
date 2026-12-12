@@ -7,6 +7,7 @@ import {
   type LineageField,
 } from '../api/admin'
 import { errorMessage } from '../api/http'
+import LineageGraph from '../components/LineageGraph.vue'
 
 /**
  * 血缘：一个指标从哪来，改一个字段会影响谁。
@@ -143,6 +144,27 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
   }
   return out
 }
+
+/**
+ * 刚从图上点过来的字段。用来在上面两栏里闪一下。
+ *
+ * 点图上的字段节点后，用户要知道「它在下面的哪一行」——
+ * 不标出来的话，得自己在二十几行里找。
+ */
+const flashedField = ref<string | null>(null)
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+
+function locateField(fieldRef: string): void {
+  flashedField.value = fieldRef
+  if (flashTimer) {
+    clearTimeout(flashTimer)
+  }
+  // 清掉闪烁样式，否则下次点到同一个字段不会有视觉反馈
+  flashTimer = setTimeout(() => {
+    flashedField.value = null
+    flashTimer = null
+  }, 2200)
+}
 </script>
 
 <template>
@@ -179,80 +201,119 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
         </span>
       </p>
 
-      <div class="lineage-grid">
-        <!-- 左：指标 → 它读了什么 -->
-        <section class="panel" aria-label="指标的来源">
+      <!--
+        指标选择器 + 血缘图。
+
+        图放在最上面：用户进这一页第一眼要的是「这个数字从哪来」，
+        那是个形状问题，先看图比先读列表快。
+        列表在下面做补充（细节、搜索、反向查）。
+      -->
+      <section class="panel graph-panel" aria-label="血缘图">
+        <div class="graph-head">
           <h2 class="panel-title">
-            指标从哪来
-            <span class="panel-sub">每个指标读了哪些表的哪些列</span>
+            {{ currentMetric?.name ?? '血缘图' }}
+            <span v-if="currentMetric?.description" class="panel-sub">
+              {{ currentMetric.description }}
+            </span>
+            <span v-else class="panel-sub">物理表 → 数据集 → 字段 → 指标</span>
           </h2>
+          <p v-if="currentMetric" class="graph-expr mono">{{ currentMetric.expression }}</p>
+        </div>
 
-          <p v-if="report.metrics.length === 0" class="note">
-            这个模型还没有指标。先加一个指标，这里才有血缘可看。
-          </p>
+        <p v-if="report.metrics.length === 0" class="note">
+          这个模型还没有指标。先加一个指标，这里才有血缘可看。
+        </p>
 
-          <div v-else class="metric-list">
+        <template v-else>
+          <div class="metric-chips" role="tablist" aria-label="选择指标">
             <button
               v-for="m in report.metrics"
               :key="m.name"
               type="button"
-              class="metric-item"
-              :class="{ 'metric-item-active': selectedMetric === m.name }"
+              role="tab"
+              class="chip mono"
+              :class="{ 'chip-active': selectedMetric === m.name }"
+              :aria-selected="selectedMetric === m.name"
               @click="selectedMetric = m.name"
             >
-              <span class="metric-name mono">{{ m.name }}</span>
-              <span class="metric-expr mono">{{ m.expression }}</span>
+              {{ m.name }}
+              <span class="chip-count">{{ m.trace?.columns.length ?? 0 }} 列</span>
             </button>
           </div>
 
           <template v-if="currentMetric?.trace">
-            <div class="trace-head">
-              <h3 class="trace-title mono">{{ currentMetric.name }}</h3>
-              <p v-if="currentMetric.description" class="trace-desc">
-                {{ currentMetric.description }}
-              </p>
-              <p class="trace-expr mono">{{ currentMetric.expression }}</p>
-            </div>
-
-            <p v-if="currentMetric.trace.columns.length === 0" class="note note-warn">
+            <p
+              v-if="currentMetric.trace.columns.length === 0"
+              class="note note-warn"
+            >
               从表达式里认不出任何列。血缘只报「能认出的」——
               不会编一个出来。表达式里引用的列名要和字段名对得上。
             </p>
 
-            <template v-else>
-              <p class="trace-physical">
-                读到物理表：
-                <code v-for="(t, i) in currentMetric.trace.physical" :key="t" class="code-inline">
-                  {{ t }}<span v-if="i < currentMetric.trace.physical.length - 1">,</span>
-                </code>
-              </p>
-              <ul class="trace-cols">
-                <li v-for="c in currentMetric.trace.columns" :key="c.dataset + '.' + c.field">
+            <LineageGraph
+              v-else
+              :metric="currentMetric"
+              :datasets="report.datasets"
+              @pick-field="locateField"
+            />
+
+            <p v-if="currentMetric.trace.columns.length > 0" class="graph-hint">
+              悬停节点看它的连线；点字段节点会在下面定位到它。
+            </p>
+          </template>
+
+          <p v-else class="note note-warn">
+            这个指标的血缘算不出来（表达式无法解析）。
+          </p>
+        </template>
+      </section>
+
+      <div class="lineage-grid">
+        <!-- 左：字段明细 -->
+        <section class="panel" aria-label="这个指标读了哪些列">
+          <h2 class="panel-title">
+            读到哪些列
+            <span class="panel-sub">每个列的类型、含义与物理来源</span>
+          </h2>
+
+          <template v-if="currentMetric?.trace">
+            <p v-if="currentMetric.trace.physical.length > 0" class="trace-physical">
+              物理表：
+              <code
+                v-for="(t, i) in currentMetric.trace.physical"
+                :key="t"
+                class="code-inline"
+              >{{ t }}<span v-if="i < currentMetric.trace.physical.length - 1">, </span></code>
+            </p>
+
+            <ul v-if="currentMetric.trace.columns.length > 0" class="trace-cols">
+              <li
+                v-for="c in currentMetric.trace.columns"
+                :key="c.dataset + '.' + c.field"
+                :class="{ 'trace-col-flash': flashedField === c.dataset + '.' + c.field }"
+              >
+                <div class="trace-col-head">
                   <code class="trace-col mono">{{ c.dataset }}.{{ c.field }}</code>
                   <span class="trace-type">{{ c.datatype }}</span>
                   <span v-if="c.concept" class="trace-concept">{{ c.concept }}</span>
-                  <p v-if="c.description" class="trace-col-desc">{{ c.description }}</p>
-                  <p class="trace-col-expr mono">物理列：{{ c.expression }}</p>
-                </li>
-              </ul>
-            </template>
+                </div>
+                <p v-if="c.description" class="trace-col-desc">{{ c.description }}</p>
+                <p class="trace-col-expr mono">物理列：{{ c.expression }}</p>
+              </li>
+            </ul>
 
-            <!--
-              这个指标的列还被谁共享。
-
-              没有这块的话，左栏在多指标模型上会拖出一片空白（右栏有几十个
-              字段，左栏只有几行）。更实际的是：**它回答了一个真问题** ——
-              「改这一列会不会波及别的指标」。那正是血缘的用处。
-            -->
+            <!-- 这些列还被哪些别的指标读 -->
             <div v-if="sharedColumns.length > 0" class="shared-block">
               <h4 class="shared-title">这些列还被别的指标读</h4>
               <ul class="shared-list">
                 <li v-for="s in sharedColumns" :key="s.field">
                   <code class="mono">{{ s.field }}</code>
                   <span class="shared-by">还被</span>
-                  <span v-for="(m, i) in s.others" :key="m" class="shared-metric mono">
-                    {{ m }}<span v-if="i < s.others.length - 1">, </span>
-                  </span>
+                  <span
+                    v-for="(m, i) in s.others"
+                    :key="m"
+                    class="shared-metric mono"
+                  >{{ m }}<span v-if="i < s.others.length - 1">, </span></span>
                   <span class="shared-by">读</span>
                 </li>
               </ul>
@@ -260,6 +321,10 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
             <p v-else-if="currentMetric.trace.columns.length > 0" class="shared-none">
               这个指标读的列没有被其它指标共用 —— 改它们只影响
               <b class="mono">{{ currentMetric.name }}</b>。
+            </p>
+
+            <p class="shared-none">
+              想看「改某列的后果」用右边：那是反方向的问题。
             </p>
           </template>
         </section>
@@ -288,11 +353,7 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
               匹配 {{ filteredFields.length }} 个字段。
             </p>
 
-            <div
-              v-for="g in groupedFields"
-              :key="g.dataset"
-              class="field-group"
-            >
+            <div v-for="g in groupedFields" :key="g.dataset" class="field-group">
               <h3 class="field-group-head">
                 <span class="mono">{{ g.dataset }}</span>
                 <span class="field-group-count">
@@ -304,6 +365,9 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
                   v-for="f in g.fields"
                   :key="f.dataset + '.' + f.field"
                   class="field-item"
+                  :class="{
+                    'field-item-flash': flashedField === f.dataset + '.' + f.field,
+                  }"
                 >
                   <div class="field-line">
                     <code class="field-name mono">{{ f.field }}</code>
@@ -369,45 +433,22 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
   }
 }
 
-/* ── 左：指标列表 ── */
-.metric-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  background: var(--line);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  overflow: hidden;
+/* ── 图面板 ── */
+.graph-panel {
   margin-bottom: var(--space-4);
 }
 
-.metric-item {
+.graph-head {
   display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface);
-  border: 0;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
 }
 
-.metric-item:hover {
-  background: var(--surface-sunk);
-}
-
-.metric-item-active {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--ink);
-}
-
-.metric-name {
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.metric-expr {
+.graph-expr {
+  margin: 0;
   font-size: var(--text-xs);
   color: var(--ink-faint);
   overflow: hidden;
@@ -415,30 +456,77 @@ function impactBadges(f: LineageField): Array<{ text: string; kind: 'metric' | '
   white-space: nowrap;
 }
 
-.trace-head {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line);
+/* 指标选择器：一行胶囊，选中那个是近黑 */
+.metric-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
-.trace-title {
-  margin: 0;
-  font-size: var(--text-lg);
-}
-
-.trace-desc {
-  margin: var(--space-1) 0 0;
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 5px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink-soft);
   font-size: var(--text-sm);
-  color: var(--ink-soft);
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
 }
 
-.trace-expr {
-  margin: var(--space-2) 0 var(--space-3);
+.chip:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+}
+
+.chip-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+}
+
+.chip-count {
   font-size: var(--text-xs);
-  color: var(--ink-soft);
-  background: var(--surface-sunk);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-  overflow-x: auto;
+  opacity: 0.6;
+}
+
+.graph-hint {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* ── 左栏：列明细 ── */
+.trace-col-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* 图上点过来的字段，闪一下背景 —— 否则得自己在列表里找 */
+.trace-col-flash,
+.field-item-flash {
+  animation: flash-bg 2.2s var(--ease-out);
+}
+
+@keyframes flash-bg {
+  0%,
+  30% {
+    background: var(--accent-soft);
+    box-shadow: inset 2px 0 0 var(--ink);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
 }
 
 .trace-physical {
