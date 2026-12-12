@@ -175,6 +175,37 @@ public final class CairnMcpServer {
                     return render(jsonMapper, result);
                 }));
 
+        specs.add(tool("lineage",
+                "一个指标的来源：它读了哪些物理表、语义 dataset、字段。"
+                        + "回答「这个数字怎么算出来的」「它读的是哪张表」。",
+                objectSchema(Map.of(
+                        "metric", Map.of("type", "string", "description", "指标名")),
+                        List.of("metric")),
+                (exchange, req) -> {
+                    String m = str(req.arguments(), "metric");
+                    if (m == null || m.isBlank()) {
+                        return err(jsonMapper, "缺少参数 metric");
+                    }
+                    return render(jsonMapper, tools.lineage(m));
+                }));
+
+        specs.add(tool("field_impact",
+                "反过来问：改一个字段会影响谁。返回受影响的指标，"
+                        + "以及这个字段用在哪些关系里 —— "
+                        + "只用于 join 的字段（如外键）不影响指标值，但会让 join 条件变。"
+                        + "回答「我要改这一列，要回归哪些指标」时用它。",
+                objectSchema(Map.of(
+                        "field", Map.of("type", "string",
+                                "description", "dataset.field，如 orders.amount")),
+                        List.of("field")),
+                (exchange, req) -> {
+                    String f = str(req.arguments(), "field");
+                    if (f == null || f.isBlank()) {
+                        return err(jsonMapper, "缺少参数 field");
+                    }
+                    return render(jsonMapper, tools.fieldImpact(f));
+                }));
+
         specs.add(tool("join_paths",
                 "两张表之间的所有 join 路径，以及**每一步会不会放大行数**。"
                         + "回答「从 A 汇总到 B 该怎么走」「有几条路径」「哪条安全」。"

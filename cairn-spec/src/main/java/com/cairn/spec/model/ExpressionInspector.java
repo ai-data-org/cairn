@@ -197,6 +197,63 @@ public final class ExpressionInspector {
         return out.toString();
     }
 
+    /**
+     * 表达式里引用了哪些**字段**。
+     *
+     * <h2>两种写法都要认</h2>
+     *
+     * <p>Ossie 表达式里字段引用有两种：
+     * <ul>
+     *   <li>{@code SUM(orders.amount)} —— 带 dataset 前缀</li>
+     *   <li>{@code SUM(amount)} —— 不带，指本 dataset 的字段</li>
+     * </ul>
+     *
+     * <p>血缘要能回答「这个指标读了哪些列」，两种都得认。
+     *
+     * <h2>按词边界匹配，不做子串包含</h2>
+     *
+     * <p>{@code sql.contains("amount")} 会把 {@code amount_total} 也算进来。
+     * 血缘里多一条边是**假依赖** —— 用户会以为改 amount 会影响
+     * 一个其实没用到它的指标，然后去做没必要的排查。
+     *
+     * <p>所以用 {@code \b} 边界。代价是列名若含正则元字符需要 quote，
+     * 这里用 {@link java.util.regex.Pattern#quote} 处理。
+     *
+     * @param sql        表达式
+     * @param dataset    当前 dataset 名。给 {@code null} 时只认带前缀的写法
+     * @param knownFields 这个 dataset 的字段名。只返回这里面的 ——
+     *                   不认识的名字可能是函数名或别名，误报会让血缘图变脏
+     * @return 字段名（**不带 dataset 前缀**，调用方自己拼）
+     */
+    public static java.util.Set<String> referencedFields(
+            String sql, String dataset, java.util.Set<String> knownFields) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (sql == null || sql.isBlank() || knownFields == null || knownFields.isEmpty()) {
+            return out;
+        }
+        for (String f : knownFields) {
+            String q = java.util.regex.Pattern.quote(f);
+            // 带前缀：orders.amount
+            if (dataset != null && !dataset.isBlank()) {
+                if (java.util.regex.Pattern
+                        .compile(java.util.regex.Pattern.quote(dataset) + "\\s*\\.\\s*" + q
+                                + "(?![A-Za-z0-9_])")
+                        .matcher(sql).find()) {
+                    out.add(f);
+                    continue;
+                }
+            }
+            // 不带前缀：amount（但不匹配 orders.amount 里已经数过的那种，
+            // 也不匹配 amount_total 这种更长的名字）
+            if (java.util.regex.Pattern
+                    .compile("(?<![.A-Za-z0-9_])" + q + "(?![A-Za-z0-9_])")
+                    .matcher(sql).find()) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
     public static boolean isNonAdditive(String sql) {
         if (sql == null || sql.isBlank()) {
             return false;

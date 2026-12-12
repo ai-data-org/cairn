@@ -158,13 +158,14 @@ class CairnMcpServerTest {
         var r = readJson(h.fromServer());
         var tools = r.get("result").get("tools");
 
-        assertThat(tools).hasSize(6);
+        assertThat(tools).hasSize(8);
         var byName = new java.util.HashMap<String, JsonNode>();
         for (var t : tools) {
             byName.put(t.get("name").asText(), t);
         }
         assertThat(byName).containsKeys("list_metrics", "describe_metric",
-                "get_dimensions", "query_metrics", "join_paths", "explain_rejection");
+                "get_dimensions", "query_metrics", "join_paths",
+                "lineage", "field_impact", "explain_rejection");
 
         // query_metrics 必须要求 metrics
         var qm = byName.get("query_metrics").get("inputSchema");

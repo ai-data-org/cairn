@@ -9,6 +9,7 @@ import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.ir.TimeGrain;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.CompileResult;
+import com.cairn.spec.tool.Lineage;
 import com.cairn.spec.tool.Toolbox;
 
 import java.util.ArrayList;
@@ -227,6 +228,68 @@ public final class CairnTools {
             // 不把驱动原始错误吐出去：可能含表名、列名、连接串片段
             return error("execution_failed", "查询执行失败（详见服务端日志）");
         }
+    }
+
+    // ────────────────────────────────────────────────────────
+    // lineage —— 指标从哪来；改了这个影响谁
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 指标血缘（正向）：这个指标读了哪些表、哪些列。
+     *
+     * <p>用户问「这个数字怎么算出来的」「它读的是哪张表」，用它。
+     */
+    public Map<String, Object> lineage(String metricName) {
+        Lineage.Trace t;
+        try {
+            t = Lineage.lineageOf(model, metricName);
+        } catch (IllegalArgumentException e) {
+            return error("unknown_metric", e.getMessage()
+                    + "。可用的是：" + model.metrics().keySet());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("metric", t.metric());
+        out.put("datasets", t.datasets());
+        out.put("fields", t.fields());
+        out.put("physicalTables", t.physical());
+        return out;
+    }
+
+    /**
+     * 字段影响面（反向）：改这个字段/这张表，会影响谁。
+     *
+     * <p>用户问「我要改 orders.amount，要回归哪些指标」，用它。
+     *
+     * <h2>为什么必须同时报 relationship</h2>
+     *
+     * <p>只用于 join 的字段（比如 orders.customer_id）不会出现在任何
+     * 指标表达式里。如果只返回指标列表，用户会看到空的，以为血缘漏了。
+     *
+     * <p>所以一起返回「还用在哪些关系里」。
+     */
+    public Map<String, Object> fieldImpact(String fieldRef) {
+        var lookup = model.lookupField(fieldRef);
+        if (!(lookup instanceof com.cairn.spec.model.SemanticModel.FieldLookup.Found)) {
+            return error("unknown_field",
+                    "模型里没有字段「" + fieldRef + "」。请用 dataset.field 的写法。");
+        }
+        var r = Lineage.impactOfField(model, fieldRef);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("field", r.field());
+        out.put("metrics", r.metrics());
+        out.put("relationships", r.relationships());
+
+        if (r.noImpact()) {
+            out.put("note", "这个字段没有被任何指标或关系使用 —— 改它不会影响查询结果。");
+        } else if (r.metrics().isEmpty()) {
+            // 只影响关系，不影响指标值。这句话很重要：
+            // 用户会以为「没影响」，实际上 join 会变。
+            out.put("note", "这个字段不在任何指标表达式里，但它是 "
+                    + String.join("、", r.relationships())
+                    + " 的连接列 —— 改它会让 join 条件变，进而影响所有走这条关系的查询。");
+        }
+        return out;
     }
 
     // ────────────────────────────────────────────────────────

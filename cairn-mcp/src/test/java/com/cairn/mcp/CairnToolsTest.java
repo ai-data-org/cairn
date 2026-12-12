@@ -264,6 +264,96 @@ class CairnToolsTest {
         }
     }
 
+    /** 把 Map 里的列表取成 List<String>，避免通配符推断问题。 */
+    @SuppressWarnings("unchecked")
+    private static java.util.List<String> strList(Object o) {
+        return o == null ? java.util.List.of() : (java.util.List<String>) o;
+    }
+
+    @Nested
+    @DisplayName("血缘：lineage / field_impact")
+    class Lineage {
+
+        @Test
+        @DisplayName("lineage：指标读了哪些表与列")
+        void lineageOfMetric() {
+            // 注意夹具里 revenue 的表达式是 SUM(amount)，但 orders 表**没有**
+            // amount 字段 —— 血缘会如实报告「读了 orders，但一列都没对上」。
+            //
+            // 这不是缺陷，是血缘应有的诚实：它说的是「从表达式能认出的列」，
+            // 认不出就为空，不会编一个。
+            var r = tools.lineage("revenue");
+
+            assertThat(r.get("metric")).isEqualTo("revenue");
+            assertThat(strList(r.get("datasets"))).containsExactly("orders");
+            assertThat(strList(r.get("physicalTables"))).containsExactly("fact_orders");
+        }
+
+        @Test
+        @DisplayName("lineage：表达式里的列都认得出时，逐列报出")
+        void lineageReportsFields() {
+            // item_qty 的表达式是 SUM(qty)，order_items 确实有 qty 字段
+            var r = tools.lineage("item_qty");
+
+            assertThat(strList(r.get("datasets"))).containsExactly("order_items");
+            assertThat(strList(r.get("fields"))).containsExactly("order_items.qty");
+        }
+
+        @Test
+        @DisplayName("lineage：未知指标报 unknown_metric，并列出可用的")
+        void lineageUnknown() {
+            @SuppressWarnings("unchecked")
+            var r = tools.lineage("ghost");
+
+            assertThat(r.get("status")).isEqualTo("error");
+            assertThat(r.get("code")).isEqualTo("unknown_metric");
+            assertThat((String) r.get("message")).contains("revenue");
+        }
+
+        @Test
+        @DisplayName("field_impact：改字段影响哪些指标")
+        void impactOfField() {
+            // order_items.qty 被 item_qty 用着
+            var r = tools.fieldImpact("order_items.qty");
+
+            assertThat(strList(r.get("metrics"))).contains("item_qty");
+            assertThat(r.get("note")).isNull();
+        }
+
+        @Test
+        @DisplayName("field_impact：只用于 join 的字段要说清「影响关系不影响指标值」")
+        void impactOfJoinOnlyField() {
+            var r = tools.fieldImpact("order_items.order_id");
+
+            // order_id 不出现在任何指标表达式里，但它是 items_to_orders 的连接列
+            assertThat(strList(r.get("metrics"))).isEmpty();
+            assertThat(strList(r.get("relationships"))).contains("items_to_orders");
+            assertThat((String) r.get("note"))
+                    .contains("不在任何指标表达式里")
+                    .contains("join 条件");
+        }
+
+        @Test
+        @DisplayName("field_impact：未知字段报 unknown_field")
+        void impactUnknownField() {
+            var r = tools.fieldImpact("orders.ghost");
+
+            assertThat(r.get("status")).isEqualTo("error");
+            assertThat(r.get("code")).isEqualTo("unknown_field");
+        }
+
+        @Test
+        @DisplayName("field_impact：真没用到时说「改了不影响查询」")
+        void impactUnusedField() {
+            // customers.name 既不在指标表达式里，也不是连接列
+            var r = tools.fieldImpact("customers.name");
+
+            assertThat(strList(r.get("metrics"))).isEmpty();
+            assertThat(strList(r.get("relationships"))).isEmpty();
+            assertThat((String) r.get("note")).contains("不会影响查询结果");
+        }
+    }
+
     @Nested
     @DisplayName("explain_rejection")
     class Explain {
