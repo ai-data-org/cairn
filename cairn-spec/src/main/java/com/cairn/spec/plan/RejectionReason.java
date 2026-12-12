@@ -25,7 +25,7 @@ public enum RejectionReason {
      * <p>提示里会附上最相近的名字 —— 拼写错误是这种情况的绝大多数成因，
      * 而「没有这个指标」本身不告诉用户他打错了一个字母。
      */
-    UNKNOWN_REFERENCE(true),
+    UNKNOWN_REFERENCE(true, FixableBy.AGENT),
 
     /**
      * 同一个名字在多处有定义，无法确定指哪一个。
@@ -33,7 +33,7 @@ public enum RejectionReason {
      * <p><strong>不能任选一个。</strong>猜错的后果是聚合打到错误的数据上，
      * 返回一个合理但错误的数字。必须由模型配置或调用方用全名消歧。
      */
-    AMBIGUOUS_FIELD(true),
+    AMBIGUOUS_FIELD(true, FixableBy.AGENT),
 
     /**
      * 为了聚合必须走一条会放大行数的 join，聚合结果会重复计算。
@@ -43,7 +43,7 @@ public enum RejectionReason {
      *
      * <p>提示里会给出重复倍数（若能算出来），以及分开查的替代方案。
      */
-    UNSAFE_FANOUT(true),
+    UNSAFE_FANOUT(true, FixableBy.AGENT),
 
     /**
      * 需要把两个独立的事实表在同一个查询里聚合，而它们之间没有安全的共享粒度。
@@ -54,7 +54,7 @@ public enum RejectionReason {
      * <p>正常情况这个场景会走分治聚合（各自 CTE 预聚合后合并），
      * 只有在无法构造共享粒度时才会拒绝。
      */
-    CHASM_TRAP(true),
+    CHASM_TRAP(true, FixableBy.AGENT),
 
     /**
      * measure 声明为不可加，却被要求跨粒度合并。
@@ -62,7 +62,7 @@ public enum RejectionReason {
      * <p>例如 {@code COUNT(DISTINCT user_id)} 不能先按天聚合再求和。
      * 这种指标只能在其原生粒度上回答。
      */
-    NON_ADDITIVE_MEASURE(true),
+    NON_ADDITIVE_MEASURE(true, FixableBy.AGENT),
 
     /**
      * 本体约束与查询条件冲突。
@@ -70,21 +70,21 @@ public enum RejectionReason {
      * <p>例如本体声明 {@code Amount > 0}，而查询筛选 {@code amount < 0}。
      * 这种查询本身没有意义，执行它只会返回空集或错误数据。
      */
-    CONSTRAINT_VIOLATED(true),
+    CONSTRAINT_VIOLATED(true, FixableBy.AGENT),
 
     /**
      * 关系边没有声明基数，无法证明聚合正确。
      *
      * <p>这是**模型配置问题**，不是查询问题。提示会指向具体是哪条关系缺基数。
      */
-    MISSING_CARDINALITY(true),
+    MISSING_CARDINALITY(true, FixableBy.MODEL_AUTHOR),
 
     /**
      * 关系图里连不到目标 dataset。
      *
      * <p>没有路径，就没有正确性可谈。
      */
-    UNREACHABLE(true),
+    UNREACHABLE(true, FixableBy.MODEL_AUTHOR),
 
     /**
      * 无权访问请求的指标或字段。
@@ -93,7 +93,7 @@ public enum RejectionReason {
      * 对无权限的资源返回 FORBIDDEN，与资源不存在返回的 UNKNOWN_REFERENCE
      * 在措辞上要区分开，但都不能透露具体内容。
      */
-    FORBIDDEN(false),
+    FORBIDDEN(false, FixableBy.ADMIN),
 
     /**
      * 权限要求的行级过滤字段在模型里不存在。
@@ -101,7 +101,7 @@ public enum RejectionReason {
      * <p>这是**策略配置问题**，不是查询问题。必须拒绝而不是跳过 ——
      * 跳过等于「没有过滤」，也就是全部放行。
      */
-    POLICY_MISCONFIGURED(false),
+    POLICY_MISCONFIGURED(false, FixableBy.ADMIN),
 
     /**
      * 用脱敏列做了分组维度。
@@ -109,7 +109,7 @@ public enum RejectionReason {
      * <p>脱敏列渲染成 NULL 后再 GROUP BY，所有行会塌成一组，
      * 调用方能从「一共几组」推测出总行数量级。这是行级信息的泄露。
      */
-    MASKED_DIMENSION(false),
+    MASKED_DIMENSION(false, FixableBy.ADMIN),
 
     /**
      * 用脱敏列做了筛选条件。
@@ -122,7 +122,7 @@ public enum RejectionReason {
      * <p>同样是**策略配置问题**：如果一列不该被看到，它也不该被拿来提问。
      * 拒绝比放行可见、可修复（ADR-0007）。
      */
-    MASKED_FILTER(false),
+    MASKED_FILTER(false, FixableBy.ADMIN),
 
     /**
      * 窗口函数的排序/分区列没有出现在 GROUP BY 里。
@@ -135,7 +135,7 @@ public enum RejectionReason {
      * <p>这是**可以自我修复**的：把那个列加进 groupBy 就行。所以
      * {@code recoverable = true}，建议里会直接说出加哪个列。
      */
-    MISSING_WINDOW_GROUP_BY(true),
+    MISSING_WINDOW_GROUP_BY(true, FixableBy.AGENT),
 
     /**
      * 策略对查询要读的表判定为「一行都看不到」。
@@ -145,19 +145,76 @@ public enum RejectionReason {
      * 它必须变成拒绝，不能变成「不过滤」—— 后者把「一行都看不到」
      * 编译成了「全部可见」，方向恰好相反。
      */
-    ROW_SCOPE_DENIED(false),
+    ROW_SCOPE_DENIED(false, FixableBy.ADMIN),
 
     /**
      * 查询本身在语义上无意义 —— 例如没有任何指标。
      *
      * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
      */
-    INVALID_QUERY(false);
+    INVALID_QUERY(false, FixableBy.AGENT);
 
     private final boolean recoverable;
+    private final FixableBy fixableBy;
 
-    RejectionReason(boolean recoverable) {
+    RejectionReason(boolean recoverable, FixableBy fixableBy) {
         this.recoverable = recoverable;
+        this.fixableBy = fixableBy;
+    }
+
+    /**
+     * 谁来修这个拒绝。
+     *
+     * <h2>为什么要区分</h2>
+     *
+     * <p>agent 拿到 {@code MISSING_CARDINALITY} 会反复重试 —— 它以为换个问法就行，
+     * 而实际上要有人去模型里补基数。同样，{@code FORBIDDEN} 它怎么试都没用。
+     *
+     * <p>把它分类之后，agent 能立刻知道：<b>我可以自己改</b>、<b>要叫人改模型</b>、
+     * <b>要叫人给权限</b>。省掉的是反复撞同一堵墙。
+     *
+     * <h2>与 {@link #isRecoverable()} 的分工</h2>
+     *
+     * <p>两个字段回答的是不同的问题：
+     * <ul>
+     *   <li>{@code recoverable} —— <b>这个请求本身能不能改好</b></li>
+     *   <li>{@code fixableBy} —— <b>改的人是谁</b></li>
+     * </ul>
+     *
+     * <p>{@link #INVALID_QUERY} 是两者分开的典型：它 {@code recoverable=false}
+     * （不是正常会发生的拒绝，是调用方 bug），但 {@code fixableBy=AGENT}
+     * —— 修的人是写查询的那个，不是管理员。
+     */
+    public FixableBy fixableBy() {
+        return fixableBy;
+    }
+
+    /**
+     * 谁能修复这个拒绝。
+     */
+    public enum FixableBy {
+        /**
+         * 调用方自己能改：换个名字、加个分组列、分开查。
+         *
+         * <p>agent 看到这个应当<b>直接重试</b>，用诊断里的建议。
+         */
+        AGENT,
+
+        /**
+         * 要改模型：补基数、配关系。
+         *
+         * <p>agent 重试没有意义 —— 模型不变，结论就不变。
+         * 它应当停下来告诉人「这是配置问题，在哪改」。
+         */
+        MODEL_AUTHOR,
+
+        /**
+         * 要权限：申请、改策略。
+         *
+         * <p>agent 同样不能自己解决，而且**不该反复试探** ——
+         * 那是越权尝试。
+         */
+        ADMIN
     }
 
     /**
@@ -208,8 +265,8 @@ public enum RejectionReason {
             case UNREACHABLE -> "为这些表配置关联关系";
             case FORBIDDEN -> "联系管理员申请权限";
             case POLICY_MISCONFIGURED -> "联系管理员检查权限策略配置";
-            case MASKED_DIMENSION -> "换一个维度，或申请该列的完整访问权限";
-            case MASKED_FILTER -> "不要用这一列筛选；换一列，或申请该列的完整访问权限";
+            case MASKED_DIMENSION -> "换一个维度；或联系管理员申请该列的完整访问权限";
+            case MASKED_FILTER -> "不要用这一列筛选；换一列，或联系管理员申请该列的完整访问权限";
             case ROW_SCOPE_DENIED -> "联系管理员申请这张表的数据权限";
             case MISSING_WINDOW_GROUP_BY -> "把提示里指出的那个字段加到 groupBy 里";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";

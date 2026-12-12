@@ -362,6 +362,10 @@ public final class CairnTools {
         out.put("explain", ex.explain());
         out.put("suggestion", ex.suggestion());
         out.put("recoverable", ex.recoverable());
+        // 谁能修 —— agent 靠它决定「继续试」还是「停下来叫人」。
+        // 在 MODEL_AUTHOR / ADMIN 上重试是白费力气。
+        out.put("fixableBy", ex.fixableBy());
+        out.put("nextStep", nextStepFor(ex.fixableBy()));
 
         List<Map<String, Object>> diags = new ArrayList<>();
         for (Toolbox.DiagnosticView d : ex.diagnostics()) {
@@ -442,6 +446,8 @@ public final class CairnTools {
         out.put("explain", r.primaryReason().explain());
         out.put("suggestion", r.primaryReason().suggestionTemplate());
         out.put("recoverable", r.primaryReason().isRecoverable());
+        out.put("fixableBy", r.primaryReason().fixableBy().name());
+        out.put("nextStep", nextStepFor(r.primaryReason().fixableBy().name()));
 
         List<Map<String, Object>> diags = new ArrayList<>();
         for (var d : r.diagnostics()) {
@@ -464,6 +470,23 @@ public final class CairnTools {
         }
         out.put("alternatives", alts);
         return out;
+    }
+
+    /**
+     * 把「谁能修」翻成一句 agent 能直接照做的话。
+     *
+     * <p>只给枚举名不够 —— agent 知道是 {@code MODEL_AUTHOR}，
+     * 但不知道此刻该说什么。这句话是它可以直接转述给人的。
+     */
+    private static String nextStepFor(String fixableBy) {
+        return switch (fixableBy) {
+            case "AGENT" -> "这个可以自己改：按 suggestion / alternatives 调整查询后重试。";
+            case "MODEL_AUTHOR" -> "这不是查询的问题，是模型配置缺失。"
+                    + "重试不会有不同结果 —— 请告诉用户在模型里修，并说明改哪里。";
+            case "ADMIN" -> "这是权限问题，重试不会有不同结果，也不应反复试探。"
+                    + "请告诉用户需要申请权限。";
+            default -> "";
+        };
     }
 
     private static Map<String, Object> error(String code, String message) {

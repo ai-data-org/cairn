@@ -306,6 +306,14 @@ public final class Toolbox {
             String explain,
             String suggestion,
             boolean recoverable,
+            /**
+             * 谁能修这个拒绝：{@code AGENT} 自己重试、{@code MODEL_AUTHOR} 改模型、
+             * {@code ADMIN} 给权限。
+             *
+             * <p>agent 靠它决定「继续试」还是「停下来告诉人」——
+             * 在 {MODEL_AUTHOR} / {ADMIN} 上重试是白费力气。
+             */
+            String fixableBy,
             List<DiagnosticView> diagnostics,
             List<AlternativeView> alternatives
     ) {
@@ -336,6 +344,7 @@ public final class Toolbox {
                 primary.explain(),
                 primary.suggestionTemplate(),
                 primary.isRecoverable(),
+                primary.fixableBy().name(),
                 diags,
                 alts);
     }

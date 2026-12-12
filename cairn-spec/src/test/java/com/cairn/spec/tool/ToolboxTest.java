@@ -288,6 +288,97 @@ class ToolboxTest {
     }
 
     @Nested
+    @DisplayName("拒绝的修复分级 —— fixableBy")
+    class FixableBy {
+
+        private com.cairn.spec.plan.CompileResult run(String... args) {
+            // 简化：直接调答案解析路径
+            return null;
+        }
+
+        @Test
+        @DisplayName("每个原因都有明确的修复人 —— 不能有「不知道谁修」")
+        void everyReasonHasOwner() {
+            for (var r : RejectionReason.values()) {
+                assertThat(r.fixableBy())
+                        .as("%s 没标修复人", r)
+                        .isNotNull();
+            }
+        }
+
+        @Test
+        @DisplayName("**AGENT 类必须真的能被 agent 修复** —— 建议里要有可执行的动作")
+        void agentReasonsHaveActionableSuggestion() {
+            for (var r : RejectionReason.values()) {
+                if (r.fixableBy() != RejectionReason.FixableBy.AGENT) {
+                    continue;
+                }
+                // 建议不能是「联系管理员」这类 agent 做不到的话
+                assertThat(r.suggestionTemplate())
+                        .as("%s 标成 AGENT，但建议让 agent 做不了事", r)
+                        .doesNotContain("联系管理员")
+                        .doesNotContain("请稍后重试");
+            }
+        }
+
+        @Test
+        @DisplayName("MODEL_AUTHOR / ADMIN 类，建议里必须指向「找谁」")
+        void nonAgentReasonsPointToSomeone() {
+            for (var r : RejectionReason.values()) {
+                var who = r.fixableBy();
+                if (who == RejectionReason.FixableBy.AGENT) {
+                    continue;
+                }
+                assertThat(r.suggestionTemplate())
+                        .as("%s 标成 %s，但建议没说该找谁", r, who)
+                        .satisfiesAnyOf(
+                                s -> assertThat(s).contains("管理员"),
+                                s -> assertThat(s).contains("模型"),
+                                s -> assertThat(s).contains("补上"),
+                                s -> assertThat(s).contains("配置"));
+            }
+        }
+
+        @Test
+        @DisplayName("INVALID_QUERY：recoverable=false 但 fixableBy=AGENT —— 两个字段语义不同")
+        void invalidQueryIsAgentButNotRecoverable() {
+            // recoverable 回答「这个请求能不能改好」
+            // fixableBy 回答「改的人是谁」
+            // 调用方 bug 就是：修的人是 agent，但这不该发生
+            assertThat(RejectionReason.INVALID_QUERY.isRecoverable()).isFalse();
+            assertThat(RejectionReason.INVALID_QUERY.fixableBy())
+                    .isEqualTo(RejectionReason.FixableBy.AGENT);
+        }
+
+        @Test
+        @DisplayName("MISSING_CARDINALITY 是模型问题，不是查询问题")
+        void missingCardinalityIsModelAuthor() {
+            assertThat(RejectionReason.MISSING_CARDINALITY.fixableBy())
+                    .isEqualTo(RejectionReason.FixableBy.MODEL_AUTHOR);
+        }
+
+        @Test
+        @DisplayName("explain 把 fixableBy 透出来")
+        void explainExposesFixableBy() {
+            var rejected = (com.cairn.spec.plan.CompileResult.Rejected)
+                    com.cairn.spec.Cairn.compile(model,
+                            new com.cairn.spec.ir.MetricQuery(
+                                    java.util.List.of("revenue"),
+                                    java.util.List.of("order_items.qty"),
+                                    java.util.List.of(),
+                                    com.cairn.spec.ir.TimeGrain.DAY, null),
+                            com.cairn.spec.emit.SqlDialect.MYSQL,
+                            com.cairn.spec.auth.Policies.open(), who,
+                            com.cairn.spec.ir.ConceptClosure.none());
+
+            var ex = Toolbox.explain(rejected);
+
+            assertThat(ex.fixableBy()).isEqualTo("AGENT");
+            assertThat(ex.recoverable()).isTrue();
+        }
+    }
+
+    @Nested
     @DisplayName("joinPaths —— 路径推理")
     class JoinPaths {
 
