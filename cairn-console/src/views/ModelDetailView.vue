@@ -663,6 +663,11 @@ watch(() => current.value?.id, () => {
         <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${name}/lineage`">
           血缘
         </RouterLink>
+        <!-- 试查：编辑时最常问的第三个问题是「这么配能查出来吗」。
+             带 ?model= 让试查页直接选中当前模型。 -->
+        <RouterLink class="btn btn-quiet btn-sm" :to="`/try?model=${name}`">
+          试查
+        </RouterLink>
         <label class="actor field">
           <span class="label">操作人</span>
           <input v-model="actor" class="input" aria-label="操作人" />

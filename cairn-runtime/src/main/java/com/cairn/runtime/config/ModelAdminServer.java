@@ -114,6 +114,17 @@ public final class ModelAdminServer {
     private final DataSourceStore dataSources;
 
     /**
+     * 查询服务的地址。试查把它**转发**过去，而不是自己编译一遍。
+     *
+     * <p>转发是刻意的：试查必须走真实链路（权限 → 规划 → 执行 → 审计）。
+     * 自己编译一遍会得到「试查通过、实际查询失败」这种最坏的反馈 ——
+     * 用户以为配好了，业务方一查就报错。
+     *
+     * <p>null 表示没有查询服务（配置台单独起时）。那时试查返回「不可用」。
+     */
+    private volatile String queryBase;
+
+    /**
      * 策略更新后的回调。**查询服务也要换** —— 只刷配置台自己的那份，
      * 运维在界面上看到「已保存」，去查询发现还是旧规则。
      */
@@ -189,6 +200,13 @@ public final class ModelAdminServer {
     public void onOntologyChanged(
             java.util.function.Consumer<com.cairn.ontology.Ontology> listener) {
         this.ontologyListener = listener == null ? o -> { } : listener;
+    }
+
+    /** 告诉配置台查询服务在哪 —— 试查要转发过去。 */
+    public void setQueryBase(String base) {
+        this.queryBase = base == null || base.isBlank()
+                ? null
+                : (base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
     }
 
     /** 注册策略变更的监听者。查询服务用它把新策略接过去。 */
@@ -449,6 +467,27 @@ public final class ModelAdminServer {
             return;
         }
 
+        // /admin/try —— 带身份与审计的试查。转发到查询服务，
+        // 走真实链路（权限 → 规划 → 执行 → 审计）
+        if (path.equals("/admin/try")) {
+            if ("POST".equals(method)) {
+                tryQuery(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/search —— 跨模型搜指标 / 表 / 字段。「这个指标在哪」
+        if (path.equals("/admin/search")) {
+            if ("GET".equals(method)) {
+                searchCatalog(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
         // /admin/datasources —— 数据源注册。密码不在这里（环境变量），
         // 所以响应里只有 URL / 用户名 / 环境变量名
         if (path.equals("/admin/datasources")) {
@@ -574,12 +613,99 @@ public final class ModelAdminServer {
     // 模型
     // ────────────────────────────────────────────────────────
 
+    /**
+     * 列模型。
+     *
+     * <h2>支持服务端分页</h2>
+     *
+     * <p>此前返回全部，前端自己切片。三个模型时无所谓，三十个时
+     * 每次打开列表页都要拉三十个模型的完整统计 —— 而那些统计
+     * 每一条都要查一次「有没有发布版本」。
+     *
+     * <p>不带 {@code page} 时行为不变（返回全部）—— 兼容老前端，
+     * 也让「列表页之外的地方要全部模型」这种用法继续可用。
+     *
+     * <h2>搜索在服务端做</h2>
+     *
+     * <p>前端筛选只能筛「已经拿到的」。分页之后已经拿到的只有一页，
+     * 那样搜「retail」会搜不到第 3 页的模型 —— 一个只在部分数据上
+     * 生效的搜索比没有搜索更糟。
+     */
     private void listModels(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        String keyword = q.get("q");
+        String status = q.get("status");
+
         ObjectNode out = JSON.createObjectNode();
         ArrayNode arr = out.putArray("models");
         // 一次聚合查出所有模型的统计 —— 逐模型查就是 N+1
         var stats = store.statsByModelId();
-        for (var m : store.listModels()) {
+        var all = store.listModels();
+
+        // 先算总览统计（在筛选之前）—— 统计条展示的永远是全量，
+        // 筛选后的数字没有意义
+        int totalPublished = 0;
+        int totalUnpublished = 0;
+        int totalPending = 0;
+        for (var m : all) {
+            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            boolean pub = store.published(m.id()).isPresent();
+            if (pub) {
+                totalPublished++;
+            } else {
+                totalUnpublished++;
+            }
+            if (st.draftCount() > 0) {
+                totalPending++;
+            }
+        }
+
+        // 筛选
+        var filtered = new java.util.ArrayList<ModelStore.ModelSummary>();
+        for (var m : all) {
+            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            boolean pub = store.published(m.id()).isPresent();
+            if (keyword != null && !keyword.isBlank()) {
+                String k = keyword.trim().toLowerCase(java.util.Locale.ROOT);
+                boolean hit = m.name().toLowerCase(java.util.Locale.ROOT).contains(k)
+                        || (m.description() != null
+                            && m.description().toLowerCase(java.util.Locale.ROOT).contains(k));
+                if (!hit) {
+                    continue;
+                }
+            }
+            if (status != null && !status.isBlank()) {
+                boolean keep = switch (status) {
+                    case "published" -> pub;
+                    case "unpublished" -> !pub;
+                    case "pending" -> st.draftCount() > 0;
+                    default -> true;
+                };
+                if (!keep) {
+                    continue;
+                }
+            }
+            filtered.add(m);
+        }
+
+        int page = intParam(q, "page", 0);
+        int size = intParam(q, "size", 0);
+        java.util.List<ModelStore.ModelSummary> shown = filtered;
+        if (page > 0 && size > 0) {
+            int from = Math.min((page - 1) * size, filtered.size());
+            int to = Math.min(from + size, filtered.size());
+            shown = filtered.subList(from, to);
+            out.put("page", page);
+            out.put("size", size);
+        }
+        out.put("total", filtered.size());
+        out.put("totalAll", all.size());
+        ObjectNode totals = out.putObject("totals");
+        totals.put("published", totalPublished);
+        totals.put("unpublished", totalUnpublished);
+        totals.put("pending", totalPending);
+
+        for (var m : shown) {
             ObjectNode o = arr.addObject();
             o.put("id", m.id());
             o.put("name", m.name());
@@ -2200,6 +2326,164 @@ public final class ModelAdminServer {
     }
 
     // ────────────────────────────────────────────────────────
+    // 试查
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 用指定身份试查一次。
+     *
+     * <h2>为什么要有它</h2>
+     *
+     * <p>配模型时最常问的两个问题是「这个查询能跑吗」与「销售能不能跑这个」。
+     * 此前只能写 curl 打 {@code /query}，还得自己拼 {@code X-Cairn-*} 头 ——
+     * 而配模型的人往往不是会写 curl 的人。
+     *
+     * <h2>为什么转发而不是自己编译</h2>
+     *
+     * <p>试查必须走真实链路。自己编译一遍会得到「试查通过、实际查询失败」
+     * 这种最坏的反馈 —— 用户以为配好了，业务方一查就报错。
+     *
+     * <p>转发还带来一个好处：这次查询**进了审计**。试查产生的记录与
+     * 真实查询无法区分，这对合规是必要的 —— 试查读的是真数据。
+     *
+     * <h2>为什么把身份写在请求体里</h2>
+     *
+     * <p>配置台的调用方是运维，他要试的是「销售看到的会是什么」。
+     * 所以身份是**参数**，不是他自己的身份。转发时再把它变成
+     * {@code X-Cairn-*} 头。
+     */
+    private void tryQuery(HttpExchange ex) throws IOException {
+        if (queryBase == null) {
+            ObjectNode out = JSON.createObjectNode();
+            out.put("status", "unavailable");
+            out.put("message", "配置台没有连上查询服务，试查不可用。"
+                    + "（{@code cairn serve --store} 会同时起两者）");
+            respond(ex, 200, out);
+            return;
+        }
+
+        JsonNode body = readBody(ex);
+        String user = textOr(body, "user", "anonymous");
+        JsonNode query = body.get("query");
+        if (query == null || !query.isObject()) {
+            respond(ex, 400, error("bad_request",
+                    "缺 query（要试查的那次查询）", java.util.Map.of()));
+            return;
+        }
+
+        var req = java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create(queryBase + "/query"))
+                .header("Content-Type", "application/json")
+                .header("X-Cairn-User", user);
+
+        // 角色与属性照抄成头。属性值可能是中文，按 /query 的约定 URL 编码。
+        var roles = strings(body.get("roles"));
+        if (!roles.isEmpty()) {
+            req.header("X-Cairn-Roles", String.join(",", roles));
+        }
+        JsonNode attrs = body.get("attrs");
+        if (attrs != null && attrs.isObject()) {
+            attrs.fields().forEachRemaining(e -> req.header(
+                    "X-Cairn-Attr-" + e.getKey(),
+                    java.net.URLEncoder.encode(e.getValue().asText(),
+                            java.nio.charset.StandardCharsets.UTF_8)));
+        }
+
+        java.net.http.HttpResponse<String> resp;
+        try {
+            resp = java.net.http.HttpClient.newHttpClient().send(
+                    req.POST(java.net.http.HttpRequest.BodyPublishers
+                            .ofString(query.toString(), java.nio.charset.StandardCharsets.UTF_8))
+                            .build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString(
+                            java.nio.charset.StandardCharsets.UTF_8));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            respond(ex, 502, error("unreachable", "试查被中断", java.util.Map.of()));
+            return;
+        } catch (Exception e) {
+            respond(ex, 502, error("unreachable",
+                    "连不上查询服务：" + e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        // 原样转回。**不改状态码** —— 调用方要看的就是真实结果：
+        // 200 执行了、422 被拒、500 执行失败。把它统一成 200 会丢掉信息。
+        ObjectNode out = JSON.createObjectNode();
+        out.put("httpStatus", resp.statusCode());
+        JsonNode parsed;
+        try {
+            parsed = JSON.readTree(resp.body());
+        } catch (IOException e) {
+            parsed = null;
+        }
+        if (parsed != null) {
+            out.set("result", parsed);
+        } else {
+            out.put("raw", resp.body());
+        }
+        out.put("asUser", user);
+        ArrayNode rs = out.putArray("asRoles");
+        roles.forEach(rs::add);
+        respond(ex, 200, out);
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 跨模型搜索
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 搜已发布模型里的指标、表、字段。
+     *
+     * <p>**空关键字返回空**，不是返回全部 —— 那叫浏览，不叫搜索，
+     * 而且几十个模型的全部条目会把页面撑爆。
+     */
+    private void searchCatalog(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        String keyword = q.get("q");
+        if (keyword == null || keyword.isBlank()) {
+            ObjectNode empty = JSON.createObjectNode();
+            empty.putArray("hits");
+            empty.put("note", "给一个关键字。空关键字不搜索。");
+            respond(ex, 200, empty);
+            return;
+        }
+        int limit = intParam(q, "limit", 100);
+        var result = new com.cairn.runtime.config.CatalogSearch(store)
+                .search(keyword, q.get("kind"), limit);
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("keyword", keyword.trim());
+        out.put("scannedModels", result.scannedModels());
+        out.put("totalModels", result.totalModels());
+        if (result.scannedModels() < result.totalModels()) {
+            // 有模型被跳过 —— 说明它没有已发布版本。说出来，
+            // 否则用户会以为「搜不到 = 不存在」
+            out.put("note", (result.totalModels() - result.scannedModels())
+                    + " 个模型没有已发布版本，不参与搜索。");
+        }
+        ArrayNode arr = out.putArray("hits");
+        for (var h : result.hits()) {
+            ObjectNode n = arr.addObject();
+            n.put("kind", h.kind());
+            n.put("model", h.model());
+            n.put("qualified", h.qualified());
+            n.put("name", h.name());
+            if (h.owner() != null) {
+                n.put("owner", h.owner());
+            }
+            if (h.description() != null) {
+                n.put("description", h.description());
+            }
+            if (h.datatype() != null) {
+                n.put("datatype", h.datatype());
+            }
+        }
+        out.put("truncated", result.hits().size() >= limit);
+        respond(ex, 200, out);
+    }
+
+    // ────────────────────────────────────────────────────────
     // 数据源注册
     // ────────────────────────────────────────────────────────
 
@@ -2479,6 +2763,12 @@ public final class ModelAdminServer {
         ArrayNode metrics = st.putArray("topMetrics");
         page.stats().topMetrics().forEach(c -> {
             ObjectNode o = metrics.addObject();
+            o.put("key", c.key());
+            o.put("count", c.count());
+        });
+        ArrayNode denied = st.putArray("topDeniedShapes");
+        page.stats().topDeniedShapes().forEach(c -> {
+            ObjectNode o = denied.addObject();
             o.put("key", c.key());
             o.put("count", c.count());
         });

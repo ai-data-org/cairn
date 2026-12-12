@@ -8,6 +8,7 @@ import OntologyDetailView from './views/OntologyDetailView.vue'
 import PolicyView from './views/PolicyView.vue'
 import AuditView from './views/AuditView.vue'
 import DataSourceView from './views/DataSourceView.vue'
+import TryQueryView from './views/TryQueryView.vue'
 
 export const router = createRouter({
   history: createWebHistory('/console/'),
@@ -37,6 +38,9 @@ export const router = createRouter({
     { path: '/audit', name: 'audit', component: AuditView },
     // 数据源。归在「治理」：它是环境配置，不是模型内容
     { path: '/datasources', name: 'datasources', component: DataSourceView },
+    // 试查。归在「语义层」：它验的是模型本身配得对不对，
+    // 而不是谁能看（那是权限策略页）
+    { path: '/try', name: 'try', component: TryQueryView },
     { path: '/ontologies', name: 'ontologies', component: OntologyListView },
     {
       path: '/ontologies/:name',

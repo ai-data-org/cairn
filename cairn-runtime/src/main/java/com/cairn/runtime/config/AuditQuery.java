@@ -84,7 +84,9 @@ public final class AuditQuery {
             Map<String, Integer> byOutcome,
             List<Count> topReasons,
             List<Count> topUsers,
-            List<Count> topMetrics
+            List<Count> topMetrics,
+            /** 被拒次数最多的「用户 × 指标」组合。回答「谁最常撞墙」。 */
+            List<Count> topDeniedShapes
     ) {
     }
 
@@ -171,7 +173,8 @@ public final class AuditQuery {
                 outcomeHistogram(where, args),
                 top("reason", where, args, 8),
                 top("user_id", where, args, 8),
-                top("metrics", where, args, 8));
+                top("metrics", where, args, 8),
+                deniedShapes(where, args));
     }
 
     private Map<String, Integer> outcomeHistogram(StringBuilder where, List<Object> args)
@@ -208,6 +211,37 @@ public final class AuditQuery {
                 + " GROUP BY " + column + " ORDER BY COUNT(*) DESC LIMIT ?";
         List<Object> a = new ArrayList<>(args);
         a.add(n);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            bind(ps, a);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Count(rs.getString(1), rs.getInt(2)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 被拒最多的形状：谁 + 什么指标 + 什么原因。
+     *
+     * <p>三个维度合在一起才有用。只看 reason 会得到「FORBIDDEN 最多」——
+     * 那不是信息，那是必然。而「sales 查 revenue 被拒 40 次」指向一件具体的事：
+     * 要么该给他们权限，要么他们不该有这个入口。
+     *
+     * <p>只统计 REJECTED。FAILED 与 COMPILED 都不是权限问题。
+     */
+    private List<Count> deniedShapes(StringBuilder where, List<Object> args)
+            throws SQLException {
+        List<Count> out = new ArrayList<>();
+        // CONCAT 而不是 ||：MySQL 里 || 默认是逻辑或
+        String sql = "SELECT CONCAT(user_id, ' · ', COALESCE(metrics, '(无指标)'),"
+                + " ' · ', COALESCE(reason, '(无原因)')) AS shape, COUNT(*) AS n"
+                + " FROM cairn_audit" + where
+                + " AND outcome = 'REJECTED'"
+                + " GROUP BY shape ORDER BY COUNT(*) DESC LIMIT ?";
+        List<Object> a = new ArrayList<>(args);
+        a.add(10);
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             bind(ps, a);
             try (ResultSet rs = ps.executeQuery()) {

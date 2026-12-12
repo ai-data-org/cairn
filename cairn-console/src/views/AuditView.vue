@@ -245,6 +245,20 @@ onMounted(load)
         </div>
 
         <div class="audit-stat-card">
+          <div class="audit-stat-title">
+            被拒最多的形状
+            <span class="panel-sub">谁 + 什么指标 + 为什么。指向一件具体的事</span>
+          </div>
+          <ul v-if="result.stats.topDeniedShapes?.length" class="top-list">
+            <li v-for="d in result.stats.topDeniedShapes" :key="d.key">
+              <span class="mono top-key">{{ d.key }}</span>
+              <span class="mono top-count">{{ d.count }}</span>
+            </li>
+          </ul>
+          <p v-else class="field-note">这段时间没有被拒的查询。</p>
+        </div>
+
+        <div class="audit-stat-card">
           <div class="audit-stat-title">最常被查的指标</div>
           <ul v-if="result.stats.topMetrics.length" class="top-list">
             <li v-for="m in result.stats.topMetrics" :key="m.key">
@@ -373,22 +387,24 @@ onMounted(load)
 }
 
 /* ── 统计卡：四列，窄屏两列 ── */
+/* 三列。五张卡时是 3 + 2，比 auto-fit 的「4 + 1」好看 ——
+   后者会让最后一张孤零零占满整行，看起来像加载失败。
+   两张卡时它们会各占一格，留白在右边，也不会拉伸变形。 */
 .audit-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 16px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 700px) {
   .audit-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 640px) {
   .audit-stats {
-    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
 }

@@ -426,7 +426,27 @@ export const api = {
    */
   meta: () => http.get<{ dialect: string }>('/meta'),
 
-  listModels: () => http.get<{ models: ModelSummary[] }>('/models'),
+  /**
+   * 列模型。
+   *
+   * 不传分页参数时返回全部（兼容「别处要全部模型」的用法）。
+   * 传了之后 `total` 是**筛选后**的总数，`totalAll` 是全量 ——
+   * 分页条要用前者，统计条要用后者。
+   */
+  listModels: (q?: {
+    keyword?: string
+    status?: 'published' | 'unpublished' | 'pending'
+    page?: number
+    size?: number
+  }) => {
+    const p = new URLSearchParams()
+    if (q?.keyword) p.set('q', q.keyword)
+    if (q?.status) p.set('status', q.status)
+    if (q?.page) p.set('page', String(q.page))
+    if (q?.size) p.set('size', String(q.size))
+    const qs = p.toString()
+    return http.get<ModelListResult>(`/models${qs ? '?' + qs : ''}`)
+  },
 
   createModel: (name: string, description: string) =>
     http.post<{ id: number; name: string }>('/models', { name, description }),
@@ -620,6 +640,35 @@ export const api = {
    */
   publishOntology: (id: number, by: string) =>
     http.post<OntologyVersion & OntologyImpact>(`/ontology-versions/${id}/publish`, { by }),
+
+  // ── 试查 ──
+
+  /**
+   * 用指定身份试查一次。**转发到查询服务**，走真实链路
+   * （权限 → 规划 → 执行 → 审计），所以这次查询会进审计。
+   *
+   * `result.status` 是引擎给的：executed / rejected。
+   * `httpStatus` 是那次转发的状态码 —— 别把它和本请求的 200 混淆。
+   */
+  tryQuery: (body: {
+    user: string
+    roles?: string[]
+    attrs?: Record<string, string>
+    query: Record<string, unknown>
+  }) => http.post<TryResult>('/try', body),
+
+  // ── 跨模型搜索 ──
+
+  /**
+   * 搜已发布模型里的指标 / 表 / 字段。
+   *
+   * 空关键字返回空 —— 那叫浏览，不叫搜索。
+   */
+  searchCatalog: (q: string, kind?: string) => {
+    const p = new URLSearchParams({ q })
+    if (kind) p.set('kind', kind)
+    return http.get<CatalogSearchResult>(`/search?${p.toString()}`)
+  },
 
   // ── 数据源注册 ──
 
@@ -861,6 +910,13 @@ export interface AuditPage {
     topReasons: AuditCount[]
     topUsers: AuditCount[]
     topMetrics: AuditCount[]
+    /**
+     * 被拒最多的「用户 · 指标 · 原因」组合。
+     *
+     * 三个维度合起来才有用：只看 reason 会得到「FORBIDDEN 最多」——
+     * 那不是信息，是必然。而「sales 查 revenue 被拒 40 次」指向一件具体的事。
+     */
+    topDeniedShapes?: AuditCount[]
   }
 }
 
@@ -880,4 +936,76 @@ export interface DataSourceEntry {
   updatedBy: string | null
   /** 那个环境变量现在有没有值。`false` = 现在连不上。 */
   passwordPresent: boolean
+}
+
+
+// ── 跨模型搜索 ──
+
+export interface CatalogHit {
+  kind: 'METRIC' | 'DATASET' | 'FIELD' | 'CONCEPT' | string
+  model: string
+  /** 全名。指标是 model.metric，字段是 dataset.field。 */
+  qualified: string
+  name: string
+  owner?: string
+  description?: string
+  datatype?: string
+}
+
+export interface CatalogSearchResult {
+  keyword?: string
+  hits?: CatalogHit[]
+  scannedModels?: number
+  totalModels?: number
+  truncated?: boolean
+  /** 有模型被跳过时的说明（没有已发布版本）。 */
+  note?: string
+}
+
+
+// ── 试查 ──
+
+export interface TryResult {
+  /** `unavailable` = 配置台没连上查询服务。 */
+  status?: 'unavailable' | string
+  message?: string
+  httpStatus?: number
+  /** 查询服务返回的原始响应体。 */
+  result?: {
+    status?: string
+    reason?: string
+    sql?: string
+    params?: unknown[]
+    columns?: string[]
+    rows?: unknown[][]
+    truncated?: boolean
+    elapsedMs?: number
+    notes?: string[]
+    diagnostics?: Array<{
+      reason: string
+      severity: string
+      message: string
+      related?: string[]
+    }>
+    alternatives?: unknown[]
+  }
+  raw?: string
+  asUser?: string
+  asRoles?: string[]
+}
+
+
+export interface ModelListResult {
+  models: ModelSummary[]
+  /** 筛选后的总数。分页条用它。 */
+  total?: number
+  /** 全量模型数。统计条用它 —— 筛选后的统计没有意义。 */
+  totalAll?: number
+  page?: number
+  size?: number
+  totals?: {
+    published: number
+    unpublished: number
+    pending: number
+  }
 }

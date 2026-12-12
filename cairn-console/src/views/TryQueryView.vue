@@ -1,0 +1,496 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, type ModelSummary, type TryResult } from '../api/admin'
+import { errorMessage } from '../api/http'
+
+/**
+ * 试查：用指定身份跑一次真实查询。
+ *
+ * ## 这一页为什么必须存在
+ *
+ * 配模型时最常问的两个问题是「这个查询能跑吗」与「销售能不能跑这个」。
+ * 此前只能写 curl 打 `/query`，还得自己拼 `X-Cairn-*` 头 ——
+ * 而配模型的人往往不是会写 curl 的人。
+ *
+ * ## 为什么它写审计
+ *
+ * 它**转发到查询服务**，走真实链路（权限 → 规划 → 执行 → 审计）。
+ * 所以试查读的是真数据，也留下了真实的审计痕迹。这是刻意的：
+ * 一个能绕开审计的试查入口，就是一个能绕开审计的数据出口。
+ *
+ * ## 为什么结果原样显示
+ *
+ * 试查的价值在于它**就是**真实结果。所以 SQL、参数、被拒原因、
+ * 返回行都原样给出，不做美化。用户看到什么，业务方就会看到什么。
+ */
+
+const route = useRoute()
+
+const models = ref<ModelSummary[]>([])
+const loadError = ref('')
+
+// ── 身份 ──
+const user = ref('alice')
+const roles = ref('sales')
+const attrs = ref('region=华东')
+
+// ── 查询 ──
+const model = ref('')
+const metrics = ref('')
+const groupBy = ref('')
+const limit = ref<number | ''>('')
+
+const running = ref(false)
+const error = ref('')
+const result = ref<TryResult | null>(null)
+
+const publishedModels = computed(() => models.value.filter((m) => m.published))
+
+/**
+ * 选中模型有哪些指标。
+ *
+ * 不给的话用户得先去模型页抄名字再回来 —— 而这正是试查要省掉的那一步。
+ * 从已发布版本的结构化接口拿（它已经存在，见 modelStructure）。
+ */
+const modelMetrics = ref<Record<string, string[]>>({})
+const selectedMetrics = computed(() => modelMetrics.value[model.value] ?? [])
+
+async function loadModelMetrics(name: string): Promise<void> {
+  if (!name || modelMetrics.value[name]) {
+    return
+  }
+  const summary = models.value.find((m) => m.name === name)
+  if (!summary?.publishedVersionId) {
+    return
+  }
+  try {
+    const s = await api.modelStructure(summary.publishedVersionId)
+    // 指标有两层：顶层指标 + 每张表上的指标。**两层都要** ——
+    // retail 的 revenue 挂在 orders 表上，只看顶层会漏掉它，
+    // 而用户会以为「这个模型没有指标」。
+    const names = [
+      ...s.metrics.map((m) => m.name),
+      ...s.datasets.flatMap((d) => (d.metrics ?? []).map((m) => m.name)),
+    ]
+    modelMetrics.value = {
+      ...modelMetrics.value,
+      [name]: [...new Set(names)].sort(),
+    }
+  } catch {
+    // 拿不到就不提示 —— 这是辅助信息，不该让试查页报错
+  }
+}
+
+watch(model, (name) => void loadModelMetrics(name))
+
+async function loadModels(): Promise<void> {
+  try {
+    models.value = (await api.listModels()).models
+    // 默认选中：URL 里指定的模型，否则第一个已发布的。
+    //
+    // 从模型详情页跳过来时会带 ?model=xxx —— 用户在那个页面上
+    // 想试的显然是那个模型，不是字母序第一个。
+    const fromQuery = route.query.model
+    if (typeof fromQuery === 'string'
+        && publishedModels.value.some((m) => m.name === fromQuery)) {
+      model.value = fromQuery
+      return
+    }
+    const first = publishedModels.value[0]
+    if (first && !model.value) {
+      model.value = first.name
+    }
+    void loadModelMetrics(model.value)
+  } catch (e: unknown) {
+    loadError.value = errorMessage(e)
+  }
+}
+
+/** `k=v` 一行一个。与权限试算同一个格式 —— 两处输入不该有两套规则。 */
+function parseAttrs(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of raw.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    const i = t.indexOf('=')
+    if (i <= 0) continue
+    out[t.slice(0, i).trim()] = t.slice(i + 1).trim()
+  }
+  return out
+}
+
+function splitList(raw: string): string[] {
+  return raw
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+async function run(): Promise<void> {
+  error.value = ''
+  result.value = null
+  if (!model.value) {
+    error.value = '先选一个模型。'
+    return
+  }
+  if (splitList(metrics.value).length === 0) {
+    error.value = '至少填一个指标 —— 这个接口不接受任意 SQL（ADR-0008）。'
+    return
+  }
+
+  const query: Record<string, unknown> = {
+    model: model.value,
+    metrics: splitList(metrics.value),
+  }
+  const by = splitList(groupBy.value)
+  if (by.length > 0) {
+    query.groupBy = by
+  }
+  if (limit.value !== '' && Number(limit.value) > 0) {
+    query.limit = Number(limit.value)
+  }
+
+  running.value = true
+  try {
+    result.value = await api.tryQuery({
+      user: user.value.trim() || 'anonymous',
+      roles: splitList(roles.value),
+      attrs: parseAttrs(attrs.value),
+      query,
+    })
+  } catch (e: unknown) {
+    error.value = errorMessage(e)
+  } finally {
+    running.value = false
+  }
+}
+
+/**
+ * 结果的定性。
+ *
+ * `executed` 是成功；`rejected` 不是错误，是一个**正确的答案** ——
+ * 引擎拒绝了它证明不了的查询。界面不能把两者都涂成红色。
+ */
+const tone = computed(() => {
+  const s = result.value?.result?.status
+  if (s === 'executed') return 'ok'
+  if (s === 'rejected') return 'warn'
+  if (result.value?.status === 'unavailable') return 'muted'
+  return 'danger'
+})
+
+const sqlOpen = ref(true)
+watch(result, () => {
+  sqlOpen.value = true
+})
+
+/** 单元格渲染。null 显示成 —，数字原样。 */
+function cell(v: unknown): string {
+  if (v === null || v === undefined) return '—'
+  return String(v)
+}
+
+onMounted(loadModels)
+</script>
+
+<template>
+  <section>
+    <header class="page-head">
+      <div>
+        <h1 class="page-title">试查</h1>
+        <p class="sub">
+          用<strong>指定身份</strong>跑一次真实查询。它转发到查询服务，走完整链路
+          （权限 → 规划 → 执行 → 审计）—— 所以你看到的结果就是业务方会看到的，
+          这次查询也会<strong>留下审计记录</strong>。
+        </p>
+      </div>
+    </header>
+
+    <p v-if="loadError" class="note note-danger" role="alert">{{ loadError }}</p>
+
+    <div class="try-layout">
+      <!-- 左：身份 + 查询 -->
+      <div class="panel">
+        <h2 class="panel-title">以谁的身份</h2>
+        <div class="form">
+          <div class="two-col">
+            <label class="field">
+              <span class="label">用户</span>
+              <input v-model="user" class="input mono" placeholder="alice" />
+            </label>
+            <label class="field">
+              <span class="label">角色（逗号分隔）</span>
+              <input v-model="roles" class="input mono" placeholder="sales, analyst" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="label">属性（一行一个 k=v）</span>
+            <textarea v-model="attrs" class="input mono" rows="2" spellcheck="false"
+              placeholder="region=华东" />
+            <span class="field-note">
+              行级条件里的 <code class="code-inline">$attr.region</code>
+              就是从这里取的。取不到会被拒绝，不会退化成「看全部」。
+            </span>
+          </label>
+        </div>
+
+        <h2 class="panel-title panel-title-gap">查什么</h2>
+        <div class="form">
+          <label class="field">
+            <span class="label">模型</span>
+            <select v-model="model" class="input">
+              <option v-for="m in publishedModels" :key="m.id" :value="m.name">
+                {{ m.name }}（v{{ m.publishedVersion }}）
+              </option>
+            </select>
+            <span v-if="publishedModels.length === 0" class="field-note">
+              没有已发布的模型 —— 先去「模型」页发布一个。
+            </span>
+          </label>
+          <label class="field">
+            <span class="label">指标（逗号分隔）</span>
+            <input v-model="metrics" class="input mono" placeholder="revenue" />
+            <span v-if="selectedMetrics.length" class="field-note">
+              这个模型的指标：{{ selectedMetrics.join('、') }}
+            </span>
+          </label>
+          <label class="field">
+            <span class="label">维度（可选，逗号分隔）</span>
+            <input v-model="groupBy" class="input mono" placeholder="customers.region" />
+          </label>
+          <label class="field limit-field">
+            <span class="label">行数上限（可选）</span>
+            <input v-model.number="limit" class="input mono" type="number" min="1"
+              placeholder="默认" />
+          </label>
+          <p class="field-note">
+            只接受指标 + 维度 + 筛选。<strong>没有任意 SQL 入口</strong> ——
+            留一个旁路会让基数判定与行级权限同时失效（ADR-0008）。
+          </p>
+        </div>
+
+        <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
+
+        <div class="try-actions">
+          <button class="btn btn-primary" type="button" :disabled="running" @click="run">
+            {{ running ? '执行中…' : '试查' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 右：结果 -->
+      <div class="result-col">
+        <div v-if="!result" class="note result-placeholder">
+          执行一次试查，这里会显示：实际 SQL、绑定参数、返回的行，
+          或者被拒绝的原因与替代方案。
+        </div>
+
+        <template v-else>
+          <!-- 配置台没连上查询服务 -->
+          <div v-if="result.status === 'unavailable'" class="note note-warn">
+            {{ result.message }}
+          </div>
+
+          <template v-else>
+            <div class="result-head" :class="`tone-${tone}`">
+              <span class="tag" :class="{
+                'tag-published': tone === 'ok',
+                'tag-warn': tone === 'warn',
+                'tag-danger': tone === 'danger',
+              }">
+                {{ result.result?.status || 'unknown' }}
+              </span>
+              <span class="result-meta mono">
+                以 {{ result.asUser }}
+                <template v-if="result.asRoles?.length">
+                  （{{ result.asRoles.join(',') }}）
+                </template>
+                的身份 · HTTP {{ result.httpStatus }}
+              </span>
+            </div>
+
+            <!-- 被拒 -->
+            <div v-if="result.result?.status === 'rejected'" class="note note-warn">
+              <p>
+                <strong>{{ result.result.reason }}</strong>
+              </p>
+              <ul v-if="result.result.diagnostics?.length" class="diag-list">
+                <li v-for="d in result.result.diagnostics" :key="d.message">
+                  {{ d.message }}
+                </li>
+              </ul>
+              <p class="field-note">
+                被拒不是错误 —— 是引擎拒绝了一个它证明不了正确的查询。
+                这正是这个系统的承诺。
+              </p>
+            </div>
+
+            <template v-else-if="result.result?.status === 'executed'">
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">实际执行的 SQL</h2>
+                  <span class="panel-sub mono">{{ result.result.elapsedMs }}ms</span>
+                  <button class="btn btn-quiet btn-sm" type="button"
+                    @click="sqlOpen = !sqlOpen">
+                    {{ sqlOpen ? '收起' : '展开' }}
+                  </button>
+                </div>
+                <pre v-if="sqlOpen" class="code-block">{{ result.result.sql }}</pre>
+                <p v-if="result.result.params?.length" class="field-note">
+                  绑定参数：<code class="code-inline mono">{{
+                    JSON.stringify(result.result.params)
+                  }}</code>
+                </p>
+                <p v-if="result.result.notes?.length" class="field-note">
+                  {{ result.result.notes.join(' · ') }}
+                </p>
+              </div>
+
+              <div class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">返回数据</h2>
+                  <span class="panel-sub">
+                    {{ result.result.rows?.length ?? 0 }} 行
+                    <template v-if="result.result.truncated">
+                      · <strong>已截断</strong>
+                    </template>
+                  </span>
+                </div>
+
+                <p v-if="result.result.truncated" class="note note-warn">
+                  结果被行数上限截断。<strong>这不是全部数据</strong> ——
+                  要全量请调高上限或加筛选条件。
+                </p>
+
+                <div v-if="(result.result.rows?.length ?? 0) === 0" class="note">
+                  查询成功，但没有匹配的行。
+                </div>
+
+                <div v-else class="table-wrap">
+                  <table class="data">
+                    <thead>
+                      <tr>
+                        <th v-for="c in result.result.columns" :key="c" class="mono">{{ c }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(row, i) in result.result.rows" :key="i">
+                        <td v-for="(v, j) in row" :key="j" class="mono">{{ cell(v) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </template>
+
+            <!-- 其它（500 / 400） -->
+            <div v-else class="panel">
+              <h2 class="panel-title">结果</h2>
+              <pre class="code-block">{{ JSON.stringify(result.result, null, 2) }}</pre>
+            </div>
+          </template>
+        </template>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.try-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 1000px) {
+  .try-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.panel-title-gap {
+  margin-top: var(--space-5);
+}
+
+.limit-field {
+  max-width: 160px;
+}
+
+.try-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.result-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.result-placeholder {
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+}
+
+.result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface-sunk);
+}
+
+.result-head.tone-ok {
+  border-color: var(--ok);
+}
+
+.result-head.tone-warn {
+  border-color: var(--warn);
+}
+
+.result-head.tone-danger {
+  border-color: var(--danger);
+}
+
+.result-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.panel-head .panel-title {
+  margin: 0;
+}
+
+.panel-head .btn {
+  margin-left: auto;
+}
+
+.diag-list {
+  margin: var(--space-2) 0;
+  padding-left: 1.2em;
+  font-size: var(--text-sm);
+}
+
+.panel .code-block {
+  max-height: 320px;
+  overflow: auto;
+}
+</style>

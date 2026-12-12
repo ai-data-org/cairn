@@ -2168,4 +2168,211 @@ class ModelAdminServerTest {
         }
     }
 
+    @Nested
+    @DisplayName("跨模型搜索：这个指标在哪")
+    class Search {
+
+        private void publish(String name, String doc) throws Exception {
+            post("/admin/models", "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+            var draft = post("/admin/models/" + name + "/versions",
+                    JSON.createObjectNode().put("doc", doc).toString());
+            long id = json(draft).get("id").asLong();
+            post("/admin/versions/" + id + "/publish", "{\"by\":\"t\"}");
+        }
+
+        private static final String A = """
+                version: "0.3.0.dev0"
+                name: a
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                        description: 订单总额
+                    metrics:
+                      - name: revenue
+                        expression: {sql: SUM(amount)}
+                        datatype: Decimal
+                        description: 营收
+                """;
+
+        private static final String B = """
+                version: "0.3.0.dev0"
+                name: b
+                datasets:
+                  - name: bookings
+                    source: dw.bookings
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                    metrics:
+                      - name: booked_revenue
+                        expression: {sql: SUM(x)}
+                        datatype: Decimal
+                        description: 账面营收
+                """;
+
+        @Test
+        @DisplayName("按名字搜，跨模型命中")
+        void byName() throws Exception {
+            publish("a", A);
+            publish("b", B);
+
+            var body = json(get("/admin/search?q=revenue"));
+
+            var hits = body.get("hits");
+            assertThat(hits.toString()).contains("a.revenue").contains("b.booked_revenue");
+        }
+
+        @Test
+        @DisplayName("按业务说明搜 —— 用户记得「算营收的那个」，不记得叫什么")
+        void byDescription() throws Exception {
+            publish("a", A);
+
+            var body = json(get("/admin/search?q=%E8%90%A5%E6%94%B6"));
+
+            assertThat(body.get("hits").toString()).contains("a.revenue");
+        }
+
+        @Test
+        @DisplayName("字段的 qualified 带表名 —— 光一个 amount 在几十个模型里没法定位")
+        void fieldQualifiedByDataset() throws Exception {
+            publish("a", A);
+
+            var body = json(get("/admin/search?q=amount&kind=FIELD"));
+
+            var hit = body.get("hits").get(0);
+            assertThat(hit.get("qualified").asText()).isEqualTo("orders.amount");
+            assertThat(hit.get("owner").asText()).isEqualTo("orders");
+        }
+
+        @Test
+        @DisplayName("草稿不参与 —— 搜到用不了的东西比搜不到更糟")
+        void draftsExcluded() throws Exception {
+            post("/admin/models", "{\"name\":\"d\",\"description\":\"t\"}");
+            post("/admin/models/d/versions", JSON.createObjectNode().put("doc", A).toString());
+
+            var body = json(get("/admin/search?q=revenue"));
+
+            assertThat(body.get("hits")).isEmpty();
+            // 并且要说清楚为什么是空的
+            assertThat(body.get("note").asText()).contains("没有已发布版本");
+        }
+
+        @Test
+        @DisplayName("空关键字返回空 —— 那叫浏览，不叫搜索")
+        void emptyKeyword() throws Exception {
+            publish("a", A);
+
+            var body = json(get("/admin/search?q="));
+
+            assertThat(body.get("hits")).isEmpty();
+            assertThat(body.get("note").asText()).contains("关键字");
+        }
+
+        @Test
+        @DisplayName("kind 过滤只返回那一类")
+        void kindFilter() throws Exception {
+            publish("a", A);
+
+            var metrics = json(get("/admin/search?q=amount&kind=METRIC"));
+            // revenue 的表达式里含 amount，但它的名字与说明都不含 —— 不该命中
+            assertThat(metrics.get("hits")).isEmpty();
+
+            var fields = json(get("/admin/search?q=amount&kind=FIELD"));
+            assertThat(fields.get("hits")).isNotEmpty();
+        }
+
+        @Test
+        @DisplayName("非 GET → 405")
+        void wrongMethod() throws Exception {
+            assertThat(post("/admin/search?q=x", "{}").statusCode()).isEqualTo(405);
+        }
+    }
+
+    @Nested
+    @DisplayName("模型列表：服务端分页与搜索")
+    class ModelPaging {
+
+        private void mk(String name) throws Exception {
+            post("/admin/models", "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+        }
+
+        /**
+         * 建库时会自动建一个 `default` 模型（ensureDefaultModel）。
+         * 断言里要把它算进去 —— 不写死总数，按「建了几个 + 1」算。
+         */
+        private int baseCount() throws Exception {
+            return json(get("/admin/models")).get("models").size();
+        }
+
+        @Test
+        @DisplayName("分页只返回那一页，但统计是全量")
+        void paging() throws Exception {
+            int base = baseCount();
+            mk("aaa");
+            mk("bbb");
+            mk("ccc");
+            int all = base + 3;
+
+            var body = json(get("/admin/models?page=1&size=2"));
+
+            assertThat(body.get("models")).hasSize(2);
+            assertThat(body.get("total").asInt()).isEqualTo(all);
+            // 统计条要的是全量 —— 当前页的统计没有意义
+            assertThat(body.get("totals").get("unpublished").asInt()).isEqualTo(all);
+
+            var p2 = json(get("/admin/models?page=2&size=2"));
+            assertThat(p2.get("total").asInt()).isEqualTo(all);
+            assertThat(p2.get("models")).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("搜索在服务端做 —— 分页之后前端筛选只筛得到当前页")
+        void searchOnServer() throws Exception {
+            mk("retail");
+            mk("finance");
+
+            var body = json(get("/admin/models?q=ret"));
+
+            assertThat(body.get("total").asInt()).isEqualTo(1);
+            assertThat(body.get("models").get(0).get("name").asText()).isEqualTo("retail");
+            // 统计仍然是全量（包含 default）
+            assertThat(body.get("totals").get("unpublished").asInt())
+                    .isGreaterThan(1);
+        }
+
+        @Test
+        @DisplayName("不带分页参数时返回全部 —— 兼容老前端与「别处要全部模型」")
+        void noPagingReturnsAll() throws Exception {
+            mk("a");
+            mk("b");
+
+            var body = json(get("/admin/models"));
+
+            assertThat(body.get("models")).hasSize(baseCount());
+            assertThat(body.has("page")).isFalse();
+        }
+
+        @Test
+        @DisplayName("按状态筛")
+        void byStatus() throws Exception {
+            mk("a");
+            mk("b");
+
+            var body = json(get("/admin/models?status=unpublished"));
+
+            // 新建的都没发布
+            assertThat(body.get("total").asInt()).isGreaterThanOrEqualTo(2);
+            body.get("models").forEach(m ->
+                    assertThat(m.get("published").asBoolean()).isFalse());
+        }
+    }
+
 }

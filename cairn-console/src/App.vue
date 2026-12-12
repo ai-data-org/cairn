@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import CatalogSearch from './components/CatalogSearch.vue'
 
 /**
  * 配置台外壳：左侧固定导航 + 顶部上下文条 + 白色工作区。
@@ -29,6 +30,7 @@ const NAV_GROUPS = [
       { path: '/models', label: '模型', icon: 'cube' },
       { path: '/ontologies', label: '本体', icon: 'tree' },
       { path: '/lineage', label: '血缘', icon: 'link' },
+      { path: '/try', label: '试查', icon: 'play' },
     ],
   },
   {
@@ -140,6 +142,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 <path d="M12 3.5 5 6.5v5.2c0 4 2.9 7.5 7 8.8 4.1-1.3 7-4.8 7-8.8V6.5L12 3.5Z" />
                 <path d="m9.2 11.8 2 2 3.6-3.8" />
               </template>
+              <template v-else-if="item.icon === 'play'">
+                <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+              </template>
               <template v-else-if="item.icon === 'list'">
                 <path d="M8 6.5h11M8 12h11M8 17.5h11" />
                 <circle cx="4.5" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
@@ -179,6 +184,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <span class="topbar-title">{{ sectionLabel }}</span>
 
         <div class="topbar-right">
+          <CatalogSearch />
           <span class="env-chip mono">CONFIG</span>
         </div>
       </header>

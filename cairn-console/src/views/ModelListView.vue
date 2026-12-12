@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, type ModelSummary } from '../api/admin'
 import { errorMessage, ApiError } from '../api/http'
 import Pager from '../components/Pager.vue'
-import { useFilteredList, contains } from '../composables/useFilteredList'
 
 /**
  * 模型列表。
@@ -29,39 +28,45 @@ const status = ref<StatusFilter>('all')
 
 const MODELS_PAGE_SIZE = 10
 
-const { page, filtered, pageCount, visible, pageSize } = useFilteredList(
-  () => models.value,
-  (m) => {
-    if (!contains(m.name, keyword.value) && !contains(m.description, keyword.value)) {
-      return false
-    }
-    switch (status.value) {
-      case 'published':
-        return m.published === true
-      case 'unpublished':
-        return m.published !== true
-      case 'pending':
-        // 「待发布」= 有草稿没发出去。与「未发布」不同：未发布是从没发过，
-        // 待发布是发过、但当前有更新的草稿还没发。
-        return m.draftCount > 0
-      default:
-        return true
-    }
-  },
-  MODELS_PAGE_SIZE,
-)
+/**
+ * 筛选与分页都在**服务端**。
+ *
+ * 前端筛选只能筛「已经拿到的」—— 分页之后已经拿到的只有一页，
+ * 搜「retail」会搜不到第 3 页的模型，而一个只在部分数据上生效的
+ * 搜索比没有搜索更糟。
+ */
+const page = ref(1)
+const total = ref(0)
+const serverTotals = ref<{ published: number; unpublished: number; pending: number } | null>(null)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / MODELS_PAGE_SIZE)))
+const visible = computed(() => models.value)
+const pageSize = MODELS_PAGE_SIZE
 
-/** 汇总数字。统计的是**全部模型**，不是筛选后的 —— 筛选后看统计没有意义。 */
-const stats = computed(() => {
-  const all = models.value
-  return {
-    total: all.length,
-    published: all.filter((m) => m.published).length,
-    unpublished: all.filter((m) => !m.published).length,
-    pending: all.filter((m) => m.draftCount > 0).length,
-    versions: all.reduce((n, m) => n + (m.versionCount ?? 0), 0),
-  }
+/** 统计条的数字来自服务端全量，不是当前页 —— 当前页的统计没有意义。 */
+const stats = computed(() => ({
+  total: serverTotals.value
+    ? serverTotals.value.published + serverTotals.value.unpublished
+    : models.value.length,
+  published: serverTotals.value?.published ?? 0,
+  unpublished: serverTotals.value?.unpublished ?? 0,
+  pending: serverTotals.value?.pending ?? 0,
+}))
+
+/**
+ * 改筛选条件时回到第一页。
+ *
+ * 不回的话，用户在「第 5 页」改关键字会看到空列表 ——
+ * 因为新条件下只有 2 页。
+ */
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch([keyword, status], () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    page.value = 1
+    void load()
+  }, 250)
 })
+watch(page, () => void load())
 
 /** 点统计卡片切换筛选。再点一次同一个卡片 = 取消筛选。 */
 function toggleStatus(s: StatusFilter): void {
@@ -156,7 +161,17 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    models.value = (await api.listModels()).models
+    const r = await api.listModels({
+      keyword: keyword.value.trim() || undefined,
+      status: status.value === 'all' ? undefined : status.value,
+      page: page.value,
+      size: MODELS_PAGE_SIZE,
+    })
+    models.value = r.models
+    total.value = r.total ?? r.models.length
+    if (r.totals) {
+      serverTotals.value = r.totals
+    }
   } catch (e: unknown) {
     error.value = errorMessage(e)
   } finally {
@@ -274,17 +289,17 @@ onMounted(load)
           >
             清空筛选
           </button>
-          <span class="count">{{ filtered.length }} / {{ stats.total }}</span>
+          <span class="count">{{ total }} / {{ stats.total }}</span>
         </div>
       </div>
 
       <!-- 空态要分两种：一条都没有 vs 筛完没结果 -->
-      <div v-if="models.length === 0" class="note list-empty">
+      <div v-if="models.length === 0 && !hasFilter" class="note list-empty">
         <p><strong>还没有模型。</strong></p>
         <p>点右上角「新建模型」开始 —— 一个模型是一份 Ossie 文档。</p>
       </div>
 
-      <div v-else-if="filtered.length === 0" class="note list-empty">
+      <div v-else-if="models.length === 0 && hasFilter" class="note list-empty">
         <p><strong>没有匹配的模型。</strong></p>
         <p>当前条件：{{ filterSummary }}。试试换个关键字，或清空筛选。</p>
         <button class="btn btn-quiet btn-sm" type="button" @click="resetFilters">
@@ -358,10 +373,11 @@ onMounted(load)
         <!-- 始终显示：即使只有一页，"共 N 条"也是有用的信息，
              而且用户不会因为「看不到分页」以为列表是全部。 -->
         <Pager
-          v-model:page="page"
+          :page="page - 1"
           :page-count="pageCount"
-          :total="filtered.length"
+          :total="total"
           :page-size="pageSize"
+          @update:page="(p: number) => (page = p + 1)"
         />
       </div>
     </template>
