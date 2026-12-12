@@ -117,7 +117,7 @@ class CairnMcpProtocolTest {
     }
 
     @Test
-    @DisplayName("握手后能看到全部 5 个工具")
+    @DisplayName("握手后能看到全部 6 个工具")
     void listsTools() {
         client = connect();
 
@@ -126,7 +126,7 @@ class CairnMcpProtocolTest {
         assertThat(tools).extracting(McpSchema.Tool::name)
                 .containsExactlyInAnyOrder(
                         "list_metrics", "describe_metric", "get_dimensions",
-                        "query_metrics", "explain_rejection");
+                        "query_metrics", "join_paths", "explain_rejection");
     }
 
     @Test

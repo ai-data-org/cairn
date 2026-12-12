@@ -288,6 +288,75 @@ class ToolboxTest {
     }
 
     @Nested
+    @DisplayName("joinPaths —— 路径推理")
+    class JoinPaths {
+
+        @Test
+        @DisplayName("两跳安全路径：每一步都是 MANY_TO_ONE")
+        void safePath() {
+            var paths = Toolbox.joinPaths(model, "order_items", "orders", 100);
+
+            assertThat(paths).hasSize(1);
+            var p = paths.get(0);
+            assertThat(p.provenSafe()).isTrue();
+            assertThat(p.steps()).singleElement().satisfies(st -> {
+                assertThat(st.relationship()).isEqualTo("items_to_orders");
+                assertThat(st.expands()).isFalse();
+            });
+        }
+
+        @Test
+        @DisplayName("反向走一对多 → 不安全，并指出是哪一步")
+        void unsafeReverse() {
+            // orders → order_items 是反着走 items_to_orders，基数变成 ONE_TO_MANY
+            var paths = Toolbox.joinPaths(model, "orders", "order_items", 100);
+
+            assertThat(paths).hasSize(1);
+            var p = paths.get(0);
+            assertThat(p.provenSafe()).isFalse();
+            assertThat(p.steps().get(0).expands()).isTrue();
+            assertThat(p.riskNotes())
+                    .as("要说清是哪一步放大、为什么")
+                    .singleElement().satisfies(n -> assertThat(n).contains("ONE_TO_MANY"));
+        }
+
+        @Test
+        @DisplayName("反向边名不带 :reversed 后缀 —— 那个名字在模型里不存在")
+        void stripsReversedSuffix() {
+            var paths = Toolbox.joinPaths(model, "orders", "order_items", 100);
+
+            assertThat(paths.get(0).steps().get(0).relationship())
+                    .as("暴露 :reversed 会让 agent 去改一个写错的名字")
+                    .isEqualTo("items_to_orders");
+        }
+
+        @Test
+        @DisplayName("同一张表 → 零步路径，安全")
+        void sameDataset() {
+            var paths = Toolbox.joinPaths(model, "orders", "orders", 100);
+
+            assertThat(paths).hasSize(1);
+            assertThat(paths.get(0).steps()).isEmpty();
+            assertThat(paths.get(0).provenSafe()).isTrue();
+        }
+
+        @Test
+        @DisplayName("不认识的表 → 空列表（不是异常）")
+        void unknownDataset() {
+            assertThat(Toolbox.joinPaths(model, "orders", "ghost", 100)).isEmpty();
+            assertThat(Toolbox.joinPaths(model, "ghost", "orders", 100)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("路径爆炸时明确报错，而不是悄悄只返回一部分")
+        void tooManyPaths() {
+            assertThatThrownBy(() -> Toolbox.joinPaths(model, "order_items", "orders", 0))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("超过");
+        }
+    }
+
+    @Nested
     @DisplayName("safeDimensionNames")
     class SafeNames {
 

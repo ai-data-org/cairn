@@ -377,4 +377,133 @@ public final class Toolbox {
         }
         return out;
     }
+
+    // ────────────────────────────────────────────────────────
+    // join 路径推理 —— 「从 A 到 B 怎么走，会不会放大」
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 一步 join。
+     *
+     * @param from    起点 dataset
+     * @param to      终点 dataset
+     * @param relationship **模型里声明的**关系名。
+     *                   <p>反向走时，内部边名带 {@code :reversed} 后缀，
+     *                   这里剥掉 —— 那个后缀在模型文件里不存在，
+     *                   暴露给 agent 会让它去改一个写错的名字。
+     * @param cardinality 这条边在**这个方向**上的实际基数
+     * @param expands  这一步会不会让行数变多
+     */
+    public record PathStep(
+            String from,
+            String to,
+            String relationship,
+            String cardinality,
+            boolean expands
+    ) {
+    }
+
+    /**
+     * 一条从 A 到 B 的完整路径。
+     *
+     * @param steps     按顺序的 join
+     * @param provenSafe 每一步都不放大 —— 可以在任何聚合下安全使用
+     * @param riskNotes 会放大的步骤说明。provenSafe=true 时为空
+     */
+    public record JoinPath(
+            List<PathStep> steps,
+            boolean provenSafe,
+            List<String> riskNotes
+    ) {
+        public JoinPath {
+            steps = steps == null ? List.of() : List.copyOf(steps);
+            riskNotes = riskNotes == null ? List.of() : List.copyOf(riskNotes);
+        }
+    }
+
+    /**
+     * 两个 dataset 之间的**所有简单路径**，按安全性排序。
+     *
+     * <h2>为什么不是「给一条最优的」</h2>
+     *
+     * <p>「最优」取决于查询要干什么 —— 一个想按 customers 汇总 orders 的
+     * 查询，和想按 customers 汇总 order_items 的查询，安全路径不一样。
+     * 所以把全部路径连同安全性一起给出，由调用方判断。
+     *
+     * <p>安全路径排在前面：绝大多数调用方只关心「有没有安全的走法」。
+     *
+     * <h2>这是 L2.2 的核心</h2>
+     *
+     * <p>agent 常问「从订单汇总到区域怎么走」，而在此之前 Cairn 只能回答
+     * 「这个概念的子类型有哪些」。路径推理补的是这个缺口。
+     *
+     * <p>但它**与 Dosi 的 {@code concept_paths} 有一处关键差异**：
+     * 那个只讲拓扑（经过哪些概念），这里还回答「会不会放大」——
+     * 那才是 Cairn 关心的。
+     *
+     * @param from 起点。不存在时返回空列表
+     * @param to   终点
+     * @param maxPaths 路径上限。图太大时截断而不是爆炸
+     */
+    public static List<JoinPath> joinPaths(SemanticModel model, String from, String to,
+                                           int maxPaths) {
+        if (model == null || from == null || to == null) {
+            return List.of();
+        }
+        if (model.dataset(from).isEmpty() || model.dataset(to).isEmpty()) {
+            return List.of();
+        }
+        if (from.equals(to)) {
+            // 同一张表：零步路径，不需要 join
+            return List.of(new JoinPath(List.of(), true, List.of()));
+        }
+        List<PathCardinality> raw;
+        try {
+            raw = model.joinGraph().simplePaths(from, to, maxPaths);
+        } catch (IllegalStateException e) {
+            // 路径数超过上限。图太大 —— 明确说，而不是悄悄只返回一部分
+            throw new IllegalArgumentException(
+                    "从 " + from + " 到 " + to + " 的路径超过 " + maxPaths
+                            + " 条，图太大。请先修剪关系，或者指定更近的两个表。", e);
+        }
+
+        List<JoinPath> out = new ArrayList<>();
+        for (PathCardinality pc : raw) {
+            List<PathStep> steps = new ArrayList<>();
+            List<String> notes = new ArrayList<>();
+            for (PathCardinality.Edge e : pc.edges()) {
+                boolean expands = e.effective().mayExpandRows();
+                steps.add(new PathStep(e.from(), e.to(),
+                        stripReversed(e.relationship()),
+                        e.effective().name(), expands));
+                if (expands) {
+                    notes.add(stepRisk(e));
+                }
+            }
+            out.add(new JoinPath(steps, pc.provenNotExpanding(), notes));
+        }
+        // 安全路径排前 —— 大多数调用方只关心这个
+        out.sort(java.util.Comparator.comparing(JoinPath::provenSafe).reversed()
+                .thenComparing(p -> p.steps().size()));
+        return out;
+    }
+
+    /** {@code items_to_orders:reversed} → {@code items_to_orders} */
+    private static String stripReversed(String name) {
+        String suffix = ":reversed";
+        return name.endsWith(suffix)
+                ? name.substring(0, name.length() - suffix.length())
+                : name;
+    }
+
+    /** 一条会放大的边的说明。给 agent 读。 */
+    private static String stepRisk(PathCardinality.Edge e) {
+        String direction = e.relationship().endsWith(":reversed")
+                ? "反向走" : "正向走";
+        return e.from() + " → " + e.to() + "（" + stripReversed(e.relationship())
+                + "，" + direction + "）基数是 " + e.effective().name()
+                + (e.effective() == com.cairn.spec.model.Cardinality.UNKNOWN
+                ? "，模型没声明，无法证明不放大"
+                : "，会让行数变多");
+    }
 }

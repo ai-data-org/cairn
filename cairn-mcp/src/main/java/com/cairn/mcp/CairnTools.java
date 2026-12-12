@@ -230,6 +230,92 @@ public final class CairnTools {
     }
 
     // ────────────────────────────────────────────────────────
+    // join_paths —— 从 A 到 B 怎么走，会不会放大
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 两个 dataset 之间的所有 join 路径，带安全性判定。
+     *
+     * <h2>agent 为什么需要它</h2>
+     *
+     * <p>「按区域汇总订单金额」这种问题，agent 知道两端的名字，
+     * 但不知道中间该接哪张表、几条路径里哪条安全。它现在只能反复试
+     * {@code query_metrics} 撞拒绝 —— 每次都是一次完整的编译。
+     *
+     * <p>给路径之后它一次就能选对。
+     *
+     * <h2>与 Dosi 的 concept_paths 的差异</h2>
+     *
+     * <p>那个只讲拓扑（经过哪些概念）；这里还回答**会不会放大行数** ——
+     * 而后者才是 Cairn 关心的。
+     *
+     * @param from 起点 dataset
+     * @param to   终点 dataset
+     */
+    public Map<String, Object> joinPaths(String from, String to) {
+        Map<String, Object> out = new LinkedHashMap<>();
+
+        // 先确认这两个名字在模型里 —— 说「没有路径」和「没有这张表」
+        // 是两回事，混成一句会让 agent 以为图不够，实际上是名字打错了。
+        if (model.dataset(from).isEmpty()) {
+            return error("unknown_dataset",
+                    "模型里没有 dataset「" + from + "」。可用的是：" + model.datasets().keySet());
+        }
+        if (model.dataset(to).isEmpty()) {
+            return error("unknown_dataset",
+                    "模型里没有 dataset「" + to + "」。可用的是：" + model.datasets().keySet());
+        }
+
+        List<Toolbox.JoinPath> paths;
+        try {
+            paths = Toolbox.joinPaths(model, from, to, 100);
+        } catch (IllegalArgumentException e) {
+            // 路径爆炸：明确说，而不是悄悄只给一部分
+            return error("too_many_paths", e.getMessage());
+        }
+
+        out.put("from", from);
+        out.put("to", to);
+        out.put("pathCount", paths.size());
+
+        if (paths.isEmpty()) {
+            out.put("paths", List.of());
+            out.put("note", "这两张表之间没有关联路径 —— 需要先在模型里声明 relationship。");
+            return out;
+        }
+
+        boolean anySafe = paths.stream().anyMatch(Toolbox.JoinPath::provenSafe);
+        out.put("hasSafePath", anySafe);
+        if (!anySafe) {
+            out.put("note", "**没有任何安全路径** —— 每一跳都会放大行数。"
+                    + "跨这两张表聚合需要分开查。");
+        }
+
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (var p : paths) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("provenSafe", p.provenSafe());
+            List<Map<String, Object>> steps = new ArrayList<>();
+            for (var st : p.steps()) {
+                Map<String, Object> so = new LinkedHashMap<>();
+                so.put("from", st.from());
+                so.put("to", st.to());
+                so.put("relationship", st.relationship());
+                so.put("cardinality", st.cardinality());
+                so.put("expands", st.expands());
+                steps.add(so);
+            }
+            o.put("steps", steps);
+            if (!p.riskNotes().isEmpty()) {
+                o.put("riskNotes", p.riskNotes());
+            }
+            list.add(o);
+        }
+        out.put("paths", list);
+        return out;
+    }
+
+    // ────────────────────────────────────────────────────────
     // explain_rejection —— 解释上一次为什么拒绝
     // ────────────────────────────────────────────────────────
 

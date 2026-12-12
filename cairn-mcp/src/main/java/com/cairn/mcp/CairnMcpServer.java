@@ -175,6 +175,26 @@ public final class CairnMcpServer {
                     return render(jsonMapper, result);
                 }));
 
+        specs.add(tool("join_paths",
+                "两张表之间的所有 join 路径，以及**每一步会不会放大行数**。"
+                        + "回答「从 A 汇总到 B 该怎么走」「有几条路径」「哪条安全」。"
+                        + "provenSafe=true 的路径可以在任何聚合下安全使用；"
+                        + "没有安全路径时说明必须分开查。",
+                objectSchema(Map.of(
+                        "from", Map.of("type", "string",
+                                "description", "起点 dataset 名"),
+                        "to", Map.of("type", "string",
+                                "description", "终点 dataset 名")),
+                        List.of("from", "to")),
+                (exchange, req) -> {
+                    String from = str(req.arguments(), "from");
+                    String to = str(req.arguments(), "to");
+                    if (from == null || from.isBlank() || to == null || to.isBlank()) {
+                        return err(jsonMapper, "需要 from 与 to 两个 dataset 名");
+                    }
+                    return render(jsonMapper, tools.joinPaths(from, to));
+                }));
+
         specs.add(tool("explain_rejection",
                 "解释一次查询为什么会被拒绝。参数与 query_metrics 相同 —— "
                         + "把失败的那次原样传进来。返回原因、可操作的修复建议，"
