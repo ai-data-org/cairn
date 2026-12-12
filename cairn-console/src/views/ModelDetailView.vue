@@ -286,6 +286,14 @@ async function open(id: number): Promise<void> {
     previewResult.value = null
     expandedDataset.value = null
     await loadForm()
+    // 打开版本时就把预览框填上一个真实指标。
+    //
+    // 不填的话「编译」一直是灰的 —— 用户以为按钮坏了，实际上是
+    // 「没填指标」。示例按钮在那儿，但没人愿意先点它才知道能点。
+    // 这里填的是**当前文档里真实存在的指标**，所以一定编译得过。
+    if (!previewMetrics.value.trim()) {
+      fillPreviewSample()
+    }
   } catch (e: unknown) {
     error.value = errorMessage(e)
   }
