@@ -276,6 +276,91 @@ export interface OntologyVersion {
   doc?: string
 }
 
+// ── 血缘（L3.1）──
+
+/**
+ * 血缘里的一个列。
+ *
+ * <p>比裸的 `orders.amount` 多带了类型、描述、概念 —— 界面上不用再
+ * 回模型里翻一遍就能说清「这一列是什么」。
+ */
+export interface LineageColumn {
+  dataset: string
+  field: string
+  expression: string
+  datatype: string
+  description?: string
+  concept?: string
+}
+
+/** 一个指标读了什么。 */
+export interface MetricTrace {
+  metric: string
+  datasets: string[]
+  /** `dataset.field` 形式的扁平列表 */
+  fields: string[]
+  /** 对应的物理表 */
+  physical: string[]
+  /** 与 `fields` 同序的详情 */
+  columns: LineageColumn[]
+}
+
+/**
+ * 一个字段被谁读。
+ *
+ * <p>`noImpact` 为 true 才是「真没人用」。只被 join 用到的字段
+ * `metrics` 为空但 `relationships` 非空 —— 那种**不是**没影响，
+ * 改坏了 join 会静默少行。界面必须把两种情况分开显示。
+ */
+export interface FieldImpact {
+  field: string
+  metrics: string[]
+  relationships: string[]
+  noImpact: boolean
+}
+
+/** 责任模型里的一个字段，带反向依赖。 */
+export interface LineageField extends LineageColumn {
+  isTime: boolean
+  impact: FieldImpact
+}
+
+export interface LineageDataset {
+  name: string
+  source: string
+  columns: LineageField[]
+}
+
+export interface LineageMetric {
+  name: string
+  /** dataset-scoped 时的所属表；model-scoped 为 null */
+  owner: string | null
+  expression: string
+  datatype: string
+  description?: string
+  trace?: MetricTrace
+}
+
+export type LineageLayer = 'PHYSICAL' | 'DATASET' | 'FIELD' | 'METRIC'
+export type LineageEdgeKind = 'SOURCED_FROM' | 'BELONGS_TO' | 'READS' | 'AGGREGATES_OVER'
+
+/**
+ * GET /versions/{id}/lineage 的响应。
+ *
+ * <p>一次返回全图，界面点指标或字段都不用再请求 —— 血缘本来就是
+ * 「看一眼有哪些关系」，拆成 N 次往返只会让页面一卡一卡的。
+ */
+export interface LineageReport {
+  model: string
+  versionStatus: string
+  metrics: LineageMetric[]
+  datasets: LineageDataset[]
+  graph: {
+    nodes: Array<{ id: string; layer: LineageLayer; label: string }>
+    edges: Array<{ from: string; to: string; kind: LineageEdgeKind }>
+  }
+}
+
 export const api = {
   /**
    * 服务端自身信息。
@@ -331,6 +416,32 @@ export const api = {
 
   preview: (id: number, metrics: string[], groupBy: string[], dialect: string) =>
     http.post<PreviewResult>(`/versions/${id}/preview`, { metrics, groupBy, dialect }),
+
+  /**
+   * 血缘（L3.1）。草稿与已发布版本都能查 ——
+   * 「改这个会影响谁」在编辑时最需要，等发布完再问就晚了。
+   */
+  lineage: (id: number) => http.get<LineageReport>(`/versions/${id}/lineage`),
+
+  /**
+   * 按模型名看血缘：取**已发布**版本（没有已发布就取最新草稿）。
+   *
+   * <p>为什么不直接让用户选版本：从模型列表点「血缘」时用户问的是
+   * 「这个模型现在的血缘是什么」，不是「v3 的血缘是什么」。
+   * 要看草稿的血缘，从模型详情页进去。
+   */
+  lineageVersionByName: async (modelName: string): Promise<LineageReport> => {
+    const { versions } = await api.listVersions(modelName)
+    if (versions.length === 0) {
+      throw new Error(`模型「${modelName}」还没有任何版本`)
+    }
+    // 优先级与模型详情页一致：已发布 > 草稿 > 最新归档
+    const target =
+      versions.find((v) => v.status === 'PUBLISHED') ??
+      versions.find((v) => v.status === 'DRAFT') ??
+      versions.reduce((a, b) => (a.versionNo > b.versionNo ? a : b))
+    return api.lineage(target.id)
+  },
 
   // ── 本体（ADR-0014）──
 

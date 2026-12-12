@@ -658,10 +658,16 @@ watch(() => current.value?.id, () => {
         <p class="crumb"><RouterLink to="/models">模型</RouterLink> / {{ name }}</p>
         <h1 class="page-title mono">{{ name }}</h1>
       </div>
-      <label class="actor field">
-        <span class="label">操作人</span>
-        <input v-model="actor" class="input" aria-label="操作人" />
-      </label>
+      <div class="head-actions">
+        <!-- 血缘独立一页：它答「改这个会影响谁」，是编辑时最常问的另一个问题 -->
+        <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${name}/lineage`">
+          血缘
+        </RouterLink>
+        <label class="actor field">
+          <span class="label">操作人</span>
+          <input v-model="actor" class="input" aria-label="操作人" />
+        </label>
+      </div>
     </header>
 
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>

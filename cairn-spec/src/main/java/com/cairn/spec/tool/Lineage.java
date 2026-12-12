@@ -97,6 +97,30 @@ public final class Lineage {
     }
 
     /**
+     * 血缘里的一个列，带上展示需要的信息。
+     *
+     * <p>{@link Trace#fields()} 只给名字（{@code orders.amount}），
+     * 对人来说不够 —— 看到「amount」还得回模型里翻它是什么类型、
+     * 什么意思。这里把那些一并带出来，免得界面自己再查一遍模型。
+     *
+     * @param dataset    所属 dataset
+     * @param field      字段名
+     * @param expression 字段表达式（通常就是物理列名）
+     * @param datatype   逻辑类型
+     * @param description 业务含义，可能为 null
+     * @param concept    概念归属，可能为 null
+     */
+    public record Column(
+            String dataset,
+            String field,
+            String expression,
+            String datatype,
+            String description,
+            String concept
+    ) {
+    }
+
+    /**
      * 一个指标的血缘。
      *
      * @param metric     指标名
@@ -104,19 +128,28 @@ public final class Lineage {
      * @param fields     它读了哪些字段（dataset.field）
      * @param physical   这些 dataset 对应哪些物理表
      * @param derived    它依赖的其它指标（目前恒为空 —— 见类注释的「已知限制」）
+     * @param columns    与 {@code fields} 同序的详细列信息，供界面展示
      */
     public record Trace(
             String metric,
             List<String> datasets,
             List<String> fields,
             List<String> physical,
-            List<String> derived
+            List<String> derived,
+            List<Column> columns
     ) {
         public Trace {
             datasets = datasets == null ? List.of() : List.copyOf(datasets);
             fields = fields == null ? List.of() : List.copyOf(fields);
             physical = physical == null ? List.of() : List.copyOf(physical);
             derived = derived == null ? List.of() : List.copyOf(derived);
+            columns = columns == null ? List.of() : List.copyOf(columns);
+        }
+
+        /** 兼容构造器：只要名字不要详情。 */
+        public Trace(String metric, List<String> datasets, List<String> fields,
+                     List<String> physical, List<String> derived) {
+            this(metric, datasets, fields, physical, derived, List.of());
         }
     }
 
@@ -136,6 +169,7 @@ public final class Lineage {
         Set<String> datasets = new LinkedHashSet<>();
         Set<String> fields = new LinkedHashSet<>();
         Set<String> physical = new LinkedHashSet<>();
+        List<Column> columns = new ArrayList<>();
 
         // dataset-scoped：owner 就是它读的表
         if (m.isDatasetScoped()) {
@@ -157,10 +191,17 @@ public final class Lineage {
                     m.expression(), ds.name(), known);
             for (String f : used) {
                 fields.add(ds.name() + "." + f);
+                Field fd = ds.field(f);
+                // fd 理论上不会为 null —— referencedFields 只返回模型里真实存在的名字。
+                // 但血缘不该因为一个假设而崩，缺就少一行详情。
+                if (fd != null) {
+                    columns.add(new Column(ds.name(), fd.name(), fd.expression(),
+                            fd.datatype().name(), fd.description(), fd.concept()));
+                }
             }
         }
         return new Trace(m.name(), List.copyOf(datasets), List.copyOf(fields),
-                List.copyOf(physical), List.of());
+                List.copyOf(physical), List.of(), List.copyOf(columns));
     }
 
     // ────────────────────────────────────────────────────────

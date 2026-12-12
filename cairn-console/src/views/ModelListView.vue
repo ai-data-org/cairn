@@ -336,6 +336,14 @@ onMounted(load)
                   <RouterLink class="btn btn-quiet btn-sm" :to="`/models/${m.name}`">
                     打开
                   </RouterLink>
+                  <RouterLink
+                    v-if="m.published"
+                    class="btn btn-quiet btn-sm"
+                    :to="`/models/${m.name}/lineage`"
+                    title="指标读了哪些列、改一个列会影响谁"
+                  >
+                    血缘
+                  </RouterLink>
                   <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
                     :disabled="deleting === m.name"
                     @click="askDelete(m)">

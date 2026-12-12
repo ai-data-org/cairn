@@ -337,6 +337,14 @@ select.input {
   line-height: 1.65;
 }
 
+/* 页头右侧的一组动作（血缘入口 + 操作人）。让两者底边对齐 ——
+ * page-head 是 align-items: flex-end，散着放会错位。 */
+.head-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
 /* 面包屑：详情页的返回路径 */
 .crumb {
   margin-bottom: var(--space-1);

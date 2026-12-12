@@ -1404,4 +1404,165 @@ class ModelAdminServerTest {
                     .isEqualTo(405);
         }
     }
+    @Nested
+    @DisplayName("血缘：指标读什么、字段被谁读")
+    class LineageEndpoints {
+
+        private static final String LINEAGE_MODEL = """
+                version: "0.3.0.dev0"
+                name: lin
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [order_id]
+                    fields:
+                      - name: order_id
+                        expression: {sql: order_id}
+                      - name: customer_id
+                        expression: {sql: customer_id}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                        description: 订单总额
+                    metrics:
+                      - name: revenue
+                        expression: {sql: SUM(amount)}
+                        datatype: Decimal
+                        description: 营收
+                  - name: customers
+                    source: dw.customers
+                    primary_key: [customer_id]
+                    fields:
+                      - name: customer_id
+                        expression: {sql: customer_id}
+                      - name: region
+                        expression: {sql: region}
+                        datatype: String
+                relationships:
+                  - name: orders_to_customers
+                    from: orders
+                    to: customers
+                    from_columns: [customer_id]
+                    to_columns: [customer_id]
+                    cardinality: MANY_TO_ONE
+                """;
+
+        /** 建一个内容为 LINEAGE_MODEL 的草稿，返回版本 id。 */
+        private long lineageDraft() throws Exception {
+            var created = post("/admin/models",
+                    "{\"name\":\"lin\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).isEqualTo(201);
+            var seed = JSON.createObjectNode().put("doc", LINEAGE_MODEL);
+            var r = post("/admin/models/lin/versions", seed.toString());
+            assertThat(r.statusCode()).as("建草稿失败：%s", r.body()).isEqualTo(201);
+            return json(r).get("id").asLong();
+        }
+
+        @Test
+        @DisplayName("全图：指标带血缘，字段带反向影响，四层图都在")
+        void fullGraph() throws Exception {
+            long vid = lineageDraft();
+
+            var body = json(get("/admin/versions/" + vid + "/lineage"));
+
+            assertThat(body.get("model").asText()).isEqualTo("lin");
+            var metric = body.get("metrics").get(0);
+            assertThat(metric.get("name").asText()).isEqualTo("revenue");
+            assertThat(metric.get("trace").get("fields").toString()).contains("orders.amount");
+            assertThat(metric.get("trace").get("physical").toString()).contains("dw.orders");
+
+            // 列详情必须带类型与描述 —— 界面上不看名字就知道这是什么
+            var col = metric.get("trace").get("columns").get(0);
+            assertThat(col.get("datatype").asText()).isEqualTo("DECIMAL");
+            assertThat(col.get("description").asText()).isEqualTo("订单总额");
+
+            // 字段的反向影响
+            var orders = body.get("datasets").get(0);
+            assertThat(orders.get("name").asText()).isEqualTo("orders");
+            var amountField = orders.get("columns").get(2);
+            assertThat(amountField.get("field").asText()).isEqualTo("amount");
+            assertThat(amountField.get("impact").get("metrics").toString()).contains("revenue");
+
+            // 四层图
+            assertThat(body.get("graph").get("nodes")).isNotEmpty();
+            assertThat(body.get("graph").get("edges")).isNotEmpty();
+        }
+
+        @Test
+        @DisplayName("?metric=X 只回这一个指标的血缘")
+        void singleMetric() throws Exception {
+            long vid = lineageDraft();
+
+            var body = json(get("/admin/versions/" + vid + "/lineage?metric=revenue"));
+
+            assertThat(body.get("trace").get("metric").asText()).isEqualTo("revenue");
+            assertThat(body.has("metrics"))
+                    .as("单点查询不该把全图也塞进来").isFalse();
+        }
+
+        @Test
+        @DisplayName("未知指标 → 404，并列出可用的 —— 空结果会被当成「不依赖任何东西」")
+        void unknownMetric() throws Exception {
+            long vid = lineageDraft();
+
+            var r = get("/admin/versions/" + vid + "/lineage?metric=ghost");
+
+            assertThat(r.statusCode()).isEqualTo(404);
+            assertThat(json(r).get("code").asText()).isEqualTo("unknown_metric");
+            assertThat(json(r).get("details").get("available").toString())
+                    .contains("revenue");
+        }
+
+        @Test
+        @DisplayName("?field=Y 回反向影响；只用于 join 的字段要报关系")
+        void singleField() throws Exception {
+            long vid = lineageDraft();
+
+            // customer_id 不在任何指标表达式里，但它是 join 键
+            var body = json(get("/admin/versions/" + vid + "/lineage?field=orders.customer_id"));
+
+            assertThat(body.get("impact").get("metrics")).isEmpty();
+            assertThat(body.get("impact").get("relationships").toString())
+                    .contains("orders_to_customers");
+            assertThat(body.get("impact").get("noImpact").asBoolean())
+                    .as("用在 join 里的字段改了会影响查询，不能说「没影响」")
+                    .isFalse();
+        }
+
+        @Test
+        @DisplayName("版本不存在 → 404")
+        void unknownVersion() throws Exception {
+            assertThat(get("/admin/versions/99999/lineage").statusCode()).isEqualTo(404);
+        }
+
+        @Test
+        @DisplayName("文档解析不了 → 400 并说明原因，不是 500")
+        void badDoc() throws Exception {
+            // 建草稿时后端就校验文档，坏文档进不了库。要验血缘端点自己
+            // 的 400 分支，只能绕过接口直接写一条坏 doc —— 这模拟的是
+            // 「库里的文档被手改坏了」，真实会发生。
+            var created = post("/admin/models",
+                    "{\"name\":\"badlin\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).isEqualTo(201);
+            long modelId = json(created).get("id").asLong();
+            var v = store.createDraft(modelId, MODEL, "t");
+            conn.createStatement().executeUpdate(
+                    "UPDATE cairn_model_version SET doc = 'datasets: nope' WHERE id = " + v.id());
+
+            var res = get("/admin/versions/" + v.id() + "/lineage");
+
+            assertThat(res.statusCode()).isEqualTo(400);
+            assertThat(json(res).get("code").asText()).isEqualTo("bad_doc");
+        }
+
+        @Test
+        @DisplayName("非 GET → 405")
+        void wrongMethod() throws Exception {
+            long vid = lineageDraft();
+
+            assertThat(post("/admin/versions/" + vid + "/lineage", "{}").statusCode())
+                    .isEqualTo(405);
+        }
+    }
+
 }

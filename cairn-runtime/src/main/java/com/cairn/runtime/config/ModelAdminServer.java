@@ -36,6 +36,7 @@ import java.util.concurrent.Executors;
  *   POST /admin/versions/{id}/publish        发布
  *   POST /admin/versions/{id}/lint           体检（不发布）
  *   POST /admin/versions/{id}/preview        预览：编译成 SQL，**不执行**
+ *   GET  /admin/versions/{id}/lineage        血缘（L3.1）：指标读什么、字段被谁读
  * </pre>
  *
  * <h2>为什么预览不执行</h2>
@@ -420,6 +421,9 @@ public final class ModelAdminServer {
                 case "concepts" -> editConcepts(ex, id);
                 // 结构化读写（表单模式，ADR-0021）
                 case "structure" -> modelStructure(ex, id);
+                // 血缘（L3.1）。只读，草稿与已发布版本都能看 ——
+                // 「改了会影响谁」在**编辑时**最需要，等发布完再问就晚了
+                case "lineage" -> lineage(ex, id);
                 default -> respond(ex, 404, error("not_found", "未知操作：" + action, java.util.Map.<String, Object>of()));
             }
             return;
@@ -1769,6 +1773,200 @@ public final class ModelAdminServer {
         out.put("draft", true);
         out.put("note", "草稿预览：只有 SQL，不执行、不返回数据（ADR-0010）");
         respond(ex, 200, out);
+    }
+
+    /**
+     * 血缘：这个模型里每个指标读了什么，每个字段被谁读。
+     *
+     * <h2>一次返回全图，而不是按指标查</h2>
+     *
+     * <p>界面上要能「点一个指标看它的来源，点一个字段看谁用它」。
+     * 如果两边各发一次请求，用户点来点去就是 N 次往返；
+     * 而一个模型的指标与字段数是几十到几百，整份算出来的 JSON 也只有几十 KB。
+     *
+     * <p>{@code ?metric=X} 与 {@code ?field=Y} 仍然支持 —— MCP 侧
+     * 走的是单点查询，两边共用这套实现。
+     *
+     * <h2>为什么不复用 MCP 的 CairnTools</h2>
+     *
+     * <p>{@code CairnTools} 的输出是给 agent 读的（小写驼峰、带下一步建议、
+     * 把「谁能修」翻成人话）。这里要的是**给界面渲染的完整数据**，
+     * 形状不一样。共用底层 {@link com.cairn.spec.tool.Lineage}，
+     * 而不是共用序列化 —— 层的边界在这里。
+     */
+    private void lineage(HttpExchange ex, long id) throws IOException, SQLException {
+        var v = store.byId(id).orElse(null);
+        if (v == null) {
+            respond(ex, 404, error("not_found", "版本不存在", java.util.Map.of()));
+            return;
+        }
+        if (!"GET".equals(ex.getRequestMethod())) {
+            respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            return;
+        }
+
+        com.cairn.spec.model.SemanticModel model;
+        try {
+            model = ModelStore.validate(v.doc());
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, error("bad_doc",
+                    "这份文档解析不了，算不出血缘：" + e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        var query = queryParams(ex);
+        String oneMetric = query.getOrDefault("metric", null);
+        String oneField = query.getOrDefault("field", null);
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("model", model.name());
+        out.put("versionStatus", v.status().name());
+
+        // 单指标：只回这一个的血缘。指标不存在时报错 ——
+        // 回空对象会让界面显示「这个指标不读任何东西」，那是假话
+        if (oneMetric != null && !oneMetric.isBlank()) {
+            com.cairn.spec.tool.Lineage.Trace t;
+            try {
+                t = com.cairn.spec.tool.Lineage.lineageOf(model, oneMetric);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 404, error("unknown_metric", e.getMessage(),
+                        java.util.Map.of("available", model.metrics().keySet())));
+                return;
+            }
+            out.set("trace", traceJson(t));
+            respond(ex, 200, out);
+            return;
+        }
+
+        // 单字段：反向影响
+        if (oneField != null && !oneField.isBlank()) {
+            out.set("impact", impactJson(
+                    com.cairn.spec.tool.Lineage.impactOfField(model, oneField)));
+            respond(ex, 200, out);
+            return;
+        }
+
+        // 全图
+        ArrayNode metrics = out.putArray("metrics");
+        for (var m : model.metrics().values()) {
+            ObjectNode n = metrics.addObject();
+            n.put("name", m.name());
+            n.put("owner", m.owner());
+            n.put("expression", m.expression());
+            n.put("datatype", m.datatype().name());
+            if (m.description() != null) {
+                n.put("description", m.description());
+            }
+            // 每个指标读的列 —— 界面上展开指标就能直接看到，不用再查
+            try {
+                n.set("trace", traceJson(
+                        com.cairn.spec.tool.Lineage.lineageOf(model, m.name())));
+            } catch (IllegalArgumentException e) {
+                // 理论上不会发生（m 就来自 model.metrics()）。
+                // 真发生也不该让整个页面失败 —— 少一个指标的详情而已。
+                log.warn("指标「{}」血缘算不出来：{}", m.name(), e.getMessage());
+            }
+        }
+
+        ArrayNode datasets = out.putArray("datasets");
+        for (var ds : model.datasets().values()) {
+            ObjectNode n = datasets.addObject();
+            n.put("name", ds.name());
+            n.put("source", ds.source());
+            ArrayNode cols = n.putArray("columns");
+            for (var f : ds.fields()) {
+                ObjectNode c = cols.addObject();
+                c.put("dataset", ds.name());
+                c.put("field", f.name());
+                c.put("expression", f.expression());
+                c.put("datatype", f.datatype().name());
+                c.put("isTime", f.isTime());
+                if (f.description() != null) {
+                    c.put("description", f.description());
+                }
+                if (f.concept() != null) {
+                    c.put("concept", f.concept());
+                }
+                // 每个字段的依赖 —— 界面点字段就展开，不用再请求
+                c.set("impact", impactJson(
+                        com.cairn.spec.tool.Lineage.impactOfField(model, ds.name() + "." + f.name())));
+            }
+        }
+
+        // 四层图（物理表 → dataset → 字段 → 指标）。画图用
+        var g = com.cairn.spec.tool.Lineage.graph(model);
+        ObjectNode graph = out.putObject("graph");
+        ArrayNode nodes = graph.putArray("nodes");
+        for (var n : g.nodes()) {
+            ObjectNode x = nodes.addObject();
+            x.put("id", n.id());
+            x.put("layer", n.layer().name());
+            x.put("label", n.label());
+        }
+        ArrayNode edges = graph.putArray("edges");
+        for (var e : g.edges()) {
+            ObjectNode x = edges.addObject();
+            x.put("from", e.from());
+            x.put("to", e.to());
+            x.put("kind", e.kind().name());
+        }
+
+        respond(ex, 200, out);
+    }
+
+    private ObjectNode traceJson(com.cairn.spec.tool.Lineage.Trace t) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("metric", t.metric());
+        ArrayNode ds = o.putArray("datasets");
+        t.datasets().forEach(ds::add);
+        ArrayNode fields = o.putArray("fields");
+        t.fields().forEach(fields::add);
+        ArrayNode physical = o.putArray("physical");
+        t.physical().forEach(physical::add);
+        ArrayNode cols = o.putArray("columns");
+        for (var c : t.columns()) {
+            ObjectNode x = cols.addObject();
+            x.put("dataset", c.dataset());
+            x.put("field", c.field());
+            x.put("expression", c.expression());
+            x.put("datatype", c.datatype());
+            if (c.description() != null) {
+                x.put("description", c.description());
+            }
+            if (c.concept() != null) {
+                x.put("concept", c.concept());
+            }
+        }
+        return o;
+    }
+
+    private ObjectNode impactJson(com.cairn.spec.tool.Lineage.FieldImpact i) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("field", i.field());
+        ArrayNode metrics = o.putArray("metrics");
+        i.metrics().forEach(metrics::add);
+        ArrayNode rels = o.putArray("relationships");
+        i.relationships().forEach(rels::add);
+        // 界面要区分「真没人用」与「只被 join 用」—— 后者改坏了会让
+        // join 静默少行，不是「没影响」
+        o.put("noImpact", i.noImpact());
+        return o;
+    }
+
+    /** 解析 query string。值不做 URL 解码 —— 调用方传的是模型里的标识符。 */
+    private static java.util.Map<String, String> queryParams(HttpExchange ex) {
+        String q = ex.getRequestURI().getRawQuery();
+        if (q == null || q.isBlank()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (String pair : q.split("&")) {
+            int i = pair.indexOf('=');
+            if (i > 0) {
+                out.put(pair.substring(0, i), pair.substring(i + 1));
+            }
+        }
+        return out;
     }
 
     // ────────────────────────────────────────────────────────
