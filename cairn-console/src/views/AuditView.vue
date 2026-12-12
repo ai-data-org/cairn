@@ -502,10 +502,41 @@ onMounted(load)
   overflow: auto;
 }
 
+/* 手机上筛选行改成两列网格。
+   原来是 flex 一行塞四个控件：搜索框占满一行后，剩下的用户框、两个下拉、
+   清空按钮平分 321px —— 用户框只剩 71px（placeholder 一个字都看不见），
+   两个下拉各 89px，「全部结论」被截成「全部结」。
+   截断的筛选控件读不出当前选了什么，等于筛选条件不可见。 */
 @media (max-width: 640px) {
+  .toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+  }
+
+  .search,
+  .audit-user {
+    grid-column: 1 / -1;
+  }
+
   .audit-user {
     width: 100%;
-    flex: 1;
+    flex: none;
+  }
+
+  .toolbar .select,
+  .toolbar .range {
+    width: 100%;
+    min-width: 0;
+    flex: none;
+  }
+
+  /* 清空按钮独占一行、靠右 —— 它作用于上面所有筛选条件，
+     靠右与「重置」的常规位置一致，也不会和下拉抢宽度。 */
+  .reset {
+    grid-column: 1 / -1;
+    justify-self: end;
+    padding: 0 4px;
   }
 }
 </style>

@@ -767,6 +767,31 @@ td .tag + .tag {
   .data tbody tr:hover td {
     background: transparent;
   }
+
+  /*
+   * 结果表（`.data-rows`）：列由查询决定，数量与名字都不固定。
+   * 上面那套「首列当标题、末列当操作」对它不成立 —— 首列也是数据，
+   * 末列也不是按钮。这里每一格都保留列名，全部走「左名右值」。
+   */
+  .data-rows td:first-child,
+  .data-rows td:last-child {
+    display: flex;
+    padding: 0.32rem 0.9rem;
+    border-top: none;
+    margin-top: 0;
+    text-align: right;
+  }
+
+  .data-rows td:first-child::before,
+  .data-rows td:last-child::before {
+    display: block;
+  }
+
+  /* 单列结果（如 COUNT(*)）：一行就是一张只有一条属性的卡，
+     上下留白收紧一点，免得卡片高得像出错了 */
+  .data-rows tr > td:only-child {
+    padding: 0.5rem 0.9rem;
+  }
 }
 
 /* ── 行内操作：文字按钮，不是描边方块 ── */
@@ -1289,8 +1314,12 @@ td .tag + .tag {
     background-color var(--duration-fast) var(--ease-out);
 }
 
+/* 可点的统计卡要保留 .stat 的 1px 描边。
+   早先这里写了 border: none 想把浏览器的按钮边框去掉，但它同时把
+   .stat 的描边也干掉了 —— 结果是「选中的那张有底色、其余三张裸奔」，
+   看起来像三张卡加载失败。hover 的 border-color 也因此一直没生效。 */
 button.stat {
-  border: none;
+  border: 1px solid var(--line);
   font-family: inherit;
   text-align: left;
   cursor: pointer;

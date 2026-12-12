@@ -250,7 +250,15 @@ onMounted(loadModels)
           </label>
           <label class="field">
             <span class="label">指标（逗号分隔）</span>
-            <input v-model="metrics" class="input mono" placeholder="revenue" />
+            <!-- placeholder 跟着模型走：finance 只有 booked_revenue，
+                 写死 "revenue" 会让人照着输入一个不存在的指标。 -->
+            <input
+              v-model="metrics"
+              class="input mono"
+              :placeholder="selectedMetrics.includes('revenue')
+                ? 'revenue'
+                : (selectedMetrics[0] ?? 'revenue')"
+            />
             <span v-if="selectedMetrics.length" class="field-note">
               这个模型的指标：{{ selectedMetrics.join('、') }}
             </span>
@@ -367,8 +375,14 @@ onMounted(loadModels)
                   查询成功，但没有匹配的行。
                 </div>
 
+                <!--
+                  `data-rows` 关掉卡片模式的「首列当标题、末列当操作」规则：
+                  这张表的列是查询结果，名字与数量都不固定 —— 没有哪一列
+                  天然是标题，也没有操作列。手机上每一格都要带上列名，
+                  否则只剩「华东」「1620」两行数字，读不出哪列是哪列。
+                -->
                 <div v-else class="table-wrap">
-                  <table class="data">
+                  <table class="data data-rows">
                     <thead>
                       <tr>
                         <th v-for="c in result.result.columns" :key="c" class="mono">{{ c }}</th>
@@ -376,7 +390,12 @@ onMounted(loadModels)
                     </thead>
                     <tbody>
                       <tr v-for="(row, i) in result.result.rows" :key="i">
-                        <td v-for="(v, j) in row" :key="j" class="mono">{{ cell(v) }}</td>
+                        <td
+                          v-for="(v, j) in row"
+                          :key="j"
+                          class="mono"
+                          :data-label="result.result.columns?.[j]"
+                        >{{ cell(v) }}</td>
                       </tr>
                     </tbody>
                   </table>
