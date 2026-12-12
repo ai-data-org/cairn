@@ -17,6 +17,20 @@ export interface ModelSummary {
   lastUpdatedBy?: string
 }
 
+/**
+ * 发布时表存在性校验的结果。
+ *
+ * `skipped=true` 表示没验（没有业务库或连不上）——
+ * **这跟「验过且通过」是两回事**，前端不能混成一句「已校验」。
+ */
+export interface PublishCheck {
+  tableCheck?: {
+    skipped: boolean
+    reason?: string
+    checkedDatasets?: number
+  }
+}
+
 /** 一个模型版本。 */
 export interface ModelVersion {
   id: number
@@ -301,8 +315,14 @@ export const api = {
   updateDraft: (id: number, doc: string, rev: number, by: string) =>
     http.put<ModelVersion>(`/versions/${id}`, { doc, rev, by }),
 
+  /**
+   * 发布。
+   *
+   * 响应里的 `tableCheck` 说明**发布前有没有真的校验表存在**：
+   * 没配业务库时 `skipped=true` —— 那时不能跟用户说「已校验」。
+   */
   publish: (id: number, by: string, note: string) =>
-    http.post<ModelVersion>(`/versions/${id}/publish`, { by, note }),
+    http.post<ModelVersion & PublishCheck>(`/versions/${id}/publish`, { by, note }),
 
   lint: (id: number) => http.post<LintResult>(`/versions/${id}/lint`),
 

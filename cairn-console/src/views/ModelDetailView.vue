@@ -475,11 +475,17 @@ async function save(): Promise<void> {
 function initialModelDoc(): string {
   if (current.value?.doc) return current.value.doc
   if (doc.value.trim()) return doc.value
+  // 模板刻意带行内注释：**发布时会校验表是否存在**（见 TableExistenceCheck），
+  // 而 source 写的是占位符。不提示的话新用户第一次发布会撞
+  // missing_table，虽然提示是对的，但那是「一上来就被拒」的观感。
   return `version: "0.3.0.dev0"
 name: ${props.name}
 description: 把下面的示例换成你的表与指标
+
 datasets:
   - name: orders
+    # ↓ 必须改成你的真实表。发布时会查这个表存不存在，
+    #   不改的话发布会被拒（missing_table）。
     source: your_schema.orders
     primary_key: [order_id]
     fields:
@@ -572,7 +578,7 @@ async function doPublish(): Promise<void> {
     publishNote.value = ''
     await load()
     // 校验可能被跳过（没配业务库）—— 那要告诉用户「没验」，不能让他以为验过了
-    const tc = (r as { tableCheck?: { skipped: boolean; reason?: string } }).tableCheck
+    const tc = r.tableCheck
     if (tc?.skipped) {
       saveOk.value = '已发布，但**没有**校验表是否存在（' + (tc.reason ?? '')
         + '）。发布后请自己确认 source 指向的表真实存在。'
