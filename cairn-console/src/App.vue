@@ -20,6 +20,7 @@ const route = useRoute()
 const NAV = [
   { path: '/models', label: '模型' },
   { path: '/ontologies', label: '本体' },
+  { path: '/lineage', label: '血缘' },
 ]
 
 /**

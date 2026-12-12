@@ -359,6 +359,61 @@ export interface LineageReport {
     nodes: Array<{ id: string; layer: LineageLayer; label: string }>
     edges: Array<{ from: string; to: string; kind: LineageEdgeKind }>
   }
+  /**
+   * 这个模型跟**别的已发布模型**的牵连。
+   *
+   * 只有已发布版本才有 —— 草稿还没生效，把它算进来会让人以为
+   * 改草稿会波及别的模型。缺省表示「没有」或「这个版本不是已发布」。
+   */
+  externalLinks?: Array<{
+    kind: CrossModelLink['kind']
+    key: string
+    otherModel: string
+    myRefs: string[]
+    otherRefs: string[]
+    weak: boolean
+  }>
+  /** 跨模型部分算不出来时的原因。单模型血缘仍然可用。 */
+  externalLinksError?: string
+}
+
+/**
+ * 跨模型血缘里的一条连接。
+ *
+ * `weak=true` 表示**只是字段同名** —— 同名不代表同一列，可能是巧合。
+ * 界面必须降低它的视觉权重：把它当强依赖会让人去做无谓的联动回归。
+ */
+export interface CrossModelLink {
+  kind: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'
+  /** 连接点的名字：物理表全名 / 概念名 / dataset.field */
+  key: string
+  aModel: string
+  aRefs: string[]
+  bModel: string
+  bRefs: string[]
+  weak: boolean
+}
+
+/**
+ * GET /lineage 的响应 —— 已发布模型之间靠什么连起来。
+ *
+ * `note` 在「没有已发布模型」或「只有一个」时给出说明 ——
+ * 空图看起来像页面坏了，必须说清楚。
+ */
+export interface CrossModelLineage {
+  models: string[]
+  links: CrossModelLink[]
+  graph: {
+    nodes: Array<{ id: string; name: string; linkCount: number }>
+    edges: Array<{
+      from: string
+      to: string
+      weight: number
+      kinds: CrossModelLink['kind'][]
+      strong: boolean
+    }>
+  }
+  note?: string
 }
 
 export const api = {
@@ -422,6 +477,14 @@ export const api = {
    * 「改这个会影响谁」在编辑时最需要，等发布完再问就晚了。
    */
   lineage: (id: number) => http.get<LineageReport>(`/versions/${id}/lineage`),
+
+  /**
+   * 跨模型血缘：已发布模型之间靠什么连起来。
+   *
+   * <p>不需要版本 id —— 生效的只有已发布版本，各模型至多一份。
+   * 草稿不参与：它还没生效。
+   */
+  crossModelLineage: () => http.get<CrossModelLineage>('/lineage'),
 
   /**
    * 按模型名看血缘：取**已发布**版本（没有已发布就取最新草稿）。

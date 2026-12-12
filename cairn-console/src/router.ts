@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import ModelListView from './views/ModelListView.vue'
 import ModelDetailView from './views/ModelDetailView.vue'
 import LineageView from './views/LineageView.vue'
+import CrossModelLineageView from './views/CrossModelLineageView.vue'
 import OntologyListView from './views/OntologyListView.vue'
 import OntologyDetailView from './views/OntologyDetailView.vue'
 
@@ -18,6 +19,13 @@ export const router = createRouter({
       name: 'lineage',
       component: LineageView,
       props: true,
+    },
+    // 跨模型血缘。放在 /models 之外：它比的是**模型之间**，
+    // 不是某个模型的内部结构
+    {
+      path: '/lineage',
+      name: 'crossLineage',
+      component: CrossModelLineageView,
     },
     { path: '/ontologies', name: 'ontologies', component: OntologyListView },
     {

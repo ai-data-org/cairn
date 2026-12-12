@@ -165,6 +165,10 @@ function locateField(fieldRef: string): void {
     flashTimer = null
   }, 2200)
 }
+
+function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): string {
+  return k === 'PHYSICAL_TABLE' ? '共享表' : k === 'CONCEPT' ? '共享概念' : '同名字段'
+}
 </script>
 
 <template>
@@ -391,6 +395,62 @@ function locateField(fieldRef: string): void {
           </template>
         </section>
       </div>
+
+      <!--
+        模型之外：这个模型跟别的已发布模型的牵连。
+
+        放在最下面而不是最上面 —— 用户进这一页首先问的是「这个数字
+        怎么算出来的」（页内的图与列表）。跨模型的牵连是第二层问题：
+        「改这里会不会打到别人」。
+
+        只在已发布版本上有 —— 草稿还没生效，显示它的跨模型关系
+        会让人以为改草稿会波及别的模型。
+      -->
+      <section
+        v-if="report.versionStatus === 'PUBLISHED'"
+        class="panel external-panel"
+        aria-label="与其它模型的牵连"
+      >
+        <h2 class="panel-title">
+          模型之外
+          <span class="panel-sub">这个模型跟别的已发布模型有什么牵连</span>
+        </h2>
+
+        <p v-if="report.externalLinksError" class="note note-warn">
+          {{ report.externalLinksError }}
+        </p>
+
+        <template v-else-if="(report.externalLinks?.length ?? 0) > 0">
+          <ul class="external-list">
+            <li
+              v-for="(l, i) in report.externalLinks"
+              :key="i"
+              class="external-item"
+              :class="{ 'external-item-weak': l.weak }"
+            >
+              <span class="kind-tag" :class="`kind-${l.kind.toLowerCase()}`">
+                {{ externalKindLabel(l.kind) }}
+              </span>
+              <code class="external-key mono">{{ l.key }}</code>
+              <span class="external-arrow">也用在</span>
+              <RouterLink class="external-model mono" :to="`/models/${l.otherModel}/lineage`">
+                {{ l.otherModel }}
+              </RouterLink>
+              <span v-if="l.weak" class="weak-note">仅同名，不一定是同一列</span>
+            </li>
+          </ul>
+          <p class="external-hint">
+            改上面这些共享的东西，会同时影响别的模型 ——
+            完整清单见
+            <RouterLink to="/lineage">跨模型血缘</RouterLink>。
+          </p>
+        </template>
+
+        <p v-else class="note">
+          这个模型没有跟别的已发布模型共享表、概念或字段名 ——
+          改动不会跨模型传导。
+        </p>
+      </section>
     </template>
   </section>
 </template>
@@ -749,5 +809,90 @@ function locateField(fieldRef: string): void {
 .badge-none {
   background: var(--off-soft);
   color: var(--ink-faint);
+}
+
+/* ── 模型之外 ── */
+.external-panel {
+  margin-top: var(--space-4);
+}
+
+.external-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.external-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  border-left: 2px solid var(--line-strong);
+  font-size: var(--text-sm);
+}
+
+.external-item-weak {
+  border-left-style: dashed;
+  opacity: 0.85;
+}
+
+.kind-tag {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+}
+
+.kind-physical_table {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.kind-concept {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.external-key {
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.external-arrow {
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+}
+
+.external-model {
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.external-model:hover {
+  border-bottom-color: var(--ink);
+}
+
+.weak-note {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.external-hint {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.external-hint a {
+  color: var(--ink-soft);
 }
 </style>

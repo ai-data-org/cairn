@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
  *   POST /admin/versions/{id}/lint           体检（不发布）
  *   POST /admin/versions/{id}/preview        预览：编译成 SQL，**不执行**
  *   GET  /admin/versions/{id}/lineage        血缘（L3.1）：指标读什么、字段被谁读
+ *   GET  /admin/lineage                      跨模型血缘：已发布模型之间靠什么连起来
  * </pre>
  *
  * <h2>为什么预览不执行</h2>
@@ -364,6 +365,16 @@ public final class ModelAdminServer {
                 createModel(ex);
             } else {
                 respond(ex, 405, error("method", "只支持 GET / POST", java.util.Map.<String, Object>of()));
+            }
+            return;
+        }
+
+        // /admin/lineage —— 跨模型血缘。不带版本 id：它比的是**已发布**模型之间
+        if (path.equals("/admin/lineage")) {
+            if ("GET".equals(method)) {
+                crossModelLineage(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
             }
             return;
         }
@@ -1911,7 +1922,50 @@ public final class ModelAdminServer {
             x.put("kind", e.kind().name());
         }
 
+        // 这个模型跟**别的已发布模型**有哪些牵连。
+        //
+        // 单模型血缘说的是「模型内部」；这一块把它接到模型外部 ——
+        // 用户在这一页就能看到「这个模型的 dw.orders 还被 finance 读」，
+        // 不用再跳到跨模型页去对照。
+        //
+        // 只在已发布版本上算：草稿还没生效，把它的跨模型关系显示出来
+        // 会让人以为改草稿会波及别的模型。
+        if (v.status() == ModelVersion.Status.PUBLISHED) {
+            try {
+                var all = publishedModels();
+                var report = com.cairn.spec.tool.CrossModelLineage.analyze(all);
+                ArrayNode outside = out.putArray("externalLinks");
+                for (var l : report.links()) {
+                    // 只留这个模型参与的那一端，另一端换成「别的模型名」
+                    if (l.aModel().equals(model.name())) {
+                        addExternal(outside, l, l.aModel(), l.aRefs(), l.bModel(), l.bRefs());
+                    } else if (l.bModel().equals(model.name())) {
+                        addExternal(outside, l, l.bModel(), l.bRefs(), l.aModel(), l.aRefs());
+                    }
+                }
+            } catch (SQLException e) {
+                // 跨模型部分算不出来不该让整页失败 —— 单模型血缘已经算好了。
+                // 明说缺了它，而不是悄悄少一块。
+                out.put("externalLinksError",
+                        "跨模型血缘暂时算不出来：" + e.getMessage());
+            }
+        }
+
         respond(ex, 200, out);
+    }
+
+    private void addExternal(ArrayNode arr, com.cairn.spec.tool.CrossModelLineage.Link l,
+                             String self, java.util.List<String> selfRefs,
+                             String other, java.util.List<String> otherRefs) {
+        ObjectNode n = arr.addObject();
+        n.put("kind", l.kind().name());
+        n.put("key", l.key());
+        n.put("otherModel", other);
+        ArrayNode mine = n.putArray("myRefs");
+        selfRefs.forEach(mine::add);
+        ArrayNode theirs = n.putArray("otherRefs");
+        otherRefs.forEach(theirs::add);
+        n.put("weak", l.weak());
     }
 
     private ObjectNode traceJson(com.cairn.spec.tool.Lineage.Trace t) {
@@ -1951,6 +2005,71 @@ public final class ModelAdminServer {
         // join 静默少行，不是「没影响」
         o.put("noImpact", i.noImpact());
         return o;
+    }
+
+    /**
+     * 跨模型血缘：已发布模型之间靠什么连起来。
+     *
+     * <h2>为什么不需要版本 id</h2>
+     *
+     * <p>单模型血缘问「这个版本的指标读了什么」—— 那是版本级的。
+     * 跨模型血缘问「现在生效的这几份模型之间有什么关系」——
+     * 生效的只有已发布版本，各模型至多一份。所以不需要选。
+     *
+     * <p>草稿不参与：它还没生效，算进来会让人以为改草稿会波及别的模型。
+     */
+    private void crossModelLineage(HttpExchange ex) throws IOException, SQLException {
+        var models = publishedModels();
+        var report = com.cairn.spec.tool.CrossModelLineage.analyze(models);
+
+        ObjectNode out = JSON.createObjectNode();
+        ArrayNode ms = out.putArray("models");
+        report.models().forEach(ms::add);
+
+        ArrayNode links = out.putArray("links");
+        for (var l : report.links()) {
+            ObjectNode n = links.addObject();
+            n.put("kind", l.kind().name());
+            n.put("key", l.key());
+            n.put("aModel", l.aModel());
+            ArrayNode a = n.putArray("aRefs");
+            l.aRefs().forEach(a::add);
+            n.put("bModel", l.bModel());
+            ArrayNode b = n.putArray("bRefs");
+            l.bRefs().forEach(b::add);
+            // 弱信号（仅同名）单独标出 —— 界面上要降低它的视觉权重，
+            // 同名不代表同一列，当成强依赖会误导人做无谓的联动回归
+            n.put("weak", l.weak());
+        }
+
+        var g = com.cairn.spec.tool.CrossModelLineage.graph(report);
+        ObjectNode graph = out.putObject("graph");
+        ArrayNode nodes = graph.putArray("nodes");
+        for (var n : g.nodes()) {
+            ObjectNode x = nodes.addObject();
+            x.put("id", n.id());
+            x.put("name", n.name());
+            x.put("linkCount", n.linkCount());
+        }
+        ArrayNode edges = graph.putArray("edges");
+        for (var e : g.edges()) {
+            ObjectNode x = edges.addObject();
+            x.put("from", e.from());
+            x.put("to", e.to());
+            x.put("weight", e.weight());
+            ArrayNode kinds = x.putArray("kinds");
+            e.kinds().forEach(k -> kinds.add(k.name()));
+            x.put("strong", e.strong());
+        }
+
+        // 没有任何已发布模型时，明说 —— 空图看起来像「页面坏了」
+        if (models.isEmpty()) {
+            out.put("note", "还没有已发布的模型。发布后这里才有跨模型血缘可看。");
+        } else if (models.size() == 1) {
+            out.put("note", "只有一个已发布模型 —— 跨模型血缘要两个以上才有意义。");
+        }
+
+        respond(ex, 200, out);
     }
 
     /** 解析 query string。值不做 URL 解码 —— 调用方传的是模型里的标识符。 */

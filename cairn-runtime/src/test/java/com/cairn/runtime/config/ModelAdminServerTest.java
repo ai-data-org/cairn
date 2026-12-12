@@ -1476,11 +1476,22 @@ class ModelAdminServerTest {
             assertThat(col.get("datatype").asText()).isEqualTo("DECIMAL");
             assertThat(col.get("description").asText()).isEqualTo("订单总额");
 
-            // 字段的反向影响
-            var orders = body.get("datasets").get(0);
-            assertThat(orders.get("name").asText()).isEqualTo("orders");
-            var amountField = orders.get("columns").get(2);
-            assertThat(amountField.get("field").asText()).isEqualTo("amount");
+            // 字段的反向影响。按名字找 dataset —— 顺序由模型内部的有序映射
+            // 决定，不写死下标（写死会在加一张表时莫名其妙地断）
+            com.fasterxml.jackson.databind.JsonNode orders = null;
+            for (var d : body.get("datasets")) {
+                if ("orders".equals(d.get("name").asText())) {
+                    orders = d;
+                }
+            }
+            assertThat(orders).as("datasets 里应该有 orders").isNotNull();
+            com.fasterxml.jackson.databind.JsonNode amountField = null;
+            for (var c : orders.get("columns")) {
+                if ("amount".equals(c.get("field").asText())) {
+                    amountField = c;
+                }
+            }
+            assertThat(amountField).as("orders 里应该有 amount").isNotNull();
             assertThat(amountField.get("impact").get("metrics").toString()).contains("revenue");
 
             // 四层图
@@ -1562,6 +1573,140 @@ class ModelAdminServerTest {
 
             assertThat(post("/admin/versions/" + vid + "/lineage", "{}").statusCode())
                     .isEqualTo(405);
+        }
+    }
+
+    @Nested
+    @DisplayName("跨模型血缘：已发布模型之间靠什么连起来")
+    class CrossModel {
+
+        /** 建模型、建草稿、写内容、发布。返回版本 id。 */
+        private long publishModel(String name, String doc) throws Exception {
+            var created = post("/admin/models",
+                    "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).as("建模型失败：%s", created.body())
+                    .isEqualTo(201);
+            var seed = JSON.createObjectNode().put("doc", doc);
+            var draft = post("/admin/models/" + name + "/versions", seed.toString());
+            assertThat(draft.statusCode()).as("建草稿失败：%s", draft.body())
+                    .isEqualTo(201);
+            long id = json(draft).get("id").asLong();
+            var pub = post("/admin/versions/" + id + "/publish", "{\"by\":\"t\"}");
+            assertThat(pub.statusCode()).as("发布失败：%s", pub.body()).isEqualTo(200);
+            return id;
+        }
+
+        private static final String A = """
+                version: "0.3.0.dev0"
+                name: a
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: region
+                        expression: {sql: region}
+                        datatype: String
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data: {concept: Region}
+                """;
+
+        private static final String B = """
+                version: "0.3.0.dev0"
+                name: b
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: region
+                        expression: {sql: region}
+                        datatype: String
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data: {concept: Region}
+                """;
+
+        @Test
+        @DisplayName("两个已发布模型共享表与概念 → 报出两条强连接")
+        void sharedTableAndConcept() throws Exception {
+            publishModel("a", A);
+            publishModel("b", B);
+
+            var body = json(get("/admin/lineage"));
+
+            assertThat(body.get("models").toString()).contains("a").contains("b");
+            var links = body.get("links");
+            assertThat(links).isNotEmpty();
+            var kinds = new java.util.HashSet<String>();
+            links.forEach(l -> kinds.add(l.get("kind").asText()));
+            assertThat(kinds).contains("PHYSICAL_TABLE", "CONCEPT");
+        }
+
+        @Test
+        @DisplayName("草稿不参与 —— 它还没生效，算进来会误导")
+        void draftsExcluded() throws Exception {
+            publishModel("a", A);
+            // b 只建草稿，不发布
+            post("/admin/models", "{\"name\":\"b\",\"description\":\"t\"}");
+            post("/admin/models/b/versions",
+                    JSON.createObjectNode().put("doc", B).toString());
+
+            var body = json(get("/admin/lineage"));
+
+            assertThat(body.get("models").toString())
+                    .contains("a")
+                    .doesNotContain("b");
+            assertThat(body.get("links")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("没有已发布模型时给一句说明，不是空对象")
+        void noPublishedModels() throws Exception {
+            var body = json(get("/admin/lineage"));
+
+            assertThat(body.get("models")).isEmpty();
+            assertThat(body.get("note").asText()).contains("还没有已发布");
+        }
+
+        @Test
+        @DisplayName("只有一个已发布模型时说清「跨模型要两个以上」")
+        void singlePublishedModel() throws Exception {
+            publishModel("a", A);
+
+            var body = json(get("/admin/lineage"));
+
+            assertThat(body.get("note").asText()).contains("两个以上");
+        }
+
+        @Test
+        @DisplayName("图里每条边两端都是存在的节点")
+        void graphConsistent() throws Exception {
+            publishModel("a", A);
+            publishModel("b", B);
+
+            var body = json(get("/admin/lineage"));
+            var graph = body.get("graph");
+            var ids = new java.util.ArrayList<String>();
+            graph.get("nodes").forEach(n -> ids.add(n.get("id").asText()));
+            // 节点 id 形如 model:a，边两端也是这个形式
+
+            assertThat(ids).isNotEmpty();
+            graph.get("edges").forEach(e -> {
+                assertThat(ids).contains(e.get("from").asText());
+                assertThat(ids).contains(e.get("to").asText());
+            });
+        }
+
+        @Test
+        @DisplayName("非 GET → 405")
+        void wrongMethod() throws Exception {
+            assertThat(post("/admin/lineage", "{}").statusCode()).isEqualTo(405);
         }
     }
 

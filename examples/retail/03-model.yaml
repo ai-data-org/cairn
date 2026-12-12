@@ -33,7 +33,7 @@ datasets:
       - name: region
         expression: {sql: region}
         datatype: String
-        description: 区域。挂在**大区**概念上 —— 筛大区时才会展开成子区域
+        description: 区域。挂在大区概念上 —— 筛大区时才会展开成子区域
         nonportable_extensions:
           - vendor_name: cairn
             data: {concept: 华东大区}
