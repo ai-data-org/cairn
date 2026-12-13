@@ -1033,10 +1033,19 @@ public final class ModelAdminServer {
             resp.set("closureCheck", JSON.valueToTree(java.util.Map.of(
                     "skipped", true, "reason", closureCheck.reason())));
         } else {
+            // 「验过了」不能只说通过 —— 必须说清**验到哪一步**。
+            // 三项可独立判定的性质（表在、自反行齐、节点全覆盖）都过了，
+            // 但仍然证明不了「展开到任意深度」：只存直接父子关系的闭包表
+            // 三项全过，却会在深层节点上算出偏小的数字，且不报错。
+            // 实测（Doris 2.1.7）：这种表筛 d1 全树返回 170，真值 210。
             resp.set("closureCheck", JSON.valueToTree(java.util.Map.of(
                     "skipped", false,
                     "checkedRelationships", model.relationships().stream()
-                            .filter(r -> r.hasClosure()).count())));
+                            .filter(r -> r.hasClosure()).count(),
+                    "verified", java.util.List.of("table_exists", "reflexive_rows", "node_coverage"),
+                    "unverifiable", "闭包是否展开到任意深度。只存直接父子关系的闭包表"
+                            + "也能通过上面三项检查，但深层节点会算出偏小的数字 ——"
+                            + "刷新作业必须存任意深度的祖孙关系")));
         }
         respond(ex, 200, resp);
     }

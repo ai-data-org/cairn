@@ -588,6 +588,118 @@ class ModelAdminServerTest {
             return url;
         }
 
+        /** 带层级 + 闭包表的模型。库名 {@code dw} 对上 H2 里的同名 schema。 */
+        private String closureDoc(String closureTable) {
+            return String.join("\n", java.util.List.of(
+                    "version: \"0.3.0.dev0\"",
+                    "name: t",
+                    "datasets:",
+                    "  - name: depts",
+                    "    source: dw.depts",
+                    "    primary_key: [dept_id]",
+                    "    fields:",
+                    "      - name: dept_id",
+                    "        expression: {sql: dept_id}",
+                    "      - name: parent_id",
+                    "        expression: {sql: parent_id}",
+                    "relationships:",
+                    "  - name: dept_parent",
+                    "    from: depts",
+                    "    to: depts",
+                    "    from_columns: [parent_id]",
+                    "    to_columns: [dept_id]",
+                    "    cardinality: MANY_TO_ONE",
+                    "    nonportable_extensions:",
+                    "      - vendor_name: cairn",
+                    "        data:",
+                    "          hierarchy: Dept",
+                    "          closure: " + closureTable));
+        }
+
+        /** 造一个 dw 库：depts 表 + 指定内容（或不存在）的闭包表。 */
+        private String closureBizDb(boolean withTable, String rows) throws Exception {
+            String url = "jdbc:h2:mem:dw;DB_CLOSE_DELAY=-1;MODE=MySQL";
+            try (var c = java.sql.DriverManager.getConnection(url, "sa", "");
+                 var st = c.createStatement()) {
+                st.execute("CREATE SCHEMA IF NOT EXISTS dw");
+                st.execute("CREATE TABLE IF NOT EXISTS dw.depts "
+                        + "(dept_id VARCHAR(16) PRIMARY KEY, parent_id VARCHAR(16))");
+                // MERGE：同一个 H2 库名在多个用例间复用，重复插入不该炸
+                st.execute("MERGE INTO dw.depts KEY (dept_id) VALUES "
+                        + "('d1', NULL), ('d2', 'd1')");
+                st.execute("DROP TABLE IF EXISTS dw.dept_closure");
+                if (withTable) {
+                    st.execute("CREATE TABLE dw.dept_closure "
+                            + "(ancestor VARCHAR(16), descendant VARCHAR(16))");
+                    st.execute("INSERT INTO dw.dept_closure VALUES " + rows);
+                }
+            }
+            urlByAlias = url;
+            return url;
+        }
+
+        private String urlByAlias;
+
+        private void useDw() {
+            admin.setBusinessConnections(name -> {
+                try {
+                    return java.sql.DriverManager.getConnection(urlByAlias, "sa", "");
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+            }, name -> "mysql");
+        }
+
+        @Test
+        @DisplayName("闭包表缺自反行 → 发布被拒（422 closure_table_broken），指明是哪个节点")
+        void blocksBrokenClosure() throws Exception {
+            closureBizDb(true, "('d1','d1'),('d1','d2')");
+            useDw();
+            long id = draft("cbad", closureDoc("dw.dept_closure"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(422);
+            var body = json(r);
+            assertThat(body.get("code").asText()).isEqualTo("closure_table_broken");
+            assertThat(body.get("details").get("problems").toString())
+                    .contains("MISSING_REFLEXIVE").contains("d2");
+        }
+
+        @Test
+        @DisplayName("闭包表不存在 → 同样被拒，而不是让查询去炸")
+        void blocksMissingClosureTable() throws Exception {
+            closureBizDb(false, "('d1','d1')");
+            useDw();
+            long id = draft("cmiss", closureDoc("dw.nope_closure"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).isEqualTo(422);
+            assertThat(json(r).get("details").get("problems").toString())
+                    .contains("MISSING_TABLE");
+        }
+
+        @Test
+        @DisplayName("闭包表通过时，响应要说清**验到哪一步** —— 不能只报「通过」")
+        void closurePassReportsVerifiedScope() throws Exception {
+            closureBizDb(true, "('d1','d1'),('d1','d2'),('d2','d2')");
+            useDw();
+            long id = draft("cok", closureDoc("dw.dept_closure"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(200);
+            var cc = json(r).get("closureCheck");
+            assertThat(cc.get("skipped").asBoolean()).isFalse();
+            assertThat(cc.get("checkedRelationships").asInt()).isEqualTo(1);
+            // 验了哪三项
+            assertThat(cc.get("verified").toString())
+                    .contains("reflexive_rows").contains("node_coverage");
+            // 以及**没验**的是什么 —— 只存直接父子关系的闭包表也能全过这三项
+            assertThat(cc.get("unverifiable").asText()).contains("任意深度");
+        }
+
         @Test
         @DisplayName("连库失败 → 跳过，不阻止发布")
         void skipsOnConnectionFailure() throws Exception {
