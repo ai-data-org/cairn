@@ -38,6 +38,7 @@ const NAV_GROUPS = [
     items: [
       { path: '/policy', label: '权限策略', icon: 'shield' },
       { path: '/audit', label: '审计', icon: 'list' },
+      { path: '/governance', label: '治理', icon: 'heart' },
       { path: '/datasources', label: '数据源', icon: 'database' },
     ],
   },
@@ -144,6 +145,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               </template>
               <template v-else-if="item.icon === 'play'">
                 <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+              </template>
+              <template v-else-if="item.icon === 'heart'">
+                <path d="M12 19.5s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10.5c0 4.6-7 9-7 9Z" />
               </template>
               <template v-else-if="item.icon === 'list'">
                 <path d="M8 6.5h11M8 12h11M8 17.5h11" />

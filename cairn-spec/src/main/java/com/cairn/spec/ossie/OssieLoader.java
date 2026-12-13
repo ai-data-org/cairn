@@ -125,7 +125,7 @@ public final class OssieLoader {
             datasets.add(new Dataset(
                     d.name(), d.source(), fields,
                     d.primaryKey() == null ? List.of() : d.primaryKey(),
-                    kind));
+                    kind, d.description()));
 
             // dataset-scoped 指标:owner 指向自己
             for (OssieDocument.OssieMetric m : dsMetrics) {

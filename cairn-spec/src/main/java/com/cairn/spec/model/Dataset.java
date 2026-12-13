@@ -20,7 +20,14 @@ public record Dataset(
         String source,
         List<Field> fields,
         List<String> primaryKey,
-        DatasetKind kind
+        DatasetKind kind,
+        /**
+         * 业务说明。可以为空 —— 但空着会被健康度扣分（见 ModelHealth）：
+         * agent 选表靠的正是这段话，没有它只能按表名猜。
+         *
+         * <p>Ossie 的 {@code datasets[].description} 原样带过来。
+         */
+        String description
 ) {
 
     public Dataset {
@@ -33,6 +40,19 @@ public record Dataset(
         fields = fields == null ? List.of() : List.copyOf(fields);
         primaryKey = primaryKey == null ? List.of() : List.copyOf(primaryKey);
         kind = kind == null ? DatasetKind.UNKNOWN : kind;
+        description = (description == null || description.isBlank())
+                ? null : description.trim();
+    }
+
+    /** 兼容构造器：没有说明。 */
+    public Dataset(String name, String source, List<Field> fields,
+                   List<String> primaryKey, DatasetKind kind) {
+        this(name, source, fields, primaryKey, kind, null);
+    }
+
+    /** 这个 dataset 有没有写说明。 */
+    public boolean hasDescription() {
+        return description != null;
     }
 
     public Field field(String fieldName) {

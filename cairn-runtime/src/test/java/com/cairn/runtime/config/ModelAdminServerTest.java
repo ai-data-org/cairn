@@ -2297,6 +2297,217 @@ class ModelAdminServerTest {
     }
 
     @Nested
+    @DisplayName("治理：健康度、责任人、评论")
+    class Governance {
+
+        /** 建一个已发布的模型，返回模型名。健康度只对已发布模型算。 */
+        private String publishModel(String name) throws Exception {
+            var created = post("/admin/models",
+                    "{\"name\":\"" + name + "\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).isEqualTo(201);
+            String doc = MODEL.replace("name: m", "name: " + name);
+            var seed = JSON.createObjectNode().put("doc", doc);
+            var versions = post("/admin/models/" + name + "/versions", seed.toString());
+            assertThat(versions.statusCode()).as("建草稿失败：%s", versions.body())
+                    .isEqualTo(201);
+            long id = json(versions).get("id").asLong();
+
+            var pub = post("/admin/versions/" + id + "/publish", null);
+            assertThat(pub.statusCode()).as("发布失败：%s", pub.body()).isEqualTo(200);
+            return name;
+        }
+
+        @Test
+        @DisplayName("健康度只算已发布模型 —— 草稿不构成生产风险")
+        void healthOnlyPublished() throws Exception {
+            // 库里有自动建的 default（未发布），再发一个真的
+            publishModel("live");
+
+            var body = json(get("/admin/health"));
+
+            var names = body.get("models").findValuesAsText("model");
+            assertThat(names).containsExactly("live");
+            assertThat(body.get("summary").get("modelCount").asInt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("MODEL 缺基数时，健康度判为不可用并点名那条关系")
+        void missingCardinalityBlocks() throws Exception {
+            // 这个模型没有 relationships，所以缺基数这条不该触发；
+            // 用一份带关系但没基数的文档
+            var created = post("/admin/models",
+                    "{\"name\":\"bad\",\"description\":\"t\"}");
+            assertThat(created.statusCode()).isEqualTo(201);
+            String doc = """
+                    version: "0.3.0.dev0"
+                    name: bad
+                    datasets:
+                      - name: a
+                        source: dw.a
+                        primary_key: [id]
+                        fields: [{name: id, expression: {sql: id}}]
+                      - name: b
+                        source: dw.b
+                        primary_key: [id]
+                        fields: [{name: id, expression: {sql: id}}]
+                    relationships:
+                      - name: a_to_b
+                        from: a
+                        to: b
+                        from_columns: [id]
+                        to_columns: [id]
+                    """;
+            var seed = JSON.createObjectNode().put("doc", doc);
+            long id = json(post("/admin/models/bad/versions", seed.toString()))
+                    .get("id").asLong();
+            assertThat(post("/admin/versions/" + id + "/publish", null).statusCode())
+                    .isEqualTo(200);
+
+            var body = json(get("/admin/health"));
+            var m = body.get("models").get(0);
+
+            assertThat(m.get("usable").asBoolean()).isFalse();
+            assertThat(m.get("blocking").asInt()).isEqualTo(1);
+            var card = m.get("checks").findValues("id").stream()
+                    .filter(n -> n.asText().equals("cardinality")).findFirst().orElseThrow();
+            assertThat(card).isNotNull();
+            // 具体点到了那条关系
+            assertThat(m.get("checks").toString()).contains("a_to_b");
+        }
+
+        @Test
+        @DisplayName("责任人：指标不存在时拒绝，避免制造无意义的孤儿")
+        void ownerRequiresExistingMetric() throws Exception {
+            publishModel("retail");
+
+            var bad = put("/admin/owners", """
+                    {"model":"retail","metric":"no_such_metric","owner":"alice"}
+                    """.strip());
+
+            assertThat(bad.statusCode()).isEqualTo(400);
+            assertThat(json(bad).get("code").asText()).isEqualTo("unknown_metric");
+        }
+
+        @Test
+        @DisplayName("责任人：模型没发布时拒绝 —— 挂在不生效的指标上没有意义")
+        void ownerRequiresPublishedModel() throws Exception {
+            var bad = put("/admin/owners", """
+                    {"model":"default","metric":"revenue","owner":"alice"}
+                    """.strip());
+
+            assertThat(bad.statusCode()).isEqualTo(404);
+        }
+
+        @Test
+        @DisplayName("责任人：保存后能读回，且带 rev 做并发保护")
+        void ownerRoundTrip() throws Exception {
+            publishModel("retail");
+
+            var saved = put("/admin/owners", """
+                    {"model":"retail","metric":"revenue","owner":"alice",
+                     "backup":"bob","sla":"每日 08:00 前","reviewDays":90,"by":"ops"}
+                    """.strip());
+            assertThat(saved.statusCode()).as("保存失败：%s", saved.body()).isEqualTo(200);
+            assertThat(json(saved).get("rev").asInt()).isEqualTo(1);
+
+            var list = json(get("/admin/owners"));
+            assertThat(list.get("owners")).hasSize(1);
+            assertThat(list.get("owners").get(0).get("owner").asText()).isEqualTo("alice");
+        }
+
+        @Test
+        @DisplayName("责任人：rev 过期时 409，不覆盖别人的修改")
+        void ownerOptimisticLock() throws Exception {
+            publishModel("retail");
+            put("/admin/owners", """
+                    {"model":"retail","metric":"revenue","owner":"alice"}
+                    """.strip());
+
+            var stale = put("/admin/owners", """
+                    {"model":"retail","metric":"revenue","owner":"eve","rev":99}
+                    """.strip());
+
+            assertThat(stale.statusCode()).isEqualTo(409);
+        }
+
+        @Test
+        @DisplayName("评论：追加后读回，同一条主体下按时间正序")
+        void commentRoundTrip() throws Exception {
+            var a = post("/admin/comments", """
+                    {"subject":"model:retail","body":"口径按签收日","author":"alice"}
+                    """.strip());
+            assertThat(a.statusCode()).isEqualTo(201);
+
+            post("/admin/comments", """
+                    {"subject":"model:retail","body":"已确认","author":"bob"}
+                    """.strip());
+
+            var list = json(get("/admin/comments?subject=model:retail"));
+            assertThat(list.get("comments")).hasSize(2);
+            assertThat(list.get("comments").get(0).get("body").asText())
+                    .isEqualTo("口径按签收日");
+        }
+
+        @Test
+        @DisplayName("评论：不提供编辑与删除 —— 追加式")
+        void commentsAreAppendOnly() throws Exception {
+            assertThat(put("/admin/comments", "{}").statusCode())
+                    .as("PUT 应当被拒绝").isEqualTo(405);
+            assertThat(del("/admin/comments?subject=model:x").statusCode())
+                    .as("DELETE 应当被拒绝").isEqualTo(405);
+        }
+
+        @Test
+        @DisplayName("评论：主体拼错时 400，并说清格式")
+        void commentBadSubject() throws Exception {
+            var bad = post("/admin/comments", """
+                    {"subject":"retail","body":"x"}
+                    """.strip());
+
+            assertThat(bad.statusCode()).isEqualTo(400);
+            assertThat(json(bad).get("message").asText()).contains("model:");
+        }
+
+        @Test
+        @DisplayName("体检跑一轮：首次报基线")
+        void healthRunBaseline() throws Exception {
+            publishModel("retail");
+
+            var run = post("/admin/health/run", "{}");
+
+            assertThat(run.statusCode()).isEqualTo(200);
+            var body = json(run);
+            assertThat(body.get("notifications")).hasSize(1);
+            assertThat(body.get("notifications").get(0).get("kind").asText())
+                    .isEqualTo("BASELINE");
+        }
+
+        @Test
+        @DisplayName("体检跑第二轮：结论没变就不播报")
+        void secondRunIsQuiet() throws Exception {
+            publishModel("retail");
+            post("/admin/health/run", "{}");
+
+            var again = json(post("/admin/health/run", "{}"));
+
+            assertThat(again.get("notifications"))
+                    .as("同样的模型跑两次，不该再播一遍 —— 那就是噪音")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("体检历史能读回快照")
+        void healthHistory() throws Exception {
+            publishModel("retail");
+            post("/admin/health/run", "{}");
+
+            var h = json(get("/admin/health/history?model=retail&days=30"));
+
+            assertThat(h.get("points")).isNotEmpty();
+        }
+    }
+
+    @Nested
     @DisplayName("模型列表：服务端分页与搜索")
     class ModelPaging {
 

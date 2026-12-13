@@ -9,6 +9,7 @@ import PolicyView from './views/PolicyView.vue'
 import AuditView from './views/AuditView.vue'
 import DataSourceView from './views/DataSourceView.vue'
 import TryQueryView from './views/TryQueryView.vue'
+import GovernanceView from './views/GovernanceView.vue'
 
 export const router = createRouter({
   history: createWebHistory('/console/'),
@@ -36,6 +37,9 @@ export const router = createRouter({
     { path: '/policy', name: 'policy', component: PolicyView },
     // 审计。与策略并列在「治理」组：一个是「允许什么」，一个是「实际发生了什么」
     { path: '/audit', name: 'audit', component: AuditView },
+    // 治理。健康度 / 体检 / 责任人 / 评论 —— 回答「这些数还有人管着吗」。
+    // 四项一页：它们互相引用，拆开只会让人只看第一页。
+    { path: '/governance', name: 'governance', component: GovernanceView },
     // 数据源。归在「治理」：它是环境配置，不是模型内容
     { path: '/datasources', name: 'datasources', component: DataSourceView },
     // 试查。归在「语义层」：它验的是模型本身配得对不对，

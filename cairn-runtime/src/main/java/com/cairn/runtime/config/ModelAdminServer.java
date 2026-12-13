@@ -113,6 +113,15 @@ public final class ModelAdminServer {
     /** 数据源注册。密码不在这里 —— 见 DataSourceStore 的类注释。 */
     private final DataSourceStore dataSources;
 
+    /** 指标责任人。与模型版本解耦 —— 见 MetricOwnerStore 的类注释。 */
+    private final MetricOwnerStore metricOwners;
+
+    /** 协作评论。追加式，不可编辑不可删除。 */
+    private final CommentStore comments;
+
+    /** 定时体检快照。用于「和上次比变了什么」。 */
+    private final HealthWatch healthWatch;
+
     /**
      * 查询服务的地址。试查把它**转发**过去，而不是自己编译一遍。
      *
@@ -159,6 +168,9 @@ public final class ModelAdminServer {
         this.ontologies = new OntologyStore(store.connection());
         this.accessPolicies = new AccessPolicyStore(store.connection());
         this.dataSources = new DataSourceStore(store.connection());
+        this.metricOwners = new MetricOwnerStore(store.connection());
+        this.comments = new CommentStore(store.connection());
+        this.healthWatch = new HealthWatch(store.connection());
     }
 
     /**
@@ -518,6 +530,80 @@ public final class ModelAdminServer {
         if (path.equals("/admin/audit")) {
             if ("GET".equals(method)) {
                 queryAudit(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/health —— 全部已发布模型的健康度。
+        // 只算已发布的：草稿的健康度没有意义（它对查询端不存在），
+        // 而且「草稿很糟」会让人以为生产出了问题。
+        if (path.equals("/admin/health")) {
+            if ("GET".equals(method)) {
+                healthAll(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/health/run —— 跑一轮体检并写快照，返回需要播报的变化。
+        // 定时任务与界面上的「立即体检」都打这个。
+        if (path.equals("/admin/health/run")) {
+            if ("POST".equals(method)) {
+                healthRun(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/health/history?model=&days= —— 某个模型的分数趋势
+        if (path.equals("/admin/health/history")) {
+            if ("GET".equals(method)) {
+                healthHistory(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/owners —— 指标责任人与 SLA。支持 GET（列表 / 对账）与 PUT（保存）
+        if (path.equals("/admin/owners")) {
+            switch (method) {
+                case "GET" -> listOwners(ex);
+                case "PUT" -> saveOwner(ex);
+                default -> respond(ex, 405, error("method", "只支持 GET / PUT",
+                        java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/owners/{model}/{metric} —— 删除一条责任人记录
+        if (path.matches("/admin/owners/[^/]+/[^/]+") && "DELETE".equals(method)) {
+            String[] parts = path.split("/");
+            deleteOwner(ex, parts[3], parts[4]);
+            return;
+        }
+
+        // /admin/comments?subject=... —— 列出 / 追加评论。
+        // **没有 PUT 与 DELETE** —— 追加式，见 CommentStore 的类注释
+        if (path.equals("/admin/comments")) {
+            switch (method) {
+                case "GET" -> listComments(ex);
+                case "POST" -> addComment(ex);
+                default -> respond(ex, 405, error("method",
+                        "只支持 GET / POST。评论不可编辑、不可删除 —— 追加式记录",
+                        java.util.Map.of()));
+            }
+            return;
+        }
+
+        // /admin/comments/for-model?model=... —— 模型及其指标、版本的评论
+        if (path.equals("/admin/comments/for-model")) {
+            if ("GET".equals(method)) {
+                commentsForModel(ex);
             } else {
                 respond(ex, 405, error("method", "只支持 GET", java.util.Map.of()));
             }
@@ -2650,6 +2736,362 @@ public final class ModelAdminServer {
         // 密码在不在 —— 界面据此显示「已配置 / 未配置」
         n.put("passwordPresent", System.getenv(e.passwordEnv()) != null);
         return n;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 治理：健康度、责任人、评论
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 全部已发布模型的健康度。
+     *
+     * <p>只看**已发布**的：草稿对查询端不存在，它的健康度不构成任何风险。
+     * 把草稿算进来会让人以为生产出了问题 —— 而真正该看的是「现在跑着的这份
+     * 模型健康吗」。
+     *
+     * <p>响应里同时带上「孤儿责任人」与「复核到期」，因为它们都是
+     * 「模型状态 + 治理元数据」合起来才有的结论，分两次请求会让界面
+     * 要自己拼，而拼错时没有第二处能发现。
+     */
+    private void healthAll(HttpExchange ex) throws IOException, SQLException {
+        var published = publishedModels();
+        var owners = metricOwners.reconcile(published);
+        java.time.Instant now = java.time.Instant.now();
+
+        ObjectNode out = JSON.createObjectNode();
+        ArrayNode models = out.putArray("models");
+        int totalScore = 0;
+        int usable = 0;
+        int unhealthy = 0;
+
+        // 每个模型最多算一次 lint，概念检查的结果与 /lint 端点同源
+        var lintByModel = new java.util.LinkedHashMap<String,
+                java.util.List<com.cairn.spec.ossie.ModelLint.Finding>>();
+        for (var e : published.entrySet()) {
+            lintByModel.put(e.getKey(), lintOf(e.getValue()));
+        }
+
+        for (var e : published.entrySet()) {
+            String name = e.getKey();
+            var h = com.cairn.spec.tool.ModelHealth.of(e.getValue(),
+                    lintByModel.getOrDefault(name, java.util.List.of()));
+            totalScore += h.score();
+            if (h.usable()) {
+                usable++;
+            }
+            if (!h.usable()) {
+                unhealthy++;
+            }
+
+            ObjectNode m = models.addObject();
+            m.put("model", name);
+            healthJson(m, h);
+
+            // 责任人覆盖率：有多少指标有人负责。
+            // 这不是扣分项 —— 一个内部原型不需要责任人 ——
+            // 但它是个会被人问到的数（「这些数谁管」）。
+            long metricCount = e.getValue().metrics().size();
+            long covered = owners.entries().stream()
+                    .filter(o -> o.modelName().equals(name))
+                    .filter(o -> e.getValue().metric(o.metricName()).isPresent())
+                    .count();
+            m.put("metricCount", metricCount);
+            m.put("metricsWithOwner", covered);
+
+            // 指标清单。治理页要用它来指派责任人 ——
+            // 让前端再发 N 个请求去各版本详情里取，会让「指派」变成
+            // 一个要等两轮网络的功能，而它本该是点一下就开。
+            ArrayNode metrics = m.putArray("metrics");
+            for (var metric : e.getValue().metrics().values()) {
+                ObjectNode mo = metrics.addObject();
+                mo.put("name", metric.name());
+                if (metric.description() != null) {
+                    mo.put("description", metric.description());
+                }
+            }
+
+            long overdue = owners.entries().stream()
+                    .filter(o -> o.modelName().equals(name))
+                    .filter(o -> o.reviewOverdue(now))
+                    .count();
+            m.put("ownersOverdue", overdue);
+        }
+
+        ObjectNode summary = out.putObject("summary");
+        summary.put("modelCount", published.size());
+        summary.put("usable", usable);
+        summary.put("unusable", unhealthy);
+        summary.put("averageScore",
+                published.isEmpty() ? 100 : Math.round(totalScore * 1.0 / published.size()));
+        summary.put("orphanOwners", owners.orphans().size());
+
+        ArrayNode orphans = out.putArray("orphans");
+        for (var o : owners.orphans()) {
+            ObjectNode n = orphans.addObject();
+            n.put("model", o.modelName());
+            n.put("metric", o.metricName());
+            if (o.owner() != null) {
+                n.put("owner", o.owner());
+            }
+        }
+        respond(ex, 200, out);
+    }
+
+    /** 把一个 {@link com.cairn.spec.tool.ModelHealth.Health} 写进 JSON。 */
+    private static void healthJson(ObjectNode parent,
+            com.cairn.spec.tool.ModelHealth.Health h) {
+        parent.put("score", h.score());
+        parent.put("usable", h.usable());
+        parent.put("blocking", h.blocking());
+        parent.put("quality", h.quality());
+
+        ArrayNode checks = parent.putArray("checks");
+        for (var c : h.checks()) {
+            ObjectNode o = checks.addObject();
+            o.put("id", c.id());
+            o.put("title", c.title());
+            o.put("why", c.why());
+            o.put("pass", c.pass());
+            o.put("weight", c.weight());
+            o.put("severity", c.severity().name());
+            ArrayNode d = o.putArray("detail");
+            c.detail().forEach(d::add);
+        }
+    }
+
+    /**
+     * 跑一轮体检，写快照，返回该播报的变化。
+     *
+     * <p>这个端点**不负责送达**。它算出消息，由调用方决定发到哪 ——
+     * cron 打它一次然后转发到 webhook，或者界面轮询拿「未读提醒」。
+     * 把发送方式钉在这里会让换渠道变成一次发版。
+     */
+    private void healthRun(HttpExchange ex) throws IOException, SQLException {
+        var published = publishedModels();
+        var run = healthWatch.run(published, this::lintOf);
+
+        ObjectNode out = JSON.createObjectNode();
+        out.put("takenAt", run.takenAt().toString());
+
+        ObjectNode results = out.putObject("results");
+        for (var e : run.results().entrySet()) {
+            ObjectNode m = results.putObject(e.getKey());
+            healthJson(m, e.getValue());
+        }
+
+        ArrayNode notes = out.putArray("notifications");
+        for (var n : run.notifications()) {
+            ObjectNode o = notes.addObject();
+            o.put("kind", n.kind().name());
+            o.put("model", n.model());
+            o.put("previous", n.previous());
+            o.put("current", n.current());
+            o.put("message", n.message());
+            ArrayNode added = o.putArray("addedFailing");
+            n.addedFailing().forEach(added::add);
+            ArrayNode fixed = o.putArray("fixedFailing");
+            n.fixedFailing().forEach(fixed::add);
+        }
+        out.put("notified", run.notifications().size());
+        respond(ex, 200, out);
+    }
+
+    private void healthHistory(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        String model = q.get("model");
+        if (model == null || model.isBlank()) {
+            respond(ex, 400, error("bad_request", "缺少 ?model=", java.util.Map.of()));
+            return;
+        }
+        int days;
+        try {
+            days = Integer.parseInt(q.getOrDefault("days", "30"));
+        } catch (NumberFormatException e) {
+            respond(ex, 400, error("bad_request", "days 不是数字", java.util.Map.of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("model", model);
+        ArrayNode points = out.putArray("points");
+        for (var row : healthWatch.history(model, days)) {
+            ObjectNode p = points.addObject();
+            p.put("at", String.valueOf(row.get("at")));
+            p.put("score", (Integer) row.get("score"));
+            p.put("blocking", (Integer) row.get("blocking"));
+            p.put("quality", (Integer) row.get("quality"));
+        }
+        respond(ex, 200, out);
+    }
+
+    /**
+     * 算一个模型的静态体检结果（含概念归属）。
+     *
+     * <p>与 /lint 端点共用一个口径。分成两处实现的话，健康度报的问题
+     * 会和体检页列的对不上 —— 用户会开始怀疑两个数都不对。
+     */
+    private java.util.List<com.cairn.spec.ossie.ModelLint.Finding> lintOf(
+            SemanticModel model) {
+        return conceptCheckEnabled
+                ? com.cairn.spec.ossie.ModelLint.check(
+                        model, activeOntology, activeOntology.concepts())
+                : com.cairn.spec.ossie.ModelLint.check(model);
+    }
+
+    /**
+     * 指标责任人列表。
+     *
+     * <p>默认与已发布模型对账（{@code reconcile=true}），把孤儿单独返回 ——
+     * 一条挂在已删指标上的责任人会让人以为那个数还有人在盯。
+     */
+    private void listOwners(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        boolean reconcile = !"false".equalsIgnoreCase(q.getOrDefault("reconcile", "true"));
+
+        ObjectNode out = JSON.createObjectNode();
+        if (reconcile) {
+            var published = publishedModels();
+            var review = metricOwners.reconcile(published);
+            ArrayNode arr = out.putArray("owners");
+            review.entries().forEach(o -> arr.add(ownerJson(o)));
+            ArrayNode orphans = out.putArray("orphans");
+            review.orphans().forEach(o -> orphans.add(ownerJson(o)));
+        } else {
+            ArrayNode arr = out.putArray("owners");
+            metricOwners.list().forEach(o -> arr.add(ownerJson(o)));
+            out.putArray("orphans");
+        }
+        respond(ex, 200, out);
+    }
+
+    private static ObjectNode ownerJson(MetricOwnerStore.Entry o) {
+        ObjectNode n = JSON.createObjectNode();
+        n.put("model", o.modelName());
+        n.put("metric", o.metricName());
+        if (o.owner() != null) {
+            n.put("owner", o.owner());
+        }
+        if (o.backup() != null) {
+            n.put("backup", o.backup());
+        }
+        if (o.sla() != null) {
+            n.put("sla", o.sla());
+        }
+        if (o.reviewDays() != null) {
+            n.put("reviewDays", o.reviewDays());
+        }
+        if (o.description() != null) {
+            n.put("description", o.description());
+        }
+        n.put("rev", o.rev());
+        if (o.updatedBy() != null) {
+            n.put("updatedBy", o.updatedBy());
+        }
+        if (o.updatedAt() != null) {
+            n.put("updatedAt", o.updatedAt().toString());
+            n.put("overdue", o.reviewOverdue(java.time.Instant.now()));
+        }
+        return n;
+    }
+
+    /**
+     * 保存一条责任人。
+     *
+     * <p><b>指标必须真实存在</b>（在当前已发布模型里）。允许给不存在的指标
+     * 录责任人，会让「孤儿」这个信号失去意义 —— 每个拼错的指标名都会
+     * 制造一条孤儿，而真正该看的那个会被淹没。
+     */
+    private void saveOwner(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String modelName = text(body, "model");
+        String metricName = text(body, "metric");
+
+        var published = publishedModels();
+        var model = published.get(modelName);
+        if (model == null) {
+            respond(ex, 404, error("not_found",
+                    "没有已发布的模型「" + modelName + "」。责任人只能挂在生效的指标上。",
+                    java.util.Map.of()));
+            return;
+        }
+        if (model.metric(metricName).isEmpty()) {
+            respond(ex, 400, error("unknown_metric",
+                    "模型「" + modelName + "」里没有指标「" + metricName + "」。",
+                    java.util.Map.of("available",
+                            new java.util.TreeSet<>(model.metrics().keySet()))));
+            return;
+        }
+
+        Integer reviewDays = body.hasNonNull("reviewDays") ? body.get("reviewDays").asInt() : null;
+        Integer rev = body.hasNonNull("rev") ? body.get("rev").asInt() : null;
+        var saved = metricOwners.save(modelName, metricName,
+                optional(body, "owner"), optional(body, "backup"),
+                optional(body, "sla"), reviewDays, optional(body, "description"),
+                rev, textOr(body, "by", "anonymous"));
+        respond(ex, 200, ownerJson(saved));
+    }
+
+    private void deleteOwner(HttpExchange ex, String modelName, String metricName)
+            throws IOException, SQLException {
+        boolean removed = metricOwners.delete(
+                java.net.URLDecoder.decode(modelName, java.nio.charset.StandardCharsets.UTF_8),
+                java.net.URLDecoder.decode(metricName, java.nio.charset.StandardCharsets.UTF_8));
+        if (!removed) {
+            respond(ex, 404, error("not_found", "没有这条责任人记录", java.util.Map.of()));
+            return;
+        }
+        respond(ex, 200, java.util.Map.of("status", "ok"));
+    }
+
+    private void listComments(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        String subject = q.get("subject");
+        if (subject == null || subject.isBlank()) {
+            respond(ex, 400, error("bad_request",
+                    "缺少 ?subject=（model:<名> / metric:<模型>.<指标> / version:<id>）",
+                    java.util.Map.of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("subject", subject);
+        ArrayNode arr = out.putArray("comments");
+        for (var c : comments.list(subject)) {
+            arr.add(commentJson(c));
+        }
+        respond(ex, 200, out);
+    }
+
+    private void addComment(HttpExchange ex) throws IOException, SQLException {
+        JsonNode body = readBody(ex);
+        String subject = text(body, "subject");
+        String text = text(body, "body");
+        var saved = comments.add(subject, text, textOr(body, "author", "anonymous"));
+        respond(ex, 201, commentJson(saved));
+    }
+
+    private void commentsForModel(HttpExchange ex) throws IOException, SQLException {
+        var q = decodedQueryParams(ex);
+        String model = q.get("model");
+        if (model == null || model.isBlank()) {
+            respond(ex, 400, error("bad_request", "缺少 ?model=", java.util.Map.of()));
+            return;
+        }
+        ObjectNode out = JSON.createObjectNode();
+        out.put("model", model);
+        ArrayNode arr = out.putArray("comments");
+        for (var c : comments.forModel(model)) {
+            arr.add(commentJson(c));
+        }
+        respond(ex, 200, out);
+    }
+
+    private static ObjectNode commentJson(CommentStore.Comment c) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("id", c.id());
+        o.put("subject", c.subject());
+        o.put("body", c.body());
+        o.put("author", c.author());
+        o.put("at", c.at().toString());
+        return o;
     }
 
     // ────────────────────────────────────────────────────────

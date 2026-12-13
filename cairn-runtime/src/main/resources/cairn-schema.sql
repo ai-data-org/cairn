@@ -158,3 +158,77 @@ CREATE TABLE IF NOT EXISTS cairn_datasource (
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_datasource_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据源注册表。密码不落库';
+
+-- ---------------------------------------------------------------------
+-- 指标的治理元数据：责任人 / SLA / 复核周期。
+--
+-- **为什么不写进模型文档**：这些是「谁负责」的组织信息，不是「怎么算」
+-- 的语义信息。写进 Ossie 文档有两个后果 ——
+--   1. 换责任人就要发布一个新模型版本，而那会让所有查询重新做影响面分析
+--   2. 同一份模型被复制到别的环境时，带走一个跟你无关的人名
+--
+-- 所以它挂在「模型名 + 指标名」上，不随版本走。指标改名或删掉时，
+-- 这一行会变成孤儿 —— 那**是可见的**，由 health 接口报出来，
+-- 而不是让一条过期责任人静默留在那里。
+--
+-- 没有外键：模型可以软删、指标可以随版本改名。用软约束（对账）比硬约束
+-- 更符合这张表的性质 —— 它记录的是组织事实，不是引用完整性。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_metric_owner (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  model_name  VARCHAR(128) NOT NULL                COMMENT '模型名。与 cairn_model.name 对应，但不做外键',
+  metric_name VARCHAR(128) NOT NULL                COMMENT '指标名。模型里的指标名',
+  owner       VARCHAR(128) NULL                    COMMENT '责任人（用户名或团队名）',
+  backup      VARCHAR(128) NULL                    COMMENT '备用责任人。主责不在时找谁',
+  sla         VARCHAR(32)  NULL                    COMMENT 'SLA。如 每日 08:00 前、每周一。自由文本，不做解析',
+  review_days INT          NULL                    COMMENT '复核周期（天）。0 或空 = 不复核。到期由健康度提示',
+  description VARCHAR(512) NULL                    COMMENT '备注：口径约定、已知问题',
+  rev         INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号',
+  updated_by  VARCHAR(128) NULL                    COMMENT '最后修改人',
+  updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cairn_metric_owner (model_name, metric_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='指标责任人。与模型版本解耦，不随发布变更';
+
+-- ---------------------------------------------------------------------
+-- 协作评论。追加式：**没有编辑、没有删除**。
+--
+-- 多人维护一个模型时，「这行为什么这么写」会丢。把原因写在提交说明里
+-- 是一种办法，但改模型的人很少会去翻别的系统的提交历史。
+--
+-- 为什么不给编辑：评论一旦可改，它就不再是「当时谁说了什么」的记录，
+-- 而是「现在是这么说的」。治理要靠后者的话，就不需要评论了，
+-- 直接改模型说明即可。追加式让它天然成为一条时间线。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_comment (
+  id         BIGINT       NOT NULL AUTO_INCREMENT,
+  subject    VARCHAR(160) NOT NULL                COMMENT '评论对象：model:name / metric:model.metric / version:id',
+  body       TEXT         NOT NULL                COMMENT '正文。纯文本，不解析 markdown',
+  author     VARCHAR(128) NOT NULL                COMMENT '作者',
+  created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发表时间',
+  PRIMARY KEY (id),
+  KEY idx_cairn_comment_subject (subject, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='协作评论。追加式，不可编辑不可删除';
+
+-- ---------------------------------------------------------------------
+-- 体检快照。每次定时体检写一批，用来回答「和上次比变了什么」。
+--
+-- 为什么存快照而不是只存「上次的结论」：只存结论时，「昨天 82、今天 78」
+-- 这种慢慢腐化看不出来 —— 每天都只差一点点，而累积三个月就是另一个模型。
+-- 快照能画出趋势，也能在事故后回看「哪个版本开始掉的」。
+--
+-- failing_ids 存检查项 id（见 ModelHealth.Check.id），不是文案：
+-- 文案会改，而「和上次比」必须建立在不会变的东西上。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_health_snapshot (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  taken_at    TIMESTAMP    NOT NULL                COMMENT '体检时间。同一批写入共享同一时刻',
+  model_name  VARCHAR(128) NOT NULL                COMMENT '模型名',
+  score       INT          NOT NULL                COMMENT '0–100',
+  blocking    INT          NOT NULL                COMMENT '未通过的阻断项数',
+  quality     INT          NOT NULL                COMMENT '未通过的质量项数',
+  failing_ids VARCHAR(512) NULL                    COMMENT '未通过的检查项 id，逗号分隔。空 = 全过',
+  PRIMARY KEY (id),
+  KEY idx_cairn_health_taken (taken_at),
+  KEY idx_cairn_health_model (model_name, taken_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型体检快照。用于「和上次比变了什么」';

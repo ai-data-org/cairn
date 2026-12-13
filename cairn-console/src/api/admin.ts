@@ -1009,3 +1009,142 @@ export interface ModelListResult {
     pending: number
   }
 }
+
+// ── 治理（M8）──
+
+/** 一个健康度检查项。与 `ModelHealth.Check` 对应。 */
+export interface HealthCheck {
+  id: string
+  title: string
+  /** 为什么这是个问题。**不是可选** —— 只说「有问题」的报告没人看。 */
+  why: string
+  pass: boolean
+  weight: number
+  severity: 'BLOCKING' | 'QUALITY'
+  /** 没过时具体是哪些地方。过了就是空数组。 */
+  detail: string[]
+}
+
+export interface ModelHealth {
+  score: number
+  /**
+   * 现在能不能放心查。
+   *
+   * **只看阻断项，不看分数** —— 一个 85 分但缺基数的模型不能查；
+   * 一个 70 分、阻断项为零的模型可以放心用。
+   */
+  usable: boolean
+  blocking: number
+  quality: number
+  checks: HealthCheck[]
+  metricCount?: number
+  metricsWithOwner?: number
+  ownersOverdue?: number
+  /** 指标清单。治理页指派责任人时直接用它，不必再逐版本取结构。 */
+  metrics?: Array<{ name: string; description?: string }>
+}
+
+export interface HealthOverview {
+  models: Array<ModelHealth & { model: string }>
+  summary: {
+    modelCount: number
+    usable: number
+    unusable: number
+    averageScore: number
+    /** 挂在已删指标上的责任人数。它必须可见 —— 否则会以为那个数还有人在盯。 */
+    orphanOwners: number
+  }
+  orphans: Array<{ model: string; metric: string; owner?: string }>
+}
+
+/** 一条体检变化通知。只在结论变化时出现。 */
+export interface HealthNotification {
+  kind: 'BASELINE' | 'BECAME_USABLE' | 'BECAME_UNUSABLE' | 'REGRESSED' | 'IMPROVED'
+  model: string
+  previous: number
+  current: number
+  addedFailing: string[]
+  fixedFailing: string[]
+  message: string
+}
+
+export interface HealthRun {
+  takenAt: string
+  results: Record<string, ModelHealth>
+  notifications: HealthNotification[]
+  notified: number
+}
+
+export interface HealthPoint {
+  at: string
+  score: number
+  blocking: number
+  quality: number
+}
+
+/** 指标责任人。与模型版本解耦，不随发布变更。 */
+export interface MetricOwner {
+  model: string
+  metric: string
+  owner?: string
+  backup?: string
+  sla?: string
+  reviewDays?: number
+  description?: string
+  rev: number
+  updatedBy?: string
+  updatedAt?: string
+  /** 复核周期到期。没设周期时恒为 false。 */
+  overdue?: boolean
+}
+
+export interface OwnerList {
+  owners: MetricOwner[]
+  /** 挂在已删指标上的记录。 */
+  orphans: MetricOwner[]
+}
+
+export interface Comment {
+  id: number
+  subject: string
+  body: string
+  author: string
+  at: string
+}
+
+export const governanceApi = {
+  health: () => http.get<HealthOverview>('/health'),
+  runHealth: () => http.post<HealthRun>('/health/run', {}),
+  healthHistory: (model: string, days = 30) =>
+    http.get<{ model: string; points: HealthPoint[] }>(
+      `/health/history?model=${encodeURIComponent(model)}&days=${days}`,
+    ),
+
+  owners: () => http.get<OwnerList>('/owners'),
+  saveOwner: (body: {
+    model: string
+    metric: string
+    owner?: string
+    backup?: string
+    sla?: string
+    reviewDays?: number | null
+    description?: string
+    rev?: number
+    by?: string
+  }) => http.put<MetricOwner>('/owners', body),
+  deleteOwner: (model: string, metric: string) =>
+    http.delete<{ status: string }>(
+      `/owners/${encodeURIComponent(model)}/${encodeURIComponent(metric)}`,
+    ),
+
+  comments: (subject: string) =>
+    http.get<{ subject: string; comments: Comment[] }>(
+      `/comments?subject=${encodeURIComponent(subject)}`,
+    ),
+  addComment: (subject: string, body: string, author?: string) =>
+    http.post<Comment>('/comments', { subject, body, author }),
+  commentsForModel: (model: string) =>
+    http.get<{ model: string; comments: Comment[] }>(
+      `/comments/for-model?model=${encodeURIComponent(model)}`,
+    ),
+}

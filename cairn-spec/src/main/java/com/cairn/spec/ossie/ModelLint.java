@@ -32,16 +32,52 @@ public final class ModelLint {
     }
 
     /**
-     * @param relationship 关系名
+     * 一类问题的稳定标识。
+     *
+     * <p>为什么要有它,而 {@link #problem()} 不够:{@code problem} 是给人看的文案,
+     * 会改写、会翻译、会因补充说明而变长。**健康度评分与问题分类不能建立在
+     * 文案上** —— 改一句措辞就让分数变了,那种分数没人敢信。这里给每个
+     * 类别一个不会变的代号。
+     */
+    public enum Code {
+        /** 关系没写 cardinality。所有依赖它的查询都会被拒绝。 */
+        MISSING_CARDINALITY,
+        /** 字段挂在生效本体里不存在的概念上。筛父概念时**静默不展开**。 */
+        UNKNOWN_CONCEPT,
+        /** 字段挂在叶子概念上。筛父概念时同样不展开,但这是设计选择。 */
+        LEAF_CONCEPT
+    }
+
+    /**
+     * 严重程度。只有两档,因为第三档没法行动。
+     *
+     * <ul>
+     *   <li>{@link #BLOCKING} —— 不改就出不了正确的数:查询被拒,或结果静默不对</li>
+     *   <li>{@link #QUALITY} —— 能查,但 agent 和人更容易用错</li>
+     * </ul>
+     */
+    public enum Severity { BLOCKING, QUALITY }
+
+    /**
+     * @param code         问题类别。**稳定**,不随文案改变
+     * @param severity     严重程度
+     * @param relationship 关系名,或 {@code dataset.field}(概念归属类问题)
      * @param problem      问题描述
      * @param suggested    建议(可空)。刻意是文本而不是枚举:
      *                     建议需要解释理由,而理由因模型而异
      */
     public record Finding(
+            Code code,
+            Severity severity,
             String relationship,
             String problem,
             String suggested
-    ) {}
+    ) {
+        /** 兼容构造器:没写 code 时按「缺基数 + 阻断」处理 —— 那是唯一的旧类别。 */
+        public Finding(String relationship, String problem, String suggested) {
+            this(Code.MISSING_CARDINALITY, Severity.BLOCKING, relationship, problem, suggested);
+        }
+    }
 
     /**
      * 体检（不检查概念归属）。返回全部发现,按严重程度排序。
@@ -83,6 +119,7 @@ public final class ModelLint {
                 }
                 for (var r : ref.getValue()) {
                     findings.add(new Finding(
+                            Code.UNKNOWN_CONCEPT, Severity.BLOCKING,
                             r.name(),
                             "这个概念归属「" + concept + "」在生效的本体里找不到。"
                                     + "按它筛选时不会展开，筛出来的结果不可信。",
@@ -119,6 +156,7 @@ public final class ModelLint {
                 if (!knownConcepts.contains(concept)) {
                     for (var r : ref.getValue()) {
                         findings.add(new Finding(
+                                Code.UNKNOWN_CONCEPT, Severity.BLOCKING,
                                 r.name(),
                                 "这个概念归属「" + concept + "」在生效的本体里找不到。"
                                         + "按它筛选时不会展开，筛出来的结果不可信。",
@@ -128,6 +166,7 @@ public final class ModelLint {
                 } else if (closure.closureOf(concept).size() <= 1) {
                     for (var r : ref.getValue()) {
                         findings.add(new Finding(
+                                Code.LEAF_CONCEPT, Severity.QUALITY,
                                 r.name(),
                                 "这个概念归属「" + concept + "」没有子类型，按它筛选时不会展开。"
                                         + "字段通常应当归属到一个有子类型的父概念上。",
@@ -178,6 +217,7 @@ public final class ModelLint {
                 }
                 for (var r : ref.getValue()) {
                     findings.add(new Finding(
+                            Code.LEAF_CONCEPT, Severity.QUALITY,
                             r.name(),
                             "这个概念归属「" + concept + "」没有子类型，按它筛选时不会展开。"
                                     + "字段通常应当归属到一个有子类型的父概念上。",
@@ -202,6 +242,7 @@ public final class ModelLint {
                 // 用户在 YAML 里写的是原名，让他去找一个带后缀的关系会找不到。
                 String name = stripReversed(edge.relationship().name());
                 findings.add(new Finding(
+                        Code.MISSING_CARDINALITY, Severity.BLOCKING,
                         name,
                         "没有声明 cardinality。所有依赖这条关系的查询都会被拒绝 —— "
                                 + "引擎无法证明 join 之后行数不会放大。",
