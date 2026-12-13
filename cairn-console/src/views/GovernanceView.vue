@@ -79,6 +79,20 @@ const ownerForm = ref({
 const ownerSaving = ref(false)
 const ownerError = ref('')
 
+/**
+ * 表单是不是一个字段都没填。
+ *
+ * 允许保存一条全空的记录，会写出「有记录但没人负责」的状态 ——
+ * 那会让「责任人 N/M」虚高。后端也拒绝，这里提前禁用按钮，
+ * 让用户在点之前就知道差什么。
+ */
+const ownerFormEmpty = computed(() =>
+  !ownerForm.value.owner.trim()
+  && !ownerForm.value.backup.trim()
+  && !ownerForm.value.sla.trim()
+  && ownerForm.value.reviewDays === ''
+  && !ownerForm.value.description.trim())
+
 const route = useRoute()
 const router = useRouter()
 
@@ -92,6 +106,12 @@ const router = useRouter()
 function applyAssignQuery(): void {
   const raw = route.query.assign
   if (typeof raw !== 'string' || !raw) return
+
+  // 无论成功还是失败，都把它从地址栏去掉。
+  // 只清成功的那一支，会让格式错误在每次刷新时重复弹一遍 ——
+  // 而用户可能只是从别处带着这个参数过来，并不知道它错了。
+  void router.replace({ path: route.path })
+
   const dot = raw.indexOf('.')
   if (dot <= 0) {
     error.value = `?assign 的格式应为 <模型>.<指标>，收到：${raw}`
@@ -99,11 +119,23 @@ function applyAssignQuery(): void {
   }
   const model = raw.slice(0, dot)
   const metric = raw.slice(dot + 1)
+
+  // 指标存不存在，前端已经知道（health 里带着每个模型的指标清单）。
+  // 让用户填完表单再被后端拒绝，是在用一次徒劳的网络往返换一个
+  // 本来就能立刻回答的问题。
+  const known = health.value?.models
+    .find((m) => m.model === model)
+    ?.metrics?.some((x) => x.name === metric)
+  if (!known) {
+    error.value = health.value?.models.some((m) => m.model === model)
+      ? `模型「${model}」里没有指标「${metric}」。`
+      : `没有已发布的模型「${model}」。责任人只能挂在生效的指标上。`
+    return
+  }
+
   const existing = owners.value?.owners.find(
     (o) => o.model === model && o.metric === metric)
   openOwner(model, metric, existing)
-  // 用完就把它从地址栏去掉 —— 否则刷新页面会再次弹出表单
-  void router.replace({ path: route.path })
 }
 
 /**
@@ -169,12 +201,27 @@ async function saveOwner(): Promise<void> {
   }
 }
 
-async function removeOwner(model: string, metric: string): Promise<void> {
+/**
+ * 删除前的确认。
+ *
+ * 责任人记录里写着「谁负责这个数」与交接约定 —— 那是从别处补不回来的
+ * 信息。误点一下就没有了，而删除本身不可撤销（不像模型能回滚版本）。
+ * 数据源页早就有这层确认，这里不该例外。
+ */
+const pendingDelete = ref<{ model: string; metric: string; owner?: string } | null>(null)
+const deleting = ref(false)
+
+async function confirmDeleteOwner(): Promise<void> {
+  if (!pendingDelete.value) return
+  deleting.value = true
   try {
-    await governanceApi.deleteOwner(model, metric)
+    await governanceApi.deleteOwner(pendingDelete.value.model, pendingDelete.value.metric)
+    pendingDelete.value = null
     await load()
   } catch (e: unknown) {
     error.value = errorMessage(e)
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -427,7 +474,9 @@ onMounted(async () => {
             <button class="btn btn-quiet btn-sm" type="button"
               @click="openOwner(o.model, o.metric, o)">编辑</button>
             <button class="btn btn-quiet btn-sm" type="button"
-              @click="removeOwner(o.model, o.metric)">删除</button>
+              @click="pendingDelete = { model: o.model, metric: o.metric, owner: o.owner }">
+              删除
+            </button>
           </div>
         </div>
 
@@ -496,8 +545,13 @@ onMounted(async () => {
         <p v-if="ownerError" class="note note-danger" role="alert">{{ ownerError }}</p>
 
         <div class="owner-form-actions">
+          <span v-if="ownerFormEmpty" class="field-note owner-form-hint">
+            至少填一项。要撤掉这条记录请点「删除」。
+          </span>
           <button class="btn btn-quiet" type="button" @click="editingOwner = null">取消</button>
-          <button class="btn btn-primary" type="button" :disabled="ownerSaving"
+          <button class="btn btn-primary" type="button"
+            :disabled="ownerSaving || ownerFormEmpty"
+            :title="ownerFormEmpty ? '至少填一项；要撤掉这条请点删除' : ''"
             @click="saveOwner">
             {{ ownerSaving ? '保存中…' : '保存' }}
           </button>
@@ -549,6 +603,32 @@ onMounted(async () => {
               {{ commentPosting ? '发表中…' : '发表' }}
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 删除确认 -->
+    <div v-if="pendingDelete" class="modal-mask" @click.self="pendingDelete = null">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="删除责任人">
+        <h2 class="modal-title">
+          删除 {{ pendingDelete.model }}.{{ pendingDelete.metric }} 的责任人？
+        </h2>
+        <p>
+          <template v-if="pendingDelete.owner">
+            「{{ pendingDelete.owner }}」的指派与交接约定会一起删掉，
+            这些内容从别处补不回来。
+          </template>
+          <template v-else>
+            这条记录会被删掉。
+          </template>
+          指标本身不受影响。
+        </p>
+        <div class="modal-actions">
+          <button class="btn btn-quiet" type="button" @click="pendingDelete = null">取消</button>
+          <button class="btn btn-danger" type="button" :disabled="deleting"
+            @click="confirmDeleteOwner">
+            {{ deleting ? '删除中…' : '确认删除' }}
+          </button>
         </div>
       </div>
     </div>
@@ -907,8 +987,13 @@ onMounted(async () => {
   gap: var(--space-3);
 }
 
+.owner-form-hint {
+  margin-right: auto;
+}
+
 .owner-form-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-3);
@@ -991,6 +1076,53 @@ onMounted(async () => {
 @media (max-width: 700px) {
   .gov-summary {
     gap: 8px;
+  }
+
+  /*
+   * 指标行在窄屏改成两行：
+   *
+   *   第一行：[指标名 ............] [责任人] [按钮]
+   *   第二行：[说明，可换行]
+   *
+   * 原来照搬桌面的三栏比例（名字 30% / 说明 flex / 责任人 14%），
+   * 375px 下名字只剩 110px —— 「retail.refund_amount」被截成
+   * 「retail.refund_…」，而名字正是用户用来认这一行的那一列。
+   *
+   * 名字不能给 100% 宽度：flex-wrap 下它会独占一行，把责任人跟按钮
+   * 挤到下一行、说明再挤到第三行 —— 变成三行且顺序全乱。
+   * 让它 flex:1 吃剩余宽度，其余两个 flex:none 跟在同一行。
+   */
+  .metric-row {
+    flex-wrap: wrap;
+    gap: 4px var(--space-2);
+    align-items: center;
+  }
+
+  .metric-row-id {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    overflow: visible;
+    white-space: normal;
+    word-break: break-all;
+  }
+
+  .metric-row-owner {
+    flex: none;
+    width: auto;
+    text-align: right;
+  }
+
+  .metric-row > button {
+    flex: none;
+  }
+
+  /* 说明另起一行，占满整行、允许换行。它是辅助信息，不该抢名字的位置。 */
+  .metric-row-desc {
+    flex-basis: 100%;
+    order: 9;
+    overflow: visible;
+    white-space: normal;
   }
 
   .health-head {

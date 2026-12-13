@@ -118,6 +118,29 @@ class MetricOwnerStoreTest {
         }
 
         @Test
+        @DisplayName("一个字段都没填时拒绝 —— 空记录会让「责任人 N/M」虚高")
+        void rejectsAllBlank() {
+            // 「有记录」与「有人负责」必须同一件事。允许写一条全空的记录，
+            // 会让覆盖率这个数不再可信：点开看写着「未指派」，
+            // 但统计里算它一个。
+            assertThatThrownBy(() ->
+                    owners.save("retail", "revenue", null, null, null, null, null, null, "x"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("至少填一项");
+            assertThatThrownBy(() ->
+                    owners.save("retail", "revenue", "  ", "", null, null, "\t", null, "x"))
+                    .as("空白字符串等同于没填")
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("只填复核周期也算填了 —— 不是只有责任人算数")
+        void reviewDaysAloneIsEnough() throws Exception {
+            var e = owners.save("retail", "revenue", null, null, null, 30, null, null, "x");
+            assertThat(e.reviewDays()).isEqualTo(30);
+        }
+
+        @Test
         @DisplayName("复核周期不能是负数")
         void negativeReviewDaysRejected() {
             assertThatThrownBy(() ->

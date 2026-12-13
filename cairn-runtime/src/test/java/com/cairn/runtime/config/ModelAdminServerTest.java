@@ -2416,6 +2416,21 @@ class ModelAdminServerTest {
         }
 
         @Test
+        @DisplayName("责任人：全空时 400，不写出「有记录没人负责」的状态")
+        void ownerRejectsBlankRecord() throws Exception {
+            publishModel("retail");
+
+            var blank = put("/admin/owners",
+                    "{\"model\":\"retail\",\"metric\":\"revenue\"}");
+
+            assertThat(blank.statusCode()).isEqualTo(400);
+            assertThat(json(blank).get("message").asText()).contains("至少填一项");
+
+            // 库里不该留下这条记录
+            assertThat(json(get("/admin/owners")).get("owners")).isEmpty();
+        }
+
+        @Test
         @DisplayName("责任人：rev 过期时 409，不覆盖别人的修改")
         void ownerOptimisticLock() throws Exception {
             publishModel("retail");

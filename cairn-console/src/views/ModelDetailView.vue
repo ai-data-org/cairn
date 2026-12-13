@@ -951,12 +951,6 @@ watch(() => current.value?.id, () => {
                 <li v-for="m in structure.metrics" :key="m.name">
                   <code class="mono">{{ m.name }}</code>
                   <span class="dim">{{ m.sql }}</span>
-                  <!-- 责任人入口。放在指标旁边而不是另开一页：
-                       用户看到「这个指标」，才会想到「谁负责它」。 -->
-                  <RouterLink
-                    class="metric-owner-link"
-                    :to="{ path: '/governance', query: { assign: `${props.name}.${m.name}` } }"
-                  >责任人</RouterLink>
                 </li>
               </ul>
             </template>
@@ -1476,18 +1470,6 @@ watch(() => current.value?.id, () => {
 }
 
 .metric-list li { display: flex; gap: var(--space-2); align-items: baseline; }
-
-.metric-owner-link {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--accent-deep);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.metric-owner-link:hover {
-  text-decoration: underline;
-}
 
 .missing-tables {
   margin-top: var(--space-2);

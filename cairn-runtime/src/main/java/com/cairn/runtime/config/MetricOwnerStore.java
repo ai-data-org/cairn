@@ -167,6 +167,26 @@ public final class MetricOwnerStore {
             throw new IllegalArgumentException("复核周期不能是负数");
         }
 
+        // 一个字段都没填的记录不该存在。
+        //
+        // 「有记录」与「有人负责」在这张表里必须是同一件事 —— 否则
+        // 「责任人 2/4」会虚高，而点开看那个指标写着「未指派」。
+        // 那比没填更糟：它让覆盖率这个数不再可信。
+        //
+        // 不在这里静默删掉旧记录：用户清空表单的本意可能是「撤掉这个人」，
+        // 也可能是「填错了先清掉」。两者都该由用户明确选择删除，
+        // 而不是被一次保存悄悄执行。所以这里只拒绝。
+        boolean allBlank = blankToNull(owner) == null
+                && blankToNull(backup) == null
+                && blankToNull(sla) == null
+                && reviewDays == null
+                && blankToNull(description) == null;
+        if (allBlank) {
+            throw new IllegalArgumentException(
+                    "至少填一项：责任人、备用责任人、SLA、复核周期或备注。"
+                            + "要撤掉这条记录请点删除。");
+        }
+
         Optional<Entry> existing = find(modelName, metricName);
         if (existing.isEmpty()) {
             try (PreparedStatement ps = conn.prepareStatement("""
