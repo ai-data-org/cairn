@@ -245,6 +245,13 @@ export interface RelationshipDraft {
   toColumns: string[]
   /** 空表示模型没声明 —— Cairn 会拒绝依赖它的查询（ADR-0003） */
   cardinality?: string
+  /**
+   * 这条边实现的是哪个概念上的父子层级（如 `Dept`）。空表示普通关系。
+   *
+   * 填了它，`IN_SUBTREE` / `IN_ANCESTORS` 才能编译成递归查询（ADR-0029）。
+   * 只能是自关联：from 是子节点、持有指向父的列。
+   */
+  hierarchy?: string
 }
 
 /**
@@ -974,6 +981,12 @@ export interface TryResult {
   result?: {
     status?: string
     reason?: string
+    /** 谁来修这个拒绝。AGENT / MODEL_AUTHOR / ADMIN —— 三者的下一步完全不同。 */
+    fixableBy?: 'AGENT' | 'MODEL_AUTHOR' | 'ADMIN' | string
+    /** 改一下查询就能过吗。`false` 表示换个问法也没用。 */
+    recoverable?: boolean
+    /** 面向用户的一句话原因。比 reason 那个枚举代号可读。 */
+    explain?: string
     sql?: string
     params?: unknown[]
     columns?: string[]

@@ -140,6 +140,8 @@ public final class ModelHealth {
         checks.add(primaryKeyCheck(model));
         checks.add(metricExpressionCheck(model));
         checks.add(metricDescriptionCheck(model));
+        checks.add(hierarchyAnchorCheck(lint));
+        checks.add(hierarchyAnchorUnverifiedCheck(lint));
 
         // 排序：失败在前；同为失败时阻断在前；再按权重降序。
         // 界面直接按这个顺序渲染，不需要再排一次 —— 两处排序迟早会不一致。
@@ -174,8 +176,8 @@ public final class ModelHealth {
     /**
      * 基数缺失 —— 唯一一项真正「不修就不能用」的检查。
      *
-     * <p>权重 40：它是分数里最大的一块，因为它的后果是**查询被拒**，
-     * 不是「结果不够漂亮」。别的项全过、这一项没过，分数也只能到 60 ——
+     * <p>权重 35：它是分数里最大的一块，因为它的后果是**查询被拒**，
+     * 不是「结果不够漂亮」。别的项全过、这一项没过，分数也只能到 65 ——
      * 那正是我们想传递的信号：能跑不等于能信。
      */
     private static Check cardinalityCheck(List<ModelLint.Finding> lint) {
@@ -190,7 +192,7 @@ public final class ModelHealth {
                         + "引擎无法证明 join 之后行数不会放大。",
                 missing.isEmpty(),
                 missing,
-                40,
+                35,
                 ModelLint.Severity.BLOCKING);
     }
 
@@ -201,7 +203,7 @@ public final class ModelHealth {
      * 子类型」悄悄失效，用户拿到的是「只筛了这一个值」。所以它是阻断项。
      *
      * <p>与「叶子概念」拆成两个独立检查项，而不是一个检查项的两档 ——
-     * 后者会让同一项在不同模型上权重不同（20 或 5），分数就不可比了。
+     * 后者会让同一项在不同模型上权重不同（15 或 5），分数就不可比了。
      */
     private static Check danglingConceptCheck(List<ModelLint.Finding> lint) {
         List<String> unknown = lint.stream()
@@ -215,7 +217,7 @@ public final class ModelHealth {
                         + "查询照常返回，但结果是「只筛了这一个值」，不是整棵子树。",
                 unknown.isEmpty(),
                 unknown,
-                20,
+                15,
                 ModelLint.Severity.BLOCKING);
     }
 
@@ -260,7 +262,7 @@ public final class ModelHealth {
                         + "而猜错表是「数字看着对、其实取错了源」的常见成因。",
                 missing.isEmpty(),
                 missing,
-                10,
+                8,
                 ModelLint.Severity.QUALITY);
     }
 
@@ -326,7 +328,50 @@ public final class ModelHealth {
                         + "查询能跑，但算的不是你以为的东西。",
                 bad.isEmpty(),
                 bad,
-                15,
+                12,
+                ModelLint.Severity.QUALITY);
+    }
+
+    /**
+     * 层级边锚在非主键列上。
+     *
+     * <p>权重 13 且是**阻断项**：展开用的是另一棵树，数字看着完全正常 ——
+     * 这是本项目最怕的那类失败。
+     */
+    private static Check hierarchyAnchorCheck(List<ModelLint.Finding> lint) {
+        List<String> bad = lint.stream()
+                .filter(f -> f.code() == ModelLint.Code.HIERARCHY_ANCHOR)
+                .map(ModelLint.Finding::relationship)
+                .toList();
+        return new Check(
+                "hierarchy_anchor",
+                "层级边锚在节点主键上",
+                "层级展开拿「标识列」当节点身份。那一列不唯一时，两个节点在树里"
+                        + "被当成同一个 —— 展开出来的是另一棵树，而数字看起来正常。",
+                bad.isEmpty(),
+                bad,
+                13,
+                ModelLint.Severity.BLOCKING);
+    }
+
+    /**
+     * 层级边所在表没声明主键 —— 锚点没法核对。
+     *
+     * <p>权重 3 且是质量项：缺元数据不等于配错，但补上主键就能被检查。
+     */
+    private static Check hierarchyAnchorUnverifiedCheck(List<ModelLint.Finding> lint) {
+        List<String> unverified = lint.stream()
+                .filter(f -> f.code() == ModelLint.Code.HIERARCHY_ANCHOR_UNVERIFIED)
+                .map(ModelLint.Finding::relationship)
+                .toList();
+        return new Check(
+                "hierarchy_anchor_unverified",
+                "层级边所在表声明了主键",
+                "没有主键就核对不了锚点是否唯一。锚点不唯一时展开的是另一棵树，"
+                        + "而那不会报错。",
+                unverified.isEmpty(),
+                unverified,
+                3,
                 ModelLint.Severity.QUALITY);
     }
 
@@ -343,7 +388,7 @@ public final class ModelHealth {
                         + "agent 只能从表达式反推口径 —— 那是最容易答错的一类问题。",
                 missing.isEmpty(),
                 missing,
-                5,
+                4,
                 ModelLint.Severity.QUALITY);
     }
 

@@ -148,6 +148,37 @@ public enum RejectionReason {
     ROW_SCOPE_DENIED(false, FixableBy.ADMIN),
 
     /**
+     * 用了层级筛选（{@code IN_SUBTREE} / {@code IN_ANCESTORS}），但模型里
+     * 没有对应概念的父子关系声明。
+     *
+     * <p>没有声明就展开不了 —— 而**不能退化成「只匹配这个值」**：用户说的是
+     * 「技术体系下面所有部门」，只筛那一个值会得到一个小的、看起来正常的数字。
+     * 所以这里拒绝，并指出要在哪条关系上补什么。
+     *
+     * <p>修复人是模型作者：用户改不了模型。
+     */
+    HIERARCHY_UNBOUND(false, FixableBy.MODEL_AUTHOR),
+
+    /**
+     * 层级关系的标识列不是节点主键。
+     *
+     * <p>递归展开拿「标识列」当节点身份。那一列不唯一时，两个不同的节点
+     * 在树里被并成一个 —— 展开出来的是**另一棵树**，而 SQL 合法、
+     * 数字看着正常。这是本类拒绝里唯一一种「不拒绝就会静默错数」的。
+     */
+    HIERARCHY_ANCHOR(false, FixableBy.MODEL_AUTHOR),
+
+    /**
+     * 当前方言不支持递归 CTE。
+     *
+     * <p>不是查询写错了，也不是模型配错了 —— 是这个库做不到。所以
+     * {@code recoverable=false}，{@code fixableBy=ADMIN}：要么换库，
+     * 要么把层级预先展开成一张表。措辞里必须说清这一点，
+     * 否则用户会一直改查询。
+     */
+    RECURSION_UNSUPPORTED(false, FixableBy.ADMIN),
+
+    /**
      * 查询本身在语义上无意义 —— 例如没有任何指标。
      *
      * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
@@ -248,6 +279,9 @@ public enum RejectionReason {
             case MASKED_FILTER -> "不能用脱敏列做筛选条件";
             case ROW_SCOPE_DENIED -> "策略判定这个主体在这些表上没有可见的数据";
             case MISSING_WINDOW_GROUP_BY -> "这个指标是窗口函数，它的排序依据必须出现在分组里";
+            case HIERARCHY_UNBOUND -> "模型里没有声明这个概念上的父子关系，层级筛选展开不了";
+            case HIERARCHY_ANCHOR -> "层级关系用一列不唯一的字段当节点身份，展开出来的不是你以为的那棵树";
+            case RECURSION_UNSUPPORTED -> "当前数据库不支持递归查询，层级筛选无法执行";
             case INVALID_QUERY -> "查询本身不成立";
         };
     }
@@ -269,6 +303,9 @@ public enum RejectionReason {
             case MASKED_FILTER -> "不要用这一列筛选；换一列，或联系管理员申请该列的完整访问权限";
             case ROW_SCOPE_DENIED -> "联系管理员申请这张表的数据权限";
             case MISSING_WINDOW_GROUP_BY -> "把提示里指出的那个字段加到 groupBy 里";
+            case HIERARCHY_UNBOUND -> "在模型的关系上加层级声明；或改用普通的 IN 精确列出要包含的值";
+            case HIERARCHY_ANCHOR -> "在模型里把这条层级关系的 to_columns 改成该表的主键列";
+            case RECURSION_UNSUPPORTED -> "换一个支持递归 CTE 的数据库，或联系管理员把层级预先展开成一张表";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
         };
     }

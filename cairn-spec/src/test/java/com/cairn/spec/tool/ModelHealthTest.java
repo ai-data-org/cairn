@@ -74,15 +74,15 @@ class ModelHealthTest {
         }
 
         @Test
-        @DisplayName("缺基数：分数掉到 60，且判定为不可用")
+        @DisplayName("缺基数：分数掉到 65，且判定为不可用")
         void missingCardinalityDropsScoreAndBlocks() {
             String yaml = HEALTHY.replace("cardinality: ManyToOne\n", "");
 
             var h = ModelHealth.of(load(yaml), lint(yaml));
 
-            // 40 分的基数项没过 = 60 分。这个数字本身不重要，
+            // 35 分的基数项没过 = 65 分。这个数字本身不重要，
             // 重要的是它足够低、且 usable() 为 false。
-            assertThat(h.score()).isEqualTo(60);
+            assertThat(h.score()).isEqualTo(65);
             assertThat(h.usable()).as("缺基数的模型不能放心查").isFalse();
             assertThat(h.blocking()).isEqualTo(1);
         }
@@ -105,7 +105,7 @@ class ModelHealthTest {
         }
 
         @Test
-        @DisplayName("权重合计正好 100 —— 否则「缺一项 40 分」就不再等于「掉 40 分」")
+        @DisplayName("权重合计正好 100 —— 否则「缺一项 35 分」就不再等于「掉 35 分」")
         void weightsSumTo100() {
             var h = ModelHealth.of(load(HEALTHY), lint(HEALTHY));
 

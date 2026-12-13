@@ -49,6 +49,17 @@ const structure = ref<ModelStructure | null>(null)
 const formLoading = ref(false)
 const formError = ref('')
 const formDirty = ref(false)
+/**
+ * 表单的基准文档：表单是从哪一版 YAML 生成的。
+ *
+ * 守卫「YAML 被手改过」不能拿**版本原文**比 —— 写回一次之后编辑器里的
+ * 内容本来就与原文不同，拿原文比对会让第二次写回永远报「YAML 已被改过」，
+ * 用户被锁死在第一次写回之后（实测踩到：改回层级值再写回，报错）。
+ *
+ * 所以基准随每次写回更新：它回答的是「自表单最后一次读写以来，
+ * 编辑器里的 YAML 有没有被手工改过」。
+ */
+const formBaseDoc = ref('')
 /** 展开编辑的是哪个数据集（索引）。null = 都在折叠状态。 */
 const expandedDataset = ref<number | null>(null)
 
@@ -228,6 +239,9 @@ async function setConcept(row: FieldConcept, concept: string): Promise<void> {
       { dataset: row.dataset, field: row.field, concept: concept || null },
     ])
     doc.value = res.doc
+    // 概念编辑同样是服务端改写的产物，不是「手改 YAML」——
+    // 不更新基准的话，改完概念再写回表单会被守卫拦住。
+    formBaseDoc.value = res.doc
     saveOk.value = concept
       ? `已改「${key}」的概念为 ${concept}，记得保存`
       : `已清除「${key}」的概念，记得保存`
@@ -313,6 +327,7 @@ async function loadForm(): Promise<void> {
     structure.value = await api.modelStructure(current.value.id)
     formAvailable.value = true
     formDirty.value = false
+    formBaseDoc.value = doc.value
     mode.value = 'form'
   } catch (e: unknown) {
     formAvailable.value = false
@@ -410,10 +425,10 @@ async function applyForm(): Promise<void> {
 
   // 表单是从服务端那份 doc 解析出来的。若用户切到表单后又在 YAML 改过，
   // 以旧 doc 为基准会覆盖那些改动 —— 要求用户先决定留哪一份。
-  if (doc.value !== (current.value.doc ?? '')) {
-    formError.value = '编辑器里的 YAML 已被改过（不是当前版本原文）。'
-      + '表单是以版本原文为基准生成的，直接写回会覆盖你刚才在 YAML 里的改动。'
-      + '请先保存或撤销 YAML 改动，再切回表单。'
+  if (doc.value !== formBaseDoc.value) {
+    formError.value = '编辑器里的 YAML 在上次表单读写之后被改过。'
+      + '直接写回会覆盖你刚才在 YAML 里的改动 —— '
+      + '请先保存这些改动并重新载入表单，或撤销它们再写回。'
     return
   }
 
@@ -426,6 +441,8 @@ async function applyForm(): Promise<void> {
         relationships: structure.value.relationships,
       })
     doc.value = res.doc
+    // 基准跟上：写回之后编辑器里的内容就是表单的产物，不是「手改」
+    formBaseDoc.value = res.doc
     formDirty.value = false
     if (res.problem) {
       formError.value = `已写回编辑器，但现在还不能保存：${res.problem}`
@@ -697,7 +714,9 @@ watch(() => current.value?.id, () => {
         >
           <span class="version-no mono">v{{ v.versionNo }}</span>
           <span class="tag" :class="statusTag(v.status)">{{ statusLabel(v.status) }}</span>
-          <span class="version-by">{{ v.updatedBy || v.createdBy || '—' }}</span>
+          <span class="version-by" :title="v.updatedBy || v.createdBy || ''">
+            {{ v.updatedBy || v.createdBy || '—' }}
+          </span>
         </button>
       </aside>
 
@@ -934,7 +953,20 @@ watch(() => current.value?.id, () => {
                       placeholder="customer_id"
                       @input="setList(r, 'fromColumns', ($event.target as HTMLInputElement).value)" />
                   </label>
+                  <label class="rel-field rel-hierarchy">
+                    <span class="rel-label">层级（可选）</span>
+                    <input v-model="r.hierarchy" class="input mono"
+                      placeholder="如 Dept，留空表示普通关系"
+                      @input="touchForm" />
+                  </label>
                 </div>
+                <p v-if="r.hierarchy" class="rel-hint">
+                  这是一条<strong>父子边</strong>：{{ r.from || '子表' }} 的
+                  <code class="code-inline">{{ r.fromColumns.join(', ') || '父列' }}</code>
+                  指向它自己的 <code class="code-inline">{{ r.toColumns.join(', ') || '标识列' }}</code>，
+                  所以必须<strong>自关联</strong>（两边同一张表）。
+                  填了之后用户才能按「这棵树往下 / 往上」筛选 —— 展开成一段递归查询。
+                </p>
               </div>
             </div>
             <button class="btn btn-quiet btn-sm" type="button" @click="addRelationship">
@@ -1441,6 +1473,16 @@ watch(() => current.value?.id, () => {
 }
 
 .rel-columns { flex: 2 1 200px; }
+
+/* 层级名很短（「Dept」），但要能输入到复合名 */
+.rel-hierarchy { flex: 1 1 160px; }
+
+.rel-hint {
+  margin: 0.25rem 0 0;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
 
 .form-grid-head {
   background: var(--surface-sunk);

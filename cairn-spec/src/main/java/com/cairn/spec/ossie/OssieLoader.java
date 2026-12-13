@@ -259,7 +259,41 @@ public final class OssieLoader {
         return new Relationship(
                 r.name(), r.from(), r.to(),
                 nullSafe(r.fromColumns()), nullSafe(r.toColumns()),
-                toCardinality(r.cardinality(), r.name(), where));
+                toCardinality(r.cardinality(), r.name(), where),
+                hierarchyOf(r));
+    }
+
+    /**
+     * 关系上的层级声明。
+     *
+     * <pre>
+     *   nonportable_extensions:
+     *     - vendor_name: cairn
+     *       data:
+     *         hierarchy: Dept
+     * </pre>
+     *
+     * <p>与字段的概念归属用同一套约定（{@code vendor_name: cairn} + {@code data}），
+     * 不是因为复用省事，而是因为**同一份文档里两个厂商扩展块格式不一致**
+     * 会让人以为其中一个写错了。
+     */
+    private static String hierarchyOf(OssieDocument.OssieRelationship r) {
+        if (r.nonportableExtensions() == null) {
+            return null;
+        }
+        for (Object ext : r.nonportableExtensions()) {
+            if (!(ext instanceof java.util.Map<?, ?> m)) {
+                continue;
+            }
+            if (!"cairn".equals(m.get("vendor_name"))) {
+                continue;
+            }
+            Object data = m.get("data");
+            if (data instanceof java.util.Map<?, ?> d && d.get("hierarchy") instanceof String h) {
+                return h;
+            }
+        }
+        return null;
     }
 
     /**

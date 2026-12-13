@@ -612,6 +612,24 @@ public final class CairnTools {
             } else {
                 value = scalar(raw);
             }
+            if (op == Filter.Operator.IN_SUBTREE || op == Filter.Operator.IN_ANCESTORS) {
+                // 层级筛选多要一句「哪棵概念树」。缺了就拒绝 —— 猜一个概念名
+                // 会让它去展开另一棵树，而那返回的是**另一批实体的数据**。
+                Object concept = f.get("hierarchyConcept");
+                if (concept == null || String.valueOf(concept).isBlank()) {
+                    throw new IllegalArgumentException(
+                            "层级筛选（" + op + "）必须给 hierarchyConcept："
+                                    + "要说清「这是哪个概念的树」，如 Dept（字段 " + field + "）");
+                }
+                if (value instanceof Filter.Value.List) {
+                    throw new IllegalArgumentException(
+                            "层级筛选的起点必须是一个具体值，不能是列表（字段 " + field + "）");
+                }
+                value = new Filter.Value.Hierarchy(String.valueOf(concept), value);
+            } else if (f.get("hierarchyConcept") != null) {
+                throw new IllegalArgumentException(
+                        "hierarchyConcept 只用于 IN_SUBTREE / IN_ANCESTORS（字段 " + field + "）");
+            }
             out.add(new Filter(String.valueOf(field), op, value));
         }
         return out;

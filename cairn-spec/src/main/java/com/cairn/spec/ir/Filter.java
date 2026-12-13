@@ -37,12 +37,33 @@ public record Filter(
             throw new IllegalArgumentException(
                     "只有 IS NULL 可以接受空值；要判断空请用 IS NULL：" + field);
         }
+        // 层级操作符与层级值必须成对出现。写错方向时最坏的情况是
+        // 渲染器把 Hierarchy 当成普通值绑进 `IN (?)` —— 那会生成
+        // 一个语法错，或者更糟：一个 SQL 能跑、但只匹配了种子值的查询。
+        boolean hierarchyOp = operator == Operator.IN_SUBTREE
+                || operator == Operator.IN_ANCESTORS;
+        if (hierarchyOp != (value instanceof Value.Hierarchy)) {
+            throw new IllegalArgumentException(hierarchyOp
+                    ? field + "：" + operator + " 需要层级值（概念名 + 起点）"
+                    : field + "：层级值只能配 IN_SUBTREE / IN_ANCESTORS 使用");
+        }
     }
 
     public enum Operator {
         EQ("="), NE("<>"), GT(">"), GTE(">="), LT("<"), LTE("<="),
         IN("IN"), NOT_IN("NOT IN"),
-        IS_NULL("IS NULL");
+        IS_NULL("IS NULL"),
+        /**
+         * 「这个值，以及它下面所有的」。见 {@link Value.Hierarchy}。
+         *
+         * <p>与 {@link #IN} 的区别不是语法，是**语义**：{@code IN ('d2')} 只匹配 d2
+         * 自己，{@code IN_SUBTREE('d2')} 匹配 d2 及其整棵子树。两者生成的 SQL
+         * 形状差别很大（后者是一段递归 CTE），所以必须是不同的操作符 ——
+         * 用同一个操作符靠值来区分，等于把语义藏进字符串。
+         */
+        IN_SUBTREE("IN"),
+        /** 同上，但走的是「向上」：这个值的所有祖先。 */
+        IN_ANCESTORS("IN");
 
         private final String symbol;
 
@@ -62,6 +83,37 @@ public record Filter(
 
     /** 筛选值。分开数字与文本，让渲染器不必猜要不要加引号。 */
     public sealed interface Value {
+
+        /**
+         * 层级筛选：某个概念的一棵子树 / 一条祖先链。
+         *
+         * <h2>为什么值里要带概念名，而不是直接带物理列</h2>
+         *
+         * <p>这一层是<b>用户表达</b>（「技术体系下面所有部门」），不该已经绑定到
+         * 某张表上。用户说得出的是「Dept 这棵树上 d2 的子树」，
+         * 而 {@code dept_id} / {@code parent_id} 是哪两列，是模型的事。
+         *
+         * <p>绑定发生在编译期（{@code Cairn.compile}）：概念名要能在模型里
+         * 找到**唯一**一条标了层级的自关联关系，否则拒绝。渲染器只做
+         * 「按已经验证过的绑定拼 SQL」，不重复判断。
+         *
+         * @param concept 概念名。模型里用 {@code nonportable_extensions} 声明
+         *                「这条自关联实现的是这个概念上的父子关系」
+         * @param seed    起点值。子树从它往下，祖先链从它往上
+         */
+        record Hierarchy(String concept, Value seed) implements Value {
+            public Hierarchy {
+                if (concept == null || concept.isBlank()) {
+                    throw new IllegalArgumentException("层级筛选缺概念名");
+                }
+                if (seed == null || seed instanceof List || seed instanceof Null) {
+                    // 层级筛选的起点必须是**一个**具体值：一棵子树不能有多个根
+                    // （那其实就是两次筛选，语义是并集，交给两个条件表达更清楚）
+                    throw new IllegalArgumentException(
+                            "层级筛选的起点必须是一个具体值：" + concept);
+                }
+            }
+        }
 
         record Number(double value) implements Value {}
 

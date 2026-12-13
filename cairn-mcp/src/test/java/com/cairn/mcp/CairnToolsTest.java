@@ -403,4 +403,64 @@ class CairnToolsTest {
             }
         }
     }
+
+    @Nested
+    @DisplayName("筛选解析 —— 层级筛选用 / 误用")
+    class Filters {
+
+        @Test
+        @DisplayName("IN_SUBTREE 缺 hierarchyConcept 时拒绝，而不是猜一个概念")
+        void hierarchyNeedsConcept() {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    CairnTools.parseFilters(List.of(Map.of(
+                            "field", "orders.region",
+                            "operator", "IN_SUBTREE",
+                            "value", "east"))))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("hierarchyConcept");
+        }
+
+        @Test
+        @DisplayName("带 hierarchyConcept 时解析成层级值")
+        void hierarchyParses() {
+            var fs = CairnTools.parseFilters(List.of(Map.of(
+                    "field", "orders.region",
+                    "operator", "IN_SUBTREE",
+                    "value", "east",
+                    "hierarchyConcept", "Region")));
+            assertThat(fs).hasSize(1);
+            assertThat(fs.get(0).value()).isInstanceOf(
+                    com.cairn.spec.ir.Filter.Value.Hierarchy.class);
+            var h = (com.cairn.spec.ir.Filter.Value.Hierarchy) fs.get(0).value();
+            assertThat(h.concept()).isEqualTo("Region");
+            assertThat(h.seed()).isEqualTo(
+                    com.cairn.spec.ir.Filter.Value.text("east"));
+        }
+
+        @Test
+        @DisplayName("层级起点是列表时拒绝 —— 一棵子树不能有多个根")
+        void hierarchySeedMustBeScalar() {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    CairnTools.parseFilters(List.of(Map.of(
+                            "field", "orders.region",
+                            "operator", "IN_ANCESTORS",
+                            "value", List.of("a", "b"),
+                            "hierarchyConcept", "Region"))))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("一个具体值");
+        }
+
+        @Test
+        @DisplayName("普通操作符上带 hierarchyConcept 是错误 —— 不静默忽略")
+        void conceptOnPlainOperatorIsRejected() {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    CairnTools.parseFilters(List.of(Map.of(
+                            "field", "orders.region",
+                            "operator", "EQ",
+                            "value", "east",
+                            "hierarchyConcept", "Region"))))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("IN_SUBTREE");
+        }
+    }
 }

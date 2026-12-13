@@ -1670,6 +1670,9 @@ public final class ModelAdminServer {
             if (r.cardinality() != null) {
                 n.put("cardinality", r.cardinality());
             }
+            if (r.hierarchy() != null) {
+                n.put("hierarchy", r.hierarchy());
+            }
         }
         return out;
     }
@@ -1723,7 +1726,8 @@ public final class ModelAdminServer {
                         textOr(r, "to", null),
                         strList(r.get("fromColumns")),
                         strList(r.get("toColumns")),
-                        textOr(r, "cardinality", null)));
+                        textOr(r, "cardinality", null),
+                        textOr(r, "hierarchy", null)));
             }
         }
         // 顶层指标：表单这一版不编辑，传空 → replace 保留原有（见 replace 的注释）
@@ -3506,6 +3510,10 @@ public final class ModelAdminServer {
             case com.cairn.spec.ir.Filter.Value.List l -> l.items().stream()
                     .map(ModelAdminServer::renderValue)
                     .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+            // 层级值要显式写出「哪棵树、从哪出发」—— 只显示种子会让
+            // 界面上的条件看起来像普通的 IN，而它展开出来是一整棵子树。
+            case com.cairn.spec.ir.Filter.Value.Hierarchy h ->
+                    h.concept() + " 树上从 " + renderValue(h.seed()) + " 出发";
         };
     }
 

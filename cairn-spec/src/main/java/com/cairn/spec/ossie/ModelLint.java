@@ -45,7 +45,23 @@ public final class ModelLint {
         /** 字段挂在生效本体里不存在的概念上。筛父概念时**静默不展开**。 */
         UNKNOWN_CONCEPT,
         /** 字段挂在叶子概念上。筛父概念时同样不展开,但这是设计选择。 */
-        LEAF_CONCEPT
+        LEAF_CONCEPT,
+        /**
+         * 层级边锚在非主键列上。
+         *
+         * <p>递归展开用「标识列」当节点身份。那一列不唯一时，两个不同的节点
+         * 在树里被当成同一个 —— 展开出来的是**另一棵树的影子**：
+         * SQL 合法、有数字，只是那棵树不是用户以为的那棵。
+         */
+        HIERARCHY_ANCHOR,
+        /**
+         * 层级边所在表没声明主键，锚点没法核对。
+         *
+         * <p>与 {@link #HIERARCHY_ANCHOR} 分成两类，不是为了措辞，是因为
+         * **它们不该有同一个权重**：锚错了一定是错的，没主键只是没法核对。
+         * 一个检查项两档权重会让不同模型的分数不可比（同 ADR-0028 的教训）。
+         */
+        HIERARCHY_ANCHOR_UNVERIFIED
     }
 
     /**
@@ -231,9 +247,51 @@ public final class ModelLint {
         return List.copyOf(findings);
     }
 
+    /**
+     * 层级边是否锚在节点的唯一标识上。
+     *
+     * <p>「唯一」这里用主键判断：模型声明了主键就以它为准；没声明只能提示
+     * 无法核对，不能断言错了 —— 缺元数据不等于配错。
+     */
+    private static List<Finding> checkHierarchyAnchors(SemanticModel model) {
+        List<Finding> findings = new ArrayList<>();
+        for (var rel : model.relationships()) {
+            if (!rel.isHierarchy()) {
+                continue;
+            }
+            var ds = model.dataset(rel.to()).orElse(null);
+            if (ds == null) {
+                continue;
+            }
+            String anchor = rel.toFields().get(0);
+            if (ds.primaryKey().isEmpty()) {
+                findings.add(new Finding(
+                        Code.HIERARCHY_ANCHOR_UNVERIFIED, Severity.QUALITY,
+                        rel.name(),
+                        "层级关系「" + rel.name() + "」的标识列「" + ds.name() + "." + anchor
+                                + "」没法核对是不是唯一 —— 这张表没声明主键。"
+                                + "标识列不唯一时，层级展开会把两个节点当成同一个。",
+                        "给「" + ds.name() + "」声明 primary_key；或确认「" + anchor + "」本身唯一。"));
+                continue;
+            }
+            if (!ds.primaryKey().contains(anchor)) {
+                findings.add(new Finding(
+                        Code.HIERARCHY_ANCHOR, Severity.BLOCKING,
+                        rel.name(),
+                        "层级关系「" + rel.name() + "」的标识列是「" + ds.name() + "." + anchor
+                                + "」，但它不是这张表的主键（" + String.join(", ", ds.primaryKey())
+                                + "）。层级展开拿它当节点身份 —— 列不唯一时会把不同节点并成一个，"
+                                + "展开出来的是另一棵树。",
+                        "把 to_columns 改成主键列（" + String.join(", ", ds.primaryKey()) + "）。"));
+            }
+        }
+        return findings;
+    }
+
     /** 关系基数检查。与概念无关，三个 check 重载共用。 */
     private static List<Finding> checkRelationshipsAndMetrics(SemanticModel model) {
         List<Finding> findings = new ArrayList<>();
+        findings.addAll(checkHierarchyAnchors(model));
         // 逐个关系检查基数。SemanticModel 已经把 UNKNOWN 保留下来了
         // (OssieLoader 没有替规范默认成 ManyToOne,见 ADR-0003)。
         for (var edge : allDeclaredEdges(model)) {

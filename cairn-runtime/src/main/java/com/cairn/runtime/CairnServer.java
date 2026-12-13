@@ -640,6 +640,12 @@ public final class CairnServer {
         ObjectNode out = JSON.createObjectNode();
         out.put("status", "rejected");
         out.put("reason", r.primaryReason().name());
+        // 「谁来修」与「修得好吗」—— 与 MCP 的 explain_rejection 同口径。
+        // 客户端靠它决定是让用户改查询、叫模型作者，还是找管理员。
+        // 少了这两个字段，UI 只能把三种完全不同的拒绝涂成同一个红色。
+        out.put("fixableBy", r.primaryReason().fixableBy().name());
+        out.put("recoverable", r.primaryReason().isRecoverable());
+        out.put("explain", r.primaryReason().explain());
         ArrayNode diags = out.putArray("diagnostics");
         for (var d : r.diagnostics()) {
             ObjectNode o = diags.addObject();
@@ -725,8 +731,15 @@ public final class CairnServer {
         return new MetricQuery(metrics, groupBy, filters, grain, limit);
     }
 
-    /** 筛选条件允许的键。概念闭包是靠 {@code value} 写成概念名触发的，不是靠 {@code concept} 键。 */
-    private static final Set<String> FILTER_KEYS = Set.of("field", "operator", "value");
+    /**
+     * 筛选条件允许的键。
+     *
+     * <p>概念闭包是靠 {@code value} 写成概念名触发的，不是靠 {@code concept} 键 ——
+     * 所以这里没有 {@code concept}。而层级筛选**需要**多一个键：起点值之外
+     * 还得说清「这是哪个概念的树」，那句话没有地方放。
+     */
+    private static final Set<String> FILTER_KEYS =
+            Set.of("field", "operator", "value", "hierarchyConcept");
 
     private static Filter parseFilter(JsonNode n) {
         if (n == null || !n.isObject()) {
@@ -747,6 +760,22 @@ public final class CairnServer {
         JsonNode v = n.get("value");
         if (v == null) {
             throw new IllegalArgumentException("筛选条件缺 value：" + field);
+        }
+        if (operator == Filter.Operator.IN_SUBTREE || operator == Filter.Operator.IN_ANCESTORS) {
+            // value 是**起点**，概念名单独给。两者都要，缺一个就拒绝 ——
+            // 缺概念名的话没人知道该展开哪棵树。
+            String concept = textOr(n, "hierarchyConcept", null);
+            if (concept == null || concept.isBlank()) {
+                throw new IllegalArgumentException(
+                        "层级筛选用 " + operator + " 时必须给 hierarchyConcept（要展开哪个概念的树）："
+                                + field);
+            }
+            return new Filter(field, operator,
+                    new Filter.Value.Hierarchy(concept, valueOf(v)));
+        }
+        if (n.hasNonNull("hierarchyConcept")) {
+            throw new IllegalArgumentException(
+                    "hierarchyConcept 只在 IN_SUBTREE / IN_ANCESTORS 上有意义：" + field);
         }
         return new Filter(field, operator, valueOf(v));
     }

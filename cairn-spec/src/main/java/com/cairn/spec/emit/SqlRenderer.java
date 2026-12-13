@@ -1,6 +1,7 @@
 package com.cairn.spec.emit;
 
 import com.cairn.spec.ir.Filter;
+import com.cairn.spec.ir.HierarchyBinding;
 import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.ir.TimeGrain;
 import com.cairn.spec.model.Field;
@@ -576,6 +577,7 @@ public final class SqlRenderer {
 
     private static void appendFilters(MetricQuery query, SemanticModel model, AliasMap aliases,
                                       SqlDialect dialect, List<String> predicates, List<Object> params) {
+        int ct = 0;
         for (Filter f : query.filters()) {
             var lookup = model.lookupField(f.field());
             if (!(lookup instanceof SemanticModel.FieldLookup.Found found)) {
@@ -586,6 +588,18 @@ public final class SqlRenderer {
                     aliases, dialect);
             switch (f.operator()) {
                 case IS_NULL -> predicates.add(col + " IS NULL");
+                case IN_SUBTREE, IN_ANCESTORS -> {
+                    // 编译期已经拒绝过「方言不支持」「概念没声明层级」等情况，
+                    // 走到这里说明绑定一定解得出来。解不出来就是编译器 bug ——
+                    // 宁可抛，也不要悄悄退化成「只匹配种子自己」。
+                    var binding = HierarchyBinding.resolve(model,
+                                    (Filter.Value.Hierarchy) f.value(), f.operator().name(),
+                                    f.field())
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "层级筛选未绑定：" + f.field() + " / " + f.operator()));
+                    predicates.add(col + " IN "
+                            + hierarchySubquery(params, binding, dialect, ct++));
+                }
                 case IN, NOT_IN -> {
                     if (!(f.value() instanceof Filter.Value.List list) || list.items().isEmpty()) {
                         throw new IllegalStateException("IN 需要非空列表：" + f.field());
@@ -606,6 +620,92 @@ public final class SqlRenderer {
         }
     }
 
+    /**
+     * 一段层级闭包的递归 CTE，用作 {@code IN (...)} 的右侧。
+     *
+     * <h2>为什么只选出标识列、且必须用 {@code UNION}</h2>
+     *
+     * <p>递归 CTE 的终止条件是「这一轮没有产出新行」。用 {@code UNION ALL}
+     * 的话，数据里只要有一个环（A 的父是 B、B 的父是 A，或者更常见的
+     * 「自己指向自己」），这一轮就永远产出新行 —— 查询不会停，
+     * 直到库的递归深度上限报错。
+     *
+     * <p>用 {@code UNION}（去重）时，环上的行第二轮就被去掉了，递归结束。
+     * 实测 MySQL 8 / PG 17 在 {@code 1→2→3→1} 与自环上都能自然终止。
+     *
+     * <p>所以这里**不需要深度计数列**，也就没有「深度上限到了、悄悄截断」
+     * 这个失败模式 —— 那正是 ADR-0013 当初担心的东西。真正的深链
+     * （超过库的 {@code cte_max_recursion_depth}，MySQL 默认 1000）
+     * 会让库**报错**，那是诚实的失败，不是错的数字。
+     *
+     * <h2>两个方向</h2>
+     *
+     * <p>子树：递归项用「子.父列 = 上轮的标识列」，只带标识列。
+     * <p>祖先链：递归项用「父.标识列 = 上轮的父列」，所以要**带两列** ——
+     * 只带标识列的话，第二轮就不知道该从谁的父往上走了。
+     *
+     * @param ct 本次渲染里的第几个层级 CTE。同一段 SQL 里可以有多个，
+     *           名字必须不同 —— 虽然子查询作用域允许重名，但两个同名 CTE
+     *           出现在一条 SQL 里，人读起来像是同一个东西
+     */
+    private static String hierarchySubquery(List<Object> params, HierarchyBinding b,
+                                            SqlDialect dialect, int ct) {
+        String tree = dialect.quote("cairn_tree_" + ct);
+        String node = dialect.quote("cairn_n");
+        String child = dialect.quote("cairn_c");
+        String parent = dialect.quote("cairn_p");
+        String rec = dialect.quote("cairn_t");
+        String key = dialect.quote("cairn_key");
+        String up = dialect.quote("cairn_up");
+        String table = quoteQualified(dialect, b.table());
+        String keyCol = dialect.quote(b.keyColumn());
+
+        params.add(rawValue(b.seed()));
+
+        if (b.direction() == HierarchyBinding.Direction.SUBTREE) {
+            String parentCol = dialect.quote(b.parentColumn());
+            return "(WITH RECURSIVE " + tree + "(" + key + ") AS ("
+                    // 锚点：起点自己。它一定在结果里 —— 「技术体系下面的部门」
+                    // 按常理包含技术体系自己。不含的话，筛一个叶子节点会得到空集，
+                    // 而那看起来像是「这个部门下面没人」。
+                    + " SELECT " + node + "." + keyCol
+                    + " FROM " + table + " " + node
+                    + " WHERE " + node + "." + keyCol + " = " + dialect.placeholder()
+                    + " UNION"
+                    // 递归项：所有父亲在上一轮里的节点
+                    + " SELECT " + child + "." + keyCol
+                    + " FROM " + table + " " + child
+                    + " JOIN " + tree + " " + rec
+                    + " ON " + child + "." + parentCol + " = " + rec + "." + key
+                    + ") SELECT " + key + " FROM " + tree + ")";
+        }
+
+        String parentCol = dialect.quote(b.parentColumn());
+        return "(WITH RECURSIVE " + tree + "(" + key + ", " + up + ") AS ("
+                + " SELECT " + node + "." + keyCol + ", " + node + "." + parentCol
+                + " FROM " + table + " " + node
+                + " WHERE " + node + "." + keyCol + " = " + dialect.placeholder()
+                + " UNION"
+                + " SELECT " + parent + "." + keyCol + ", " + parent + "." + parentCol
+                + " FROM " + table + " " + parent
+                + " JOIN " + tree + " " + rec
+                + " ON " + parent + "." + keyCol + " = " + rec + "." + up
+                + ") SELECT " + key + " FROM " + tree + ")";
+    }
+
+    /**
+     * 把 {@code dw.dim_depts} 这种带库/模式前缀的来源逐段加引号。
+     *
+     * <p>不整体加引号：那会变成一张名字里带点的表，库会报「表不存在」。
+     */
+    private static String quoteQualified(SqlDialect dialect, String source) {
+        List<String> parts = new ArrayList<>();
+        for (String p : source.split("\\.")) {
+            parts.add(dialect.quote(p));
+        }
+        return String.join(".", parts);
+    }
+
     /** 把类型化的值转成 JDBC 能绑定的 Java 值。 */
     private static Object rawValue(Filter.Value v) {
         return switch (v) {
@@ -614,6 +714,11 @@ public final class SqlRenderer {
             case Filter.Value.Bool b -> b.value();
             case Filter.Value.Null ignored -> null;
             case Filter.Value.List l -> throw new IllegalStateException("列表不能直接绑定");
+            // 层级值不是一个「能绑定的值」：它是一段递归 CTE 的种子，
+            // 由 hierarchySubquery 取出 seed 再绑定。走到这里说明某处把
+            // 整个 Hierarchy 当成普通值传了 —— 那是 bug，不是用户输入问题。
+            case Filter.Value.Hierarchy h -> throw new IllegalStateException(
+                    "层级值不能直接绑定，应先取出种子：" + h.concept());
         };
     }
 }

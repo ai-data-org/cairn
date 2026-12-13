@@ -41,6 +41,24 @@ public interface SqlDialect {
         return "?";
     }
 
+    /**
+     * 这个方言支持递归 CTE 吗。
+     *
+     * <h2>为什么这是一个能力位，而不是「试试看」</h2>
+     *
+     * <p>Doris 2.1 实测：{@code WITH RECURSIVE} 是语法错误，
+     * 而写 {@code WITH h AS (... h ...)} 的自引用会报 {@code Unknown table 'h'}。
+     * 也就是说它既没有递归语法，也不会把自引用当成递归。
+     *
+     * <p>没有能力位的做法是「先生成再看库报错」—— 用户会看到
+     * {@code errCode = 2, detailMessage = Syntax error}，那既不是他的错，
+     * 也没告诉他「这个库根本做不到」。所以这里显式声明，
+     * 由编译器翻译成一条拒绝，说明原因与可选做法。
+     */
+    default boolean supportsRecursiveCte() {
+        return true;
+    }
+
     /** LIMIT 子句。参数已渲染成整数字面量（不是用户输入，无注入面）。 */
     default String limitClause(int n) {
         return "LIMIT " + n;
@@ -91,7 +109,7 @@ public interface SqlDialect {
         }
     };
 
-    /** Apache Doris。语法接近 MySQL（反引号），但有 DATE_TRUNC。 */
+    /** Apache Doris。语法接近 MySQL（反引号），有 DATE_TRUNC，但**没有递归 CTE**。 */
     SqlDialect DORIS = new SqlDialect() {
         @Override
         public String name() {
@@ -106,6 +124,18 @@ public interface SqlDialect {
         @Override
         public String dateTrunc(String unit, String expression) {
             return "DATE_TRUNC(" + expression + ", '" + unit + "')";
+        }
+
+        /**
+         * 2.1.7 实测不支持。
+         *
+         * <p>{@code WITH RECURSIVE h(id) AS (...)} → {@code Syntax error ... Encountered: IDENTIFIER}；
+         * 去掉 {@code RECURSIVE} 写成 {@code WITH h AS (... JOIN h ...)} →
+         * {@code Unknown table 'h'}。两种写法都不成立。
+         */
+        @Override
+        public boolean supportsRecursiveCte() {
+            return false;
         }
     };
 

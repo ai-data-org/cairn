@@ -65,6 +65,9 @@ class CairnServerTest {
                 fields:
                   - name: customer_id
                     expression: {sql: customer_id}
+                  - name: parent_id
+                    expression: {sql: parent_id}
+                    datatype: String
                   - name: region
                     expression: {sql: region}
                     datatype: String
@@ -75,6 +78,15 @@ class CairnServerTest {
                 from_columns: [customer_id]
                 to_columns: [customer_id]
                 cardinality: ManyToOne
+              - name: customer_parent
+                from: customers
+                to: customers
+                from_columns: [parent_id]
+                to_columns: [customer_id]
+                cardinality: ManyToOne
+                nonportable_extensions:
+                  - vendor_name: cairn
+                    data: {hierarchy: Region}
             """;
 
     /** 中文属性值要 URL 编码 —— HTTP 头只允许 ASCII（RFC 7230）。 */
@@ -292,5 +304,76 @@ class CairnServerTest {
         } finally {
             server.swapOntology(com.cairn.ontology.Ontology.empty());
         }
+    }
+
+    // ── 层级筛选（ADR-0029） ──
+
+    @Test
+    @DisplayName("IN_SUBTREE 编译成递归 CTE")
+    void hierarchyFilterCompiles() throws Exception {
+        var r = post("/compile", """
+                {"metrics":["revenue"],"dialect":"postgresql",
+                 "filters":[{"field":"customers.region","operator":"IN_SUBTREE",
+                             "value":"east","hierarchyConcept":"Region"}]}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", ENCODED_EAST);
+
+        assertThat(r.statusCode()).isEqualTo(200);
+        JsonNode body = JSON.readTree(r.body());
+        assertThat(body.get("sql").asText()).contains("WITH RECURSIVE");
+        assertThat(body.get("params").toString()).contains("east");
+    }
+
+    @Test
+    @DisplayName("IN_SUBTREE 缺 hierarchyConcept → 400，不猜")
+    void hierarchyMissingConceptRejected() throws Exception {
+        var r = post("/compile", """
+                {"metrics":["revenue"],
+                 "filters":[{"field":"customers.region","operator":"IN_SUBTREE","value":"east"}]}
+                """, "X-Cairn-User", "u1");
+
+        assertThat(r.statusCode()).isEqualTo(400);
+        assertThat(JSON.readTree(r.body()).get("message").asText())
+                .contains("hierarchyConcept");
+    }
+
+    @Test
+    @DisplayName("Doris 上的层级筛选 → 422 RECURSION_UNSUPPORTED")
+    void hierarchyOnDorisRejected() throws Exception {
+        var r = post("/compile", """
+                {"metrics":["revenue"],"dialect":"doris",
+                 "filters":[{"field":"customers.region","operator":"IN_ANCESTORS",
+                             "value":"east","hierarchyConcept":"Region"}]}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", ENCODED_EAST);
+
+        assertThat(r.statusCode()).isEqualTo(422);
+        JsonNode body = JSON.readTree(r.body());
+        assertThat(body.get("reason").asText()).isEqualTo("RECURSION_UNSUPPORTED");
+        assertThat(body.get("fixableBy").asText()).isEqualTo("ADMIN");
+    }
+
+    @Test
+    @DisplayName("概念没有层级声明 → 422 HIERARCHY_UNBOUND")
+    void hierarchyUnboundRejected() throws Exception {
+        var r = post("/compile", """
+                {"metrics":["revenue"],
+                 "filters":[{"field":"customers.region","operator":"IN_SUBTREE",
+                             "value":"east","hierarchyConcept":"Nope"}]}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", ENCODED_EAST);
+
+        assertThat(r.statusCode()).isEqualTo(422);
+        assertThat(JSON.readTree(r.body()).get("reason").asText())
+                .isEqualTo("HIERARCHY_UNBOUND");
+    }
+
+    @Test
+    @DisplayName("普通操作符上带 hierarchyConcept → 400")
+    void hierarchyConceptOnPlainOperator() throws Exception {
+        var r = post("/compile", """
+                {"metrics":["revenue"],
+                 "filters":[{"field":"customers.region","operator":"EQ",
+                             "value":"east","hierarchyConcept":"Region"}]}
+                """, "X-Cairn-User", "u1");
+
+        assertThat(r.statusCode()).isEqualTo(400);
     }
 }

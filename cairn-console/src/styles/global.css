@@ -362,7 +362,19 @@ textarea.input {
 .head-actions {
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-3);
+}
+
+/*
+ * 操作人输入框要**有上限**。不给宽度时它按内容撑开 ——
+ * 而 .head-actions 是 flex，子项默认不收缩到内容宽度以下。
+ * 实测 375px 下「操作人」输入框排到 351px 宽、整个页头溢出到 488px，
+ * 整页横向滚动。
+ */
+.head-actions .actor {
+  flex: 0 1 200px;
+  min-width: 0;
 }
 
 /* 面包屑：详情页的返回路径 */
@@ -1039,6 +1051,7 @@ td .tag + .tag {
 .versions {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 2px;
   padding: var(--space-2);
   background: var(--surface);
@@ -1056,7 +1069,9 @@ td .tag + .tag {
 
 .version {
   display: grid;
-  grid-template-columns: auto 1fr;
+  /* 第二列是 minmax(0, 1fr) 而不是 1fr：1fr 的最小尺寸是内容宽度，
+     长用户名（或长版本号）会把按钮撑出列表宽度 —— 窄屏实测溢出 100px+。 */
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 2px var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: none;
@@ -1099,6 +1114,11 @@ td .tag + .tag {
   grid-column: 1 / -1;
   font-size: var(--text-xs);
   color: var(--ink-faint);
+  /* 用户名可能很长（邮箱、域账号）；省略比撑破列表好 ——
+     hover 有 title，需要全名时看得到 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 窄屏把版本列表横过来：一屏内能看到更多版本，

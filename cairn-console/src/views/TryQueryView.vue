@@ -41,6 +41,18 @@ const metrics = ref('')
 const groupBy = ref('')
 const limit = ref<number | ''>('')
 
+/**
+ * 筛选条件，一行一条 `field operator value`。
+ *
+ * 试查页此前没有筛选，而层级筛选（「技术体系下面所有部门」）恰好
+ * 是**只有筛选能表达**的东西 —— 没有它，这个能力在界面上根本用不到。
+ *
+ * 格式与权限页的 `rows` 一致：看的人不用再学一套语法。
+ * 层级筛选写成 `costs.dept_id IN_SUBTREE d2 @Dept` —— 末尾的 `@概念名`
+ * 是「这是哪棵树的起点」，缺了它就只能筛一个值，那正是要避免的。
+ */
+const filters = ref('')
+
 const running = ref(false)
 const error = ref('')
 const result = ref<TryResult | null>(null)
@@ -127,6 +139,27 @@ function splitList(raw: string): string[] {
     .filter(Boolean)
 }
 
+/**
+ * 解析一行筛选。
+ *
+ * 刻意只支持空格分隔的三段/四段 —— 一个带空格的文本值在试查里很少见，
+ * 而为了它引入引号规则会让这行输入变得比 SQL 还难写。
+ * 真需要时用 IN + 列表，或者去写正式查询。
+ */
+function parseFilterLine(line: string): Record<string, unknown> | null {
+  const parts = line.trim().split(/\s+/)
+  if (parts.length < 3) return null
+  const [field, opRaw, value, concept] = parts
+  const operator = opRaw.toUpperCase()
+  const hierarchy = operator === 'IN_SUBTREE' || operator === 'IN_ANCESTORS'
+  const f: Record<string, unknown> = { field, operator, value }
+  if (hierarchy) {
+    // `@Dept` 里的 @ 只是视觉分隔 —— 传上去的是概念名本身
+    f.hierarchyConcept = concept?.replace(/^@/, '')
+  }
+  return f
+}
+
 async function run(): Promise<void> {
   error.value = ''
   result.value = null
@@ -149,6 +182,29 @@ async function run(): Promise<void> {
   }
   if (limit.value !== '' && Number(limit.value) > 0) {
     query.limit = Number(limit.value)
+  }
+  const parsed = filters.value
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (parsed.length > 0) {
+    const list: Array<Record<string, unknown>> = []
+    for (const line of parsed) {
+      const f = parseFilterLine(line)
+      if (!f) {
+        error.value = `这一行筛选看不懂：${line}。写成「字段 操作符 值」，`
+          + `层级筛选再加末尾的 @概念名，如 costs.dept_id IN_SUBTREE d2 @Dept`
+        return
+      }
+      if ((f.operator === 'IN_SUBTREE' || f.operator === 'IN_ANCESTORS')
+          && !f.hierarchyConcept) {
+        error.value = `层级筛选要说清是哪棵树的起点：${line}。`
+          + `末尾补上 @概念名，如 costs.dept_id IN_SUBTREE d2 @Dept`
+        return
+      }
+      list.push(f)
+    }
+    query.filters = list
   }
 
   running.value = true
@@ -184,6 +240,25 @@ const sqlOpen = ref(true)
 watch(result, () => {
   sqlOpen.value = true
 })
+
+/**
+ * 「谁来修」的人话。
+ *
+ * 不认识的取值原样显示 —— 未知枚举不该被静默替换成某个已知标签，
+ * 那会让新版本服务端的语义在旧界面里被说错。
+ */
+function fixableLabel(kind: string): string {
+  switch (kind) {
+    case 'AGENT':
+      return '改查询就能过 —— 换个别名、加个分组列、分开查'
+    case 'MODEL_AUTHOR':
+      return '要改模型配置 —— 查询怎么改都不会变'
+    case 'ADMIN':
+      return '要找管理员 —— 权限或数据库能力的问题'
+    default:
+      return kind
+  }
+}
 
 /** 单元格渲染。null 显示成 —，数字原样。 */
 function cell(v: unknown): string {
@@ -267,6 +342,18 @@ onMounted(loadModels)
             <span class="label">维度（可选，逗号分隔）</span>
             <input v-model="groupBy" class="input mono" placeholder="customers.region" />
           </label>
+          <label class="field">
+            <span class="label">筛选（可选，一行一条）</span>
+            <textarea v-model="filters" class="input mono" rows="2" spellcheck="false"
+              placeholder="customers.region EQ 华东" />
+            <span class="field-note">
+              「字段 操作符 值」。层级筛选用
+              <code class="code-inline">IN_SUBTREE</code> /
+              <code class="code-inline">IN_ANCESTORS</code>，末尾加
+              <code class="code-inline">@概念名</code>：
+              <code class="code-inline">costs.dept_id IN_SUBTREE d2 @Dept</code>
+              —— 展开成递归查询。</span>
+          </label>
           <label class="field limit-field">
             <span class="label">行数上限（可选）</span>
             <input v-model.number="limit" class="input mono" type="number" min="1"
@@ -322,13 +409,25 @@ onMounted(loadModels)
             <div v-if="result.result?.status === 'rejected'" class="note note-warn">
               <p>
                 <strong>{{ result.result.reason }}</strong>
+                <span v-if="result.result.explain" class="reject-explain">
+                  —— {{ result.result.explain }}
+                </span>
               </p>
               <ul v-if="result.result.diagnostics?.length" class="diag-list">
                 <li v-for="d in result.result.diagnostics" :key="d.message">
                   {{ d.message }}
                 </li>
               </ul>
-              <p class="field-note">
+              <!--
+                谁来修。三种拒绝的下一步完全不同：改查询自己能过、
+                要模型作者补配置、要找管理员。不显示这一栏，用户只会
+                对着同一个红色反复改查询 —— 而 Nope 这种根本改不出来。
+              -->
+              <p v-if="result.result.fixableBy" class="reject-owner">
+                <span class="reject-owner-k">谁来修</span>
+                <span>{{ fixableLabel(result.result.fixableBy) }}</span>
+              </p>
+              <p class="field-note reject-footnote">
                 被拒不是错误 —— 是引擎拒绝了一个它证明不了正确的查询。
                 这正是这个系统的承诺。
               </p>
@@ -511,5 +610,35 @@ onMounted(loadModels)
 .panel .code-block {
   max-height: 320px;
   overflow: auto;
+}
+
+/* 「谁来修」单独一行，带标签 —— 它是这一块里唯一告诉用户「下一步」的东西，
+   混在诊断列表里会被当成又一条错误信息。 */
+.reject-owner {
+  margin: var(--space-3) 0 var(--space-1);
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-size: var(--text-sm);
+}
+
+.reject-owner-k {
+  flex: 0 0 auto;
+  padding: 0 0.4em;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+}
+
+.reject-explain {
+  color: var(--ink-soft);
+  font-weight: normal;
+}
+
+/* 与「谁来修」之间留一条分隔线：那是两个不同的问题（是什么 / 谁来改） */
+.reject-footnote {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
 }
 </style>

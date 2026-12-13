@@ -9,6 +9,7 @@ import com.cairn.spec.emit.SqlRenderer;
 import com.cairn.spec.ir.Filter;
 import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.Field;
 import com.cairn.spec.model.Metric;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.CompileResult;
@@ -95,6 +96,15 @@ public final class Cairn {
                 : new MetricQuery(query.metrics(), query.groupBy(), expanded,
                         query.grain(), query.limit());
 
+        // ②a 层级筛选的可编译性。**必须在规划之前**判：规划会用筛选字段所在的表
+        // 算路径，而层级筛选真正读的是**另一张表**（层级关系的端点）。先判清楚
+        // 有没有这张表可读，规划才有意义。
+        List<CompileResult.Diagnostic> hierarchyProblems =
+                checkHierarchies(model, withClosure, dialect);
+        if (!hierarchyProblems.isEmpty()) {
+            return new CompileResult.Rejected(hierarchyProblems, List.of());
+        }
+
         // 行级过滤与查询条件合并。策略条件是 AND 关系，调用方无法绕过。
         //
         // **只合并「查询会触及的表」上的策略条件。** 之前是把全模型的
@@ -144,7 +154,7 @@ public final class Cairn {
         // 那些表上的 Denied 如果被忽略，join 结果会缺行（更危险的是
         // 与外连接结合时行数对不上）。所以一律检查。
         List<CompileResult.Diagnostic> rowDenials = new ArrayList<>();
-        for (String ds : touchedDatasets(model, p.plan())) {
+        for (String ds : touchedDatasets(model, p.plan(), guarded.filters())) {
             if (access.scopeOf(ds).deniesEverything()) {
                 rowDenials.add(new CompileResult.Diagnostic(
                         RejectionReason.ROW_SCOPE_DENIED,
@@ -176,12 +186,145 @@ public final class Cairn {
     }
 
     /**
+     * 层级筛选能不能编译。
+     *
+     * <h2>为什么这两件事分开检查</h2>
+     *
+     * <p><b>方言不支持</b>与<b>模型没声明</b>都是拒绝，但修的人不同：
+     * 前者是运维（换库或预展开），后者是模型作者（补声明）。合成一条
+     * 「层级筛选不可用」，两种人都不知道该做什么。
+     *
+     * <p>顺序也是有意的：先说方言。换库这件事比补声明更根本 ——
+     * 在一个连递归都做不到的库上补声明，补完了依然用不了。
+     */
+    private static List<CompileResult.Diagnostic> checkHierarchies(
+            SemanticModel model, MetricQuery query, SqlDialect dialect) {
+        List<CompileResult.Diagnostic> out = new ArrayList<>();
+        for (Filter f : query.filters()) {
+            if (!(f.value() instanceof Filter.Value.Hierarchy h)) {
+                continue;
+            }
+            if (!dialect.supportsRecursiveCte()) {
+                out.add(new CompileResult.Diagnostic(
+                        RejectionReason.RECURSION_UNSUPPORTED,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "「" + f.field() + "」用了层级筛选，但目标库「" + dialect.name()
+                                + "」不支持递归查询。层级展开必须靠递归 CTE（它自身又是"
+                                + "唯一能表达「任意深度」的写法），所以这条查询在这个库上做不到",
+                        List.of(f.field(), h.concept())));
+                continue;
+            }
+            String dir = f.operator() == Filter.Operator.IN_ANCESTORS
+                    ? "往上（祖先）" : "往下（子树）";
+            if (model.hierarchyOf(h.concept()) == null) {
+                out.add(new CompileResult.Diagnostic(
+                        RejectionReason.HIERARCHY_UNBOUND,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "概念「" + h.concept() + "」上的层级筛选展开不了：模型里没有哪条关系声明"
+                                + "它是这个概念上的父子关系。不能退化成只匹配 "
+                                + describeSeed(h.seed()) + "—— 你要的是" + dir
+                                + "一整片，只筛一个值会得到一个偏小的、看起来正常的数字",
+                        List.of(f.field(), h.concept())));
+                continue;
+            }
+            // 锚点不是节点主键：递归用那一列当节点身份，不唯一时两个节点
+            // 会被并成一个 —— 展开的是另一棵树，而数字看起来正常。
+            //
+            // 体检也报这一条（HIERARCHY_ANCHOR），但那里是「发布前提醒」；
+            // 这里是「查询时拒绝」。两个都要：有人会跳过体检直接发布，
+            // 而一旦发出去，错的数字就没有任何地方会拦它了。
+            var hierRel = model.hierarchyOf(h.concept());
+            var hierDs = model.dataset(hierRel.to()).orElse(null);
+            String anchorCol = hierRel.toFields().get(0);
+            if (hierDs != null && !hierDs.primaryKey().isEmpty()
+                    && !hierDs.primaryKey().contains(anchorCol)) {
+                out.add(new CompileResult.Diagnostic(
+                        RejectionReason.HIERARCHY_ANCHOR,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "层级关系「" + hierRel.name() + "」用「" + hierDs.name() + "." + anchorCol
+                                + "」当节点身份，但它不是主键。那一列不唯一时，"
+                                + "层级展开会把不同节点并成一个 —— 得到的是另一棵树",
+                        List.of(f.field(), h.concept(), hierRel.name())));
+                continue;
+            }
+            // 起点与节点标识列类型不匹配：库里会做隐式转换继续跑，
+            // 而结果通常是空集或错误匹配。那看起来像「这棵树是空的」。
+            var binding = com.cairn.spec.ir.HierarchyBinding
+                    .resolve(model, h, f.operator().name(), f.field());
+            if (binding.isPresent() && !typeCompatible(binding.get().keyType(), h.seed())) {
+                out.add(new CompileResult.Diagnostic(
+                        RejectionReason.HIERARCHY_UNBOUND,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "层级筛选的起点与「" + binding.get().keyColumn() + "」类型不匹配："
+                                + "起点是" + describeSeed(h.seed()) + "，那一列是 "
+                                + binding.get().keyType(),
+                        List.of(f.field(), h.concept())));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 起点值能不能和标识列比。
+     *
+     * <h2>为什么「宽松一点」反而危险</h2>
+     *
+     * <p>直觉上是「别误拒」，但层级筛选里宽松的代价不对称：
+     *
+     * <ul>
+     *   <li>文本列上给数字：MySQL 会把两边都转成数字，{@code 'd2'} 变成 0。
+     *       锚点一行都匹配不上，结果只含种子（而种子也是空的）——
+     *       也就是**空集**。用户看到「这个部门下面没有数据」，
+     *       而真相是他筛错了类型</li>
+     *   <li>数字列上给文本：多数库报错，少数库静默转成 0，同样匹配不上</li>
+     * </ul>
+     *
+     * <p>所以只放行两类：类型一致，或模型压根没写 datatype（{@link Field.LogicalType#UNKNOWN}）。
+     * 后者不能拒 —— 缺元数据不等于值错，拒了会让人以为「层级功能必须写 datatype」。
+     */
+    private static boolean typeCompatible(Field.LogicalType type, Filter.Value seed) {
+        if (type == Field.LogicalType.UNKNOWN) {
+            return true;
+        }
+        if (type.isNumeric()) {
+            return seed instanceof Filter.Value.Number;
+        }
+        if (type == Field.LogicalType.BOOLEAN) {
+            return seed instanceof Filter.Value.Bool;
+        }
+        // STRING / DATE / TIMESTAMP：只接受文本。
+        // 时间列上的层级在这里没有意义，但它至少能比 —— 拒绝的是类型错配本身。
+        return seed instanceof Filter.Value.Text;
+    }
+
+    private static String describeSeed(Filter.Value seed) {
+        return switch (seed) {
+            case Filter.Value.Text t -> "「" + t.value() + "」";
+            case Filter.Value.Number n -> String.valueOf(n.value());
+            case Filter.Value.Bool b -> String.valueOf(b.value());
+            default -> String.valueOf(seed);
+        };
+    }
+
+    /**
      * 计划里实际会读到的 dataset 集合。
      *
      * <p>取每个聚合单元的 factDataset、它的维度与筛选来源、以及 join 路径上的
      * 所有端点。中间表也要算 —— 它被 join 进来就会影响行集。
      */
     private static Set<String> touchedDatasets(SemanticModel model, Plan plan) {
+        return touchedDatasets(model, plan, List.of());
+    }
+
+    /**
+     * 计划里实际会读到的 dataset 集合，含层级筛选读的那张树表。
+     *
+     * <p>层级递归 CTE 直接读树表 —— 它不在计划里（计划只懂 join），
+     * 所以必须单独补。漏了它的后果是「用户在树表上没有可见行」这件事
+     * 被忽略，而层级筛选恰恰是唯一能从那张表里取信息的方式。
+     */
+    private static Set<String> touchedDatasets(SemanticModel model, Plan plan,
+                                               List<Filter> filters) {
         Set<String> out = new LinkedHashSet<>();
         for (Plan.AggregationUnit u : plan.units()) {
             if (u.factDataset() != null) {
@@ -199,6 +342,13 @@ public final class Cairn {
         for (Plan.JoinStep j : plan.joins()) {
             out.add(j.from());
             out.add(j.to());
+        }
+        // 层级筛选的树表
+        for (Filter f : filters) {
+            String tree = hierarchyDataset(model, f);
+            if (tree != null) {
+                out.add(tree);
+            }
         }
         return out;
     }
@@ -465,7 +615,7 @@ public final class Cairn {
                                                        Set<String> applied,
                                                        SemanticModel model) {
         Set<String> extra = new LinkedHashSet<>();
-        for (String ds : touchedDatasets(model, plan)) {
+        for (String ds : touchedDatasets(model, plan, guarded.filters())) {
             if (!applied.contains(ds)
                     && access.scopeOf(ds) instanceof RowScope.Restricted) {
                 extra.add(ds);
@@ -572,8 +722,29 @@ public final class Cairn {
             if (owner != null) {
                 out.add(owner);
             }
+            // 层级筛选还**读另一张表**（层级关系的端点）。不算进来的话，
+            // 那张表上的行级条件不会生效 —— 用户能通过「筛一棵树」
+            // 间接看到他没有权限的那部分层级数据。
+            String treeOwner = hierarchyDataset(model, f);
+            if (treeOwner != null) {
+                out.add(treeOwner);
+            }
         }
         return out;
+    }
+
+    /**
+     * 层级筛选要读的 dataset。不是层级筛选时返回 null。
+     *
+     * <p>绑定解不出来时也返回 null —— 那种情况 {@link #checkHierarchies}
+     * 已经拒绝了，这里不重复报。
+     */
+    private static String hierarchyDataset(SemanticModel model, Filter f) {
+        if (!(f.value() instanceof Filter.Value.Hierarchy h)) {
+            return null;
+        }
+        var rel = model.hierarchyOf(h.concept());
+        return rel == null ? null : rel.to();
     }
 
     private static com.cairn.spec.plan.QueryPlan toQueryPlan(Plan plan) {

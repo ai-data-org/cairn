@@ -100,8 +100,9 @@ Cairn **这一版只做能证明对的那部分**（ADR-0013）：
   自动拼接会**静默过滤掉数据** —— 用户问「总额」拿到的是排除负数的数字，却不知道
   有负数被排除。那正是这个项目在防的失败模式。这一版只把约束**读出来**（`Ontology.constraintsOf`），
   由调用方决定用不用；将来应当做成显式的「约束校验」步骤，而不是静默过滤
-- **归因路径** ❌：`derived_by` 的递归展开**未实现**。三方言的递归 CTE 语义不一致，
-  做一半会在某个库上静默返回错误的闭包。这一版明确报「不支持」，而不是给半成品
+- **归因路径** ✅（部分）：按层级筛选 —— `IN_SUBTREE` / `IN_ANCESTORS` 展开成递归 CTE。
+  层级**声明在关系上**（不是解析 `derived_by` 字符串），环靠 `UNION` 去重自然终止，
+  不需要深度上限（见 ADR-0029）。Doris 不支持递归 CTE，**编译期明确拒绝**而不是降级
 
 ---
 
@@ -112,7 +113,7 @@ cairn/
 ├── cairn-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
 │                      （纯库，无 Spring，可嵌入任何 JVM 服务）
 ├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
-├── cairn-ontology/    本体推理：子类型闭包（递归派生推迟，见 ADR-0013）
+├── cairn-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
 └── cairn-mcp/         MCP server（stdio）：list_metrics / describe_metric /
                        get_dimensions / query_metrics / explain_rejection
 ```
@@ -141,7 +142,8 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 定时体检与「只在结论变化时通知」、指标责任人与 SLA（孤儿会被显式列出）、
 追加式协作评论。
 
-**未完成**：M7 递归派生（ADR-0013 主动推迟）。
+**M9（能沿层级查）已完成**：`IN_SUBTREE` / `IN_ANCESTORS` —— 按模型里声明的父子关系
+展开成递归 CTE。环（含自环）在真库上验证过能终止；Doris 上编译期拒绝（ADR-0029）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -249,6 +251,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
 - [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
+- [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
@@ -291,8 +294,17 @@ export CAIRN_ONTOLOGY_FILE=/path/to/ontology.yaml
 筛选 `category = 'TechDept'` 会编译成 `category IN ('TechDept', 'RndDept')` ——
 **只含 TechDept 的子类型，不含兄弟分支**。
 
-这版**不做**递归派生（`derived_by`）与 `identify_by`：三方言的递归 CTE 语义不一致，
-做一半会在某个库上静默返回错误闭包（ADR-0013）。
+**不做** `derived_by` 字符串解析与 `identify_by`：前者表达的东西 Cairn 已经用
+metric 与关系表达了，做出来会是第二个真相来源（ADR-0029）。
+
+层级递归是另一回事，它做：在关系上声明 `data: {hierarchy: Dept}`，然后
+
+```json
+{"field": "costs.dept_id", "operator": "IN_SUBTREE", "value": "d2", "hierarchyConcept": "Dept"}
+```
+
+展开成一段递归 CTE。环靠 `UNION` 去重终止，不需要深度上限；Doris 不支持递归 CTE，
+所以在**编译期**被拒绝为 `RECURSION_UNSUPPORTED`，而不是让库报语法错。
 
 本体可以在配置台的「本体」页编辑、按版本发布（ADR-0014）。发布后：
 - 模型详情页显示每个声明概念的字段**是否真的生效**

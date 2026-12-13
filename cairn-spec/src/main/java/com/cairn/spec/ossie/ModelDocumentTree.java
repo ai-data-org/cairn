@@ -172,11 +172,27 @@ public final class ModelDocumentTree {
             List<String> fromColumns,
             List<String> toColumns,
             /** 走 from → to 时行数如何变化。空表示模型没声明。 */
-            String cardinality
+            String cardinality,
+            /**
+             * 这条边实现的是哪个概念上的父子层级（如 {@code Dept}）。空表示普通关系。
+             *
+             * <p>填了它，用户就能用 {@code IN_SUBTREE} / {@code IN_ANCESTORS}
+             * 按这棵树筛选。填错不会报错 —— 但那样的「层级」展开出来是空的，
+             * 所以表单里要说清「这两列必须真的是一对父子」。
+             */
+            String hierarchy
     ) {
         public RelationshipView {
             fromColumns = fromColumns == null ? List.of() : List.copyOf(fromColumns);
             toColumns = toColumns == null ? List.of() : List.copyOf(toColumns);
+            hierarchy = (hierarchy == null || hierarchy.isBlank()) ? null : hierarchy.trim();
+        }
+
+        /** 兼容构造器：普通关系。 */
+        public RelationshipView(String name, String from, String to,
+                                List<String> fromColumns, List<String> toColumns,
+                                String cardinality) {
+            this(name, from, to, fromColumns, toColumns, cardinality, null);
         }
     }
 
@@ -256,9 +272,33 @@ public final class ModelDocumentTree {
                     text(r, "to"),
                     strings(r, "from_columns"),
                     strings(r, "to_columns"),
-                    text(r, "cardinality")));
+                    text(r, "cardinality"),
+                    hierarchyOf(r)));
         }
         return out;
+    }
+
+    /**
+     * 从关系的 {@code nonportable_extensions} 里读层级声明。
+     *
+     * <p>与 {@code OssieLoader} 用同一套约定 —— 两处解析不一致会让
+     * 「表单里看到的是 A、编译时用的是 B」，而那会是一个查不出原因的差异。
+     */
+    static String hierarchyOf(JsonNode relationship) {
+        JsonNode exts = relationship.get("nonportable_extensions");
+        if (exts == null || !exts.isArray()) {
+            return null;
+        }
+        for (JsonNode e : exts) {
+            if (!e.isObject() || !"cairn".equals(text(e, "vendor_name"))) {
+                continue;
+            }
+            String h = text(e.path("data"), "hierarchy");
+            if (h != null && !h.isBlank()) {
+                return h;
+            }
+        }
+        return null;
     }
 
     /**
@@ -456,12 +496,73 @@ public final class ModelDocumentTree {
             } else {
                 node.put("cardinality", r.cardinality());
             }
+            putHierarchy(node, r.hierarchy());
             arr.add(node);
         }
         return arr;
     }
 
     // ── 小工具 ──
+
+    /**
+     * 写层级声明。空 → **移除整个 cairn 扩展块**（连同空的
+     * nonportable_extensions），不留 {@code {vendor_name: cairn, data: {}}} 这种残渣。
+     *
+     * <p>为什么要清干净：扩展块里可能还有别的 cairn 键，不能整块删；
+     * 而只删 {@code hierarchy} 会留下一个空 {@code data} ——
+     * 读起来像是「这里配过什么但丢了」。
+     */
+    private static void putHierarchy(ObjectNode node, String hierarchy) {
+        JsonNode exts = node.get("nonportable_extensions");
+        ObjectNode cairnBlock = null;
+        ArrayNode arr = exts instanceof ArrayNode a ? a : null;
+        if (arr != null) {
+            for (JsonNode e : arr) {
+                if (e.isObject() && "cairn".equals(text(e, "vendor_name"))) {
+                    cairnBlock = (ObjectNode) e;
+                    break;
+                }
+            }
+        }
+        if (hierarchy == null || hierarchy.isBlank()) {
+            if (cairnBlock == null) {
+                return;
+            }
+            ObjectNode data = cairnBlock.path("data").isObject()
+                    ? (ObjectNode) cairnBlock.get("data") : null;
+            if (data != null) {
+                data.remove("hierarchy");
+                if (data.isEmpty()) {
+                    cairnBlock.remove("data");
+                }
+            }
+            if (cairnBlock.isEmpty() || (cairnBlock.size() == 1 && cairnBlock.has("vendor_name"))) {
+                // ArrayNode.remove 按**下标**删，不按节点身份 —— 传节点会
+                // 被当成「删第几个」，而 ObjectNode 转不成 int，编译就过不去。
+                for (int i = 0; i < arr.size(); i++) {
+                    if (arr.get(i) == cairnBlock) {
+                        arr.remove(i);
+                        break;
+                    }
+                }
+            }
+            if (arr.isEmpty()) {
+                node.remove("nonportable_extensions");
+            }
+            return;
+        }
+        if (arr == null) {
+            arr = node.putArray("nonportable_extensions");
+        }
+        if (cairnBlock == null) {
+            cairnBlock = arr.addObject();
+            cairnBlock.put("vendor_name", "cairn");
+        }
+        ObjectNode data = cairnBlock.path("data").isObject()
+                ? (ObjectNode) cairnBlock.get("data")
+                : cairnBlock.putObject("data");
+        data.put("hierarchy", hierarchy);
+    }
 
     private static Map<String, JsonNode> indexBy(JsonNode arr, String key) {
         Map<String, JsonNode> out = new LinkedHashMap<>();

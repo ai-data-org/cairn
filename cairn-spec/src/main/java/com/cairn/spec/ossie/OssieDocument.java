@@ -114,6 +114,9 @@ public record OssieDocument(
     /**
      * 关系。
      *
+     * <p>{@code nonportable_extensions} 里承载 Cairn 的层级声明
+     * （{@code vendor_name: cairn, data.hierarchy: Dept}）—— 见 ADR-0029。
+     *
      * <p><b>{@code cardinality} 保持为 String 而不是枚举</b>:Ossie 允许未来加取值,
      * 用 String 承接后由映射层判断「认不认识」。用枚举 + {@code FAIL_ON_UNKNOWN}
      * 会让一个新取值直接导致整个文档加载失败,而正确的反应是

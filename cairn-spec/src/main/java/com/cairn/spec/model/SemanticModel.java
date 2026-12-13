@@ -26,6 +26,8 @@ public final class SemanticModel {
     private final JoinGraph joinGraph;
     /** 关系名 → 连接列数。用于路径选择的决胜（复合键优先）。 */
     private final Map<String, Integer> joinColumnCounts;
+    /** 全部关系（正向，不含反向后缀）。层级边从这里找。 */
+    private final List<Relationship> relationships;
 
     public SemanticModel(String name, List<Dataset> datasets, List<Metric> metrics,
                          List<Relationship> relationships) {
@@ -69,6 +71,8 @@ public final class SemanticModel {
             }
             validateJoinFields(r);
         }
+        validateHierarchies(rels);
+        this.relationships = List.copyOf(rels);
         this.joinGraph = JoinGraph.of(rels);
 
         Map<String, Integer> counts = new java.util.LinkedHashMap<>();
@@ -76,6 +80,61 @@ public final class SemanticModel {
             counts.put(r.name(), r.fromFields().size());
         }
         this.joinColumnCounts = Map.copyOf(counts);
+    }
+
+    /**
+     * 层级边的约束。
+     *
+     * <h2>为什么在这里拒绝，而不是等查询时再说</h2>
+     *
+     * <p>层级查询展开时会生成一段递归 CTE。它的两个锚点
+     * （{@code SELECT seed.parent_id} 与 {@code JOIN ON child.parent_id = tree.key}）
+     * 要求在两边都能取到「父列」。声明得不完整时，那两个位置会有一个取空 ——
+     * 生成的是语法合法的 SQL，但递归项永远匹配不上，结果是**只有种子自己**。
+     *
+     * <p>那正是这个项目一直在防的失败模式：数字看着像真的，实际少了一整棵子树。
+     * 所以在这里就拒绝加载。
+     */
+    private void validateHierarchies(List<Relationship> rels) {
+        Map<String, String> byConcept = new java.util.LinkedHashMap<>();
+        for (Relationship r : rels) {
+            if (!r.isHierarchy()) {
+                continue;
+            }
+            String c = r.hierarchy();
+            String prev = byConcept.put(c, r.name());
+            if (prev != null) {
+                // 一个概念上有两条层级边，「按这个概念找父子列」就没有唯一答案。
+                // 任选一条会让「哪条生效」取决于声明顺序 —— 那不可接受。
+                throw new IllegalArgumentException(
+                        "概念「" + c + "」上声明了两条层级关系：「" + prev + "」与「"
+                                + r.name() + "」。一个概念只能有一条父子边");
+            }
+            if (r.fromFields().size() != 1 || r.toFields().size() != 1) {
+                // 复合键的层级边在语义上成立（比如 (org, dept) 复合父子），
+                // 但这一版不实现：递归项要按列对齐，复合键会多出一层
+                // 「哪一列是键、哪一列是父指针」的判断，而那需要更多元数据。
+                // 明确不支持，比悄悄只取第一列好。
+                throw new IllegalArgumentException(
+                        "层级关系「" + r.name() + "」必须恰好一对列（子外键 → 父主键），"
+                                + "复合键的层级暂不支持");
+            }
+            if (!r.from().equals(r.to())) {
+                throw new IllegalArgumentException(
+                        "层级关系「" + r.name() + "」必须是自关联（from 与 to 指向同一个 dataset），"
+                                + "现在 from=" + r.from() + "、to=" + r.to());
+            }
+        }
+    }
+
+    /** 某个概念的层级边。没有返回 null。 */
+    public Relationship hierarchyOf(String concept) {
+        for (Relationship r : relationships()) {
+            if (r.isHierarchy() && r.hierarchy().equals(concept)) {
+                return r;
+            }
+        }
+        return null;
     }
 
     private void validateJoinFields(Relationship r) {
@@ -109,6 +168,11 @@ public final class SemanticModel {
 
     public JoinGraph joinGraph() {
         return joinGraph;
+    }
+
+    /** 全部关系声明（正向）。 */
+    public List<Relationship> relationships() {
+        return relationships;
     }
 
     /**

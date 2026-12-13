@@ -463,4 +463,93 @@ class ModelDocumentTreeTest {
                     .hasMessageContaining("模型名");
         }
     }
+
+    @Nested
+    @DisplayName("关系的层级声明（ADR-0029）")
+    class Hierarchy {
+
+        private static final String DOC = """
+                version: "0.3.0.dev0"
+                name: tree
+                datasets:
+                  - name: depts
+                    source: dw.depts
+                    primary_key: [dept_id]
+                    fields:
+                      - name: dept_id
+                        expression: {sql: dept_id}
+                      - name: parent_id
+                        expression: {sql: parent_id}
+                relationships:
+                  - name: dept_parent
+                    from: depts
+                    to: depts
+                    from_columns: [parent_id]
+                    to_columns: [dept_id]
+                    cardinality: MANY_TO_ONE
+                    nonportable_extensions:
+                      - vendor_name: cairn
+                        data: {hierarchy: Dept}
+                  - name: plain
+                    from: depts
+                    to: depts
+                    from_columns: [parent_id]
+                    to_columns: [dept_id]
+                    cardinality: MANY_TO_ONE
+                """;
+
+        @Test
+        @DisplayName("读出层级名；普通关系读成空")
+        void readsHierarchy() {
+            var v = ModelDocumentTree.view(ModelDocumentTree.parse(DOC));
+            assertThat(v.relationships().get(0).hierarchy()).isEqualTo("Dept");
+            assertThat(v.relationships().get(1).hierarchy()).isNull();
+        }
+
+        @Test
+        @DisplayName("写回时层级保留，ai_context 等未知字段不丢")
+        void writeKeepsHierarchy() {
+            var tree = ModelDocumentTree.parse(DOC);
+            var v = ModelDocumentTree.view(tree);
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree, v));
+            assertThat(out).contains("hierarchy");
+            assertThat(out).contains("Dept");
+            assertThat(ModelDocumentTree.view(ModelDocumentTree.parse(out))
+                    .relationships().get(0).hierarchy()).isEqualTo("Dept");
+        }
+
+        @Test
+        @DisplayName("清空层级：扩展块整个去掉，不留空 data")
+        void clearingRemovesBlock() {
+            var tree = ModelDocumentTree.parse(DOC);
+            var v = ModelDocumentTree.view(tree);
+            var rels = List.of(
+                    new RelationshipView("dept_parent", "depts", "depts",
+                            List.of("parent_id"), List.of("dept_id"), "MANY_TO_ONE", null),
+                    v.relationships().get(1));
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(v.name(), v.description(), v.datasets(), v.metrics(), rels)));
+
+            assertThat(out).doesNotContain("nonportable_extensions");
+            assertThat(out).doesNotContain("hierarchy");
+        }
+
+        @Test
+        @DisplayName("同一扩展块里别的 cairn 键不能因为清层级被删掉")
+        void clearingKeepsOtherCairnKeys() {
+            String doc = DOC.replace("data: {hierarchy: Dept}",
+                    "data: {hierarchy: Dept, something_else: keep}");
+            var tree = ModelDocumentTree.parse(doc);
+            var v = ModelDocumentTree.view(tree);
+            var rels = List.of(
+                    new RelationshipView("dept_parent", "depts", "depts",
+                            List.of("parent_id"), List.of("dept_id"), "MANY_TO_ONE", null),
+                    v.relationships().get(1));
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(v.name(), v.description(), v.datasets(), v.metrics(), rels)));
+
+            assertThat(out).contains("something_else");
+            assertThat(out).doesNotContain("hierarchy");
+        }
+    }
 }
