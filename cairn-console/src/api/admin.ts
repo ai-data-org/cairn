@@ -252,6 +252,13 @@ export interface RelationshipDraft {
    * 只能是自关联：from 是子节点、持有指向父的列。
    */
   hierarchy?: string
+  /**
+   * 预先展开好的闭包表（如 `dw.dept_closure`）。空表示层级筛选走递归 CTE。
+   *
+   * 不支持递归的库（实测 Doris）上，这是让层级筛选能跑起来的唯一办法。
+   * 表单只编辑表名；列名用默认的 ancestor / descendant。
+   */
+  closureTable?: string
 }
 
 /**

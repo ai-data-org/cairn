@@ -98,16 +98,32 @@ public final class TableExistenceCheck {
      * @param dialect  方言。决定怎么拼 information_schema 查询
      */
     public static Result check(SemanticModel model, Connection conn, SqlDialect dialect) {
+        if (model == null) {
+            return Result.pass();
+        }
+        return checkDatasets(model.datasets().values(), conn, dialect);
+    }
+
+    /**
+     * 只校验给定的一批 dataset。
+     *
+     * <p>分批的理由：模型可以跨多个数据源（{@code dw.orders} 与
+     * {@code crm.customers} 是两张库里的表）。一张连接只能验它连着的那个库，
+     * 拿 A 库的连接去验 B 库的表，会把存在的表报成「不存在」——
+     * 那会拦下一次本来没问题的发布。
+     */
+    public static Result checkDatasets(java.util.Collection<Dataset> datasets,
+                                       Connection conn, SqlDialect dialect) {
         if (conn == null) {
             return Result.skip("没有可用的业务库连接，无法校验表是否存在");
         }
-        if (model == null) {
+        if (datasets == null || datasets.isEmpty()) {
             return Result.pass();
         }
         List<MissingTable> missing = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
 
-        for (Dataset ds : model.datasets().values()) {
+        for (Dataset ds : datasets) {
             String source = ds.source();
             if (!seen.add(source)) {
                 // 多个 dataset 指向同一张表：只查一次

@@ -23,6 +23,12 @@ package com.cairn.spec.model;
  *                    <p>为什么标在关系上而不是概念上：概念在本体里，本体不知道
  *                    表；而层级查询最终要落到「哪一列指向哪一列」。声明在这里，
  *                    编译期就不必猜「这两个名字看起来像一对」。
+ * @param closure     预先展开好的闭包表（ADR-0030）。为空表示这张层级表没有，
+ *                    层级筛选只能编译成递归 CTE —— 于是方言不支持递归时只能拒绝。
+ *
+ *                    <p>非空时层级筛选**走闭包表**，即使是支持递归的方言：
+ *                    作者声明它通常是为了性能，而且它给了 MySQL / PG 上
+ *                    一条能与递归结果对照的路径。
  */
 public record Relationship(
         String name,
@@ -31,7 +37,8 @@ public record Relationship(
         java.util.List<String> fromFields,
         java.util.List<String> toFields,
         Cardinality cardinality,
-        String hierarchy
+        String hierarchy,
+        ClosureTable closure
 ) {
 
     public Relationship {
@@ -65,12 +72,24 @@ public record Relationship(
     public Relationship(String name, String from, String to,
                         java.util.List<String> fromFields, java.util.List<String> toFields,
                         Cardinality cardinality) {
-        this(name, from, to, fromFields, toFields, cardinality, null);
+        this(name, from, to, fromFields, toFields, cardinality, null, null);
+    }
+
+    /** 层级关系，但没有闭包表 —— 层级筛选走递归。 */
+    public Relationship(String name, String from, String to,
+                        java.util.List<String> fromFields, java.util.List<String> toFields,
+                        Cardinality cardinality, String hierarchy) {
+        this(name, from, to, fromFields, toFields, cardinality, hierarchy, null);
     }
 
     /** 这条边是不是某个概念的父子层级。 */
     public boolean isHierarchy() {
         return hierarchy != null;
+    }
+
+    /** 这条层级边有没有预先展开的闭包表。 */
+    public boolean hasClosure() {
+        return isHierarchy() && closure != null;
     }
 
     /** 反向关系：方向与基数都翻转。用于从「一」侧往「多」侧遍历。 */
@@ -83,7 +102,7 @@ public record Relationship(
         // 「往上找祖先」在规划期找不到绑定，用户看到的是「模型没配层级」——
         // 而他明明配了。
         return new Relationship(name + ":reversed", to, from, toFields, fromFields,
-                cardinality.reversed(), hierarchy);
+                cardinality.reversed(), hierarchy, closure);
     }
 
     /**

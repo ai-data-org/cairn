@@ -180,19 +180,36 @@ public final class ModelDocumentTree {
              * 按这棵树筛选。填错不会报错 —— 但那样的「层级」展开出来是空的，
              * 所以表单里要说清「这两列必须真的是一对父子」。
              */
-            String hierarchy
+            String hierarchy,
+            /**
+             * 预先展开好的闭包表（如 {@code dw.dept_closure}）。空表示不声明 ——
+             * 层级筛选走递归 CTE。
+             *
+             * <p>有的库根本不支持递归（实测 Doris 2.1.7）。在那样的库上，
+             * 闭包表是让层级筛选能跑起来的唯一办法，所以表单必须能填它。
+             */
+            String closureTable
     ) {
         public RelationshipView {
             fromColumns = fromColumns == null ? List.of() : List.copyOf(fromColumns);
             toColumns = toColumns == null ? List.of() : List.copyOf(toColumns);
             hierarchy = (hierarchy == null || hierarchy.isBlank()) ? null : hierarchy.trim();
+            closureTable = (closureTable == null || closureTable.isBlank())
+                    ? null : closureTable.trim();
         }
 
         /** 兼容构造器：普通关系。 */
         public RelationshipView(String name, String from, String to,
                                 List<String> fromColumns, List<String> toColumns,
                                 String cardinality) {
-            this(name, from, to, fromColumns, toColumns, cardinality, null);
+            this(name, from, to, fromColumns, toColumns, cardinality, null, null);
+        }
+
+        /** 兼容构造器：层级边，不带闭包表。 */
+        public RelationshipView(String name, String from, String to,
+                                List<String> fromColumns, List<String> toColumns,
+                                String cardinality, String hierarchy) {
+            this(name, from, to, fromColumns, toColumns, cardinality, hierarchy, null);
         }
     }
 
@@ -273,7 +290,8 @@ public final class ModelDocumentTree {
                     strings(r, "from_columns"),
                     strings(r, "to_columns"),
                     text(r, "cardinality"),
-                    hierarchyOf(r)));
+                    hierarchyOf(r),
+                    closureTableOf(r)));
         }
         return out;
     }
@@ -296,6 +314,36 @@ public final class ModelDocumentTree {
             String h = text(e.path("data"), "hierarchy");
             if (h != null && !h.isBlank()) {
                 return h;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从关系的 cairn 扩展块里读闭包表名。
+     *
+     * <p>只读表名：列名用默认的 {@code ancestor / descendant} 是绝大多数写法。
+     * 真要自定义列名，表单会把它当成「表单编辑不了的东西」原样保留
+     * （{@link #replaceRelationships} 复用旧节点），不会被冲掉。
+     */
+    static String closureTableOf(JsonNode relationship) {
+        JsonNode exts = relationship.get("nonportable_extensions");
+        if (exts == null || !exts.isArray()) {
+            return null;
+        }
+        for (JsonNode e : exts) {
+            if (!e.isObject() || !"cairn".equals(text(e, "vendor_name"))) {
+                continue;
+            }
+            JsonNode closure = e.path("data").path("closure");
+            if (closure.isTextual() && !closure.asText().isBlank()) {
+                return closure.asText();
+            }
+            if (closure.isObject()) {
+                String t = text(closure, "table");
+                if (t != null && !t.isBlank()) {
+                    return t;
+                }
             }
         }
         return null;
@@ -496,7 +544,7 @@ public final class ModelDocumentTree {
             } else {
                 node.put("cardinality", r.cardinality());
             }
-            putHierarchy(node, r.hierarchy());
+            putHierarchy(node, r.hierarchy(), r.closureTable());
             arr.add(node);
         }
         return arr;
@@ -505,63 +553,141 @@ public final class ModelDocumentTree {
     // ── 小工具 ──
 
     /**
-     * 写层级声明。空 → **移除整个 cairn 扩展块**（连同空的
+     * 写层级声明与闭包表。
+     *
+     * <p>两者都空 → **移除整个 cairn 扩展块**（连同空的
      * nonportable_extensions），不留 {@code {vendor_name: cairn, data: {}}} 这种残渣。
      *
      * <p>为什么要清干净：扩展块里可能还有别的 cairn 键，不能整块删；
      * 而只删 {@code hierarchy} 会留下一个空 {@code data} ——
      * 读起来像是「这里配过什么但丢了」。
      */
-    private static void putHierarchy(ObjectNode node, String hierarchy) {
-        JsonNode exts = node.get("nonportable_extensions");
-        ObjectNode cairnBlock = null;
-        ArrayNode arr = exts instanceof ArrayNode a ? a : null;
+    private static void putHierarchy(ObjectNode node, String hierarchy,
+                                     String closureTable) {
+        boolean clearHierarchy = hierarchy == null || hierarchy.isBlank();
+        boolean clearClosure = closureTable == null || closureTable.isBlank();
+        if (clearHierarchy && clearClosure) {
+            removeCairnKeys(node, "hierarchy", "closure");
+            return;
+        }
+        ObjectNode data = cairnData(node);
+        // 没有层级就没有闭包表可用（加载期会拒绝）—— 只写闭包表是错的，
+        // 所以在清空层级时把闭包表一起清掉，让写出去的文档能重新加载。
+        if (clearHierarchy) {
+            data.remove("closure");
+        } else {
+            data.put("hierarchy", hierarchy);
+            if (clearClosure) {
+                data.remove("closure");
+            } else {
+                keepCustomClosureColumns(data, closureTable);
+            }
+        }
+        if (data.isEmpty()) {
+            pruneCairnBlock(node);
+        }
+    }
+
+    /**
+     * 写闭包表声明，同时**保住自定义列名**。
+     *
+     * <p>表单只编辑表名。如果原文档写的是
+     * {@code closure: {table: t, ancestor: anc, descendant: desc_}}，
+     * 直接改写成字符串简写会把那两个列名冲掉 —— 而闭包表一旦按错的列名去查，
+     * 得到的是空集，不是报错。表名没变就原样留着那个映射。
+     */
+    private static void keepCustomClosureColumns(ObjectNode data, String table) {
+        JsonNode existing = data.get("closure");
+        if (existing != null && existing.isObject()
+                && table.equals(text(existing, "table"))) {
+            return;
+        }
+        data.put("closure", table);
+    }
+
+    /**
+     * 写 cairn 扩展块，返回 {@code data} 对象。
+     *
+     * <p>先找 {@code vendor_name: cairn} 那一项；没有就新建。已有的
+     * {@code data} 里的其它键原样留着 —— 这个扩展块还会承载别的东西。
+     */
+    private static ObjectNode cairnData(ObjectNode node) {
+        ArrayNode arr = node.get("nonportable_extensions") instanceof ArrayNode a ? a : null;
+        ObjectNode block = null;
         if (arr != null) {
             for (JsonNode e : arr) {
                 if (e.isObject() && "cairn".equals(text(e, "vendor_name"))) {
-                    cairnBlock = (ObjectNode) e;
+                    block = (ObjectNode) e;
                     break;
                 }
             }
         }
-        if (hierarchy == null || hierarchy.isBlank()) {
-            if (cairnBlock == null) {
-                return;
+        if (block == null) {
+            if (arr == null) {
+                arr = node.putArray("nonportable_extensions");
             }
-            ObjectNode data = cairnBlock.path("data").isObject()
-                    ? (ObjectNode) cairnBlock.get("data") : null;
-            if (data != null) {
-                data.remove("hierarchy");
-                if (data.isEmpty()) {
-                    cairnBlock.remove("data");
-                }
-            }
-            if (cairnBlock.isEmpty() || (cairnBlock.size() == 1 && cairnBlock.has("vendor_name"))) {
-                // ArrayNode.remove 按**下标**删，不按节点身份 —— 传节点会
-                // 被当成「删第几个」，而 ObjectNode 转不成 int，编译就过不去。
-                for (int i = 0; i < arr.size(); i++) {
-                    if (arr.get(i) == cairnBlock) {
-                        arr.remove(i);
-                        break;
-                    }
-                }
-            }
-            if (arr.isEmpty()) {
-                node.remove("nonportable_extensions");
-            }
+            block = arr.addObject();
+            block.put("vendor_name", "cairn");
+        }
+        return block.path("data").isObject()
+                ? (ObjectNode) block.get("data")
+                : block.putObject("data");
+    }
+
+    /**
+     * 从 cairn 扩展块里删掉给定键；删空了就把整块（连同空的
+     * {@code nonportable_extensions}）清掉。
+     *
+     * <p>要清干净的理由：扩展块里可能还有别的 cairn 键，不能整块删；
+     * 而留下一个空 {@code data} 读起来像「这里配过什么但丢了」。
+     */
+    private static void removeCairnKeys(ObjectNode node, String... keys) {
+        if (!(node.get("nonportable_extensions") instanceof ArrayNode arr)) {
             return;
         }
-        if (arr == null) {
-            arr = node.putArray("nonportable_extensions");
+        ObjectNode block = null;
+        for (JsonNode e : arr) {
+            if (e.isObject() && "cairn".equals(text(e, "vendor_name"))) {
+                block = (ObjectNode) e;
+                break;
+            }
         }
-        if (cairnBlock == null) {
-            cairnBlock = arr.addObject();
-            cairnBlock.put("vendor_name", "cairn");
+        if (block == null) {
+            return;
         }
-        ObjectNode data = cairnBlock.path("data").isObject()
-                ? (ObjectNode) cairnBlock.get("data")
-                : cairnBlock.putObject("data");
-        data.put("hierarchy", hierarchy);
+        if (block.path("data").isObject()) {
+            ObjectNode data = (ObjectNode) block.get("data");
+            for (String k : keys) {
+                data.remove(k);
+            }
+        }
+        pruneCairnBlock(node);
+    }
+
+    /** {@code data} 空了就删 cairn 块；块空了就删整个数组。 */
+    private static void pruneCairnBlock(ObjectNode node) {
+        if (!(node.get("nonportable_extensions") instanceof ArrayNode arr)) {
+            return;
+        }
+        for (int i = 0; i < arr.size(); i++) {
+            JsonNode e = arr.get(i);
+            if (!e.isObject() || !"cairn".equals(text(e, "vendor_name"))) {
+                continue;
+            }
+            ObjectNode block = (ObjectNode) e;
+            if (block.path("data").isObject() && block.get("data").isEmpty()) {
+                block.remove("data");
+            }
+            if (block.isEmpty() || (block.size() == 1 && block.has("vendor_name"))) {
+                // ArrayNode.remove 按**下标**删，不按节点身份 —— 传节点会
+                // 被当成「删第几个」，而 ObjectNode 转不成 int，编译就过不去。
+                arr.remove(i);
+            }
+            break;
+        }
+        if (arr.isEmpty()) {
+            node.remove("nonportable_extensions");
+        }
     }
 
     private static Map<String, JsonNode> indexBy(JsonNode arr, String key) {

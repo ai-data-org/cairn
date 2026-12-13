@@ -226,7 +226,25 @@ public final class Main {
         //
         // 注册表里一个都没有时，回落到旧的单通配数据源 ——
         // 那是最早的部署方式，不能因为加了注册表就让老部署起不来。
-        var queryServer = serveWith(port, provider, open, ontology, dataSourcesFromStore(store));
+        var storeSources = dataSourcesFromStore(store);
+        var queryServer = serveWith(port, provider, open, ontology, storeSources);
+        // 发布前校验要能连到**业务库**。配置库模式下业务库来自数据源注册表，
+        // 与 CAIRN_JDBC_URL 无关 —— 不接这一段的话，发布校验永远走「跳过」：
+        // 界面显示「已发布」，而表是否存在、闭包表是否完整一项都没验过。
+        if (storeSources != null && !storeSources.isEmpty()) {
+            admin.setBusinessConnections(
+                    name -> {
+                        try {
+                            return storeSources.connect(name);
+                        } catch (java.sql.SQLException e) {
+                            throw new IllegalStateException(e.getMessage(), e);
+                        }
+                    },
+                    name -> {
+                        var c = storeSources.config(name);
+                        return c == null ? datasourceDialect().name() : c.dialect().name();
+                    });
+        }
         // 试查要转发到查询服务 —— 走真实链路，结果也进审计
         admin.setQueryBase("http://127.0.0.1:" + port);
         // 本体在配置台里发布后要让查询侧立刻拿到新的，否则要重启才生效

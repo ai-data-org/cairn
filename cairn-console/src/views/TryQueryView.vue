@@ -351,8 +351,9 @@ onMounted(loadModels)
               <code class="code-inline">IN_SUBTREE</code> /
               <code class="code-inline">IN_ANCESTORS</code>，末尾加
               <code class="code-inline">@概念名</code>：
-              <code class="code-inline">costs.dept_id IN_SUBTREE d2 @Dept</code>
-              —— 展开成递归查询。</span>
+              <code class="code-inline">costs.dept_id IN_SUBTREE d2 @Dept</code>。
+              展开方式是递归查询，还是查预先展开好的闭包表，由模型里那条层级关系
+              怎么声明决定 —— 看结果里的「实际执行的 SQL」就知道走的是哪种。</span>
           </label>
           <label class="field limit-field">
             <span class="label">行数上限（可选）</span>

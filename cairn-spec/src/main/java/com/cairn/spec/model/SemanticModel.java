@@ -99,6 +99,15 @@ public final class SemanticModel {
         Map<String, String> byConcept = new java.util.LinkedHashMap<>();
         for (Relationship r : rels) {
             if (!r.isHierarchy()) {
+                // 闭包表只在层级边上有意义：它回答的是「谁是谁的后代」。
+                // 普通关系上挂着它，说明作者想写的是 hierarchy 但漏了 ——
+                // 而那个漏洞不会让查询失败，只会让层级筛选找不到绑定，
+                // 用户看到「模型没配层级」，而他明明配了。
+                if (r.closure() != null) {
+                    throw new IllegalArgumentException(
+                            "关系「" + r.name() + "」声明了闭包表但没有 hierarchy。"
+                                    + "闭包表只用于层级边，请同时补上 hierarchy");
+                }
                 continue;
             }
             String c = r.hierarchy();
@@ -123,6 +132,17 @@ public final class SemanticModel {
                 throw new IllegalArgumentException(
                         "层级关系「" + r.name() + "」必须是自关联（from 与 to 指向同一个 dataset），"
                                 + "现在 from=" + r.from() + "、to=" + r.to());
+            }
+            if (r.closure() != null) {
+                // 闭包表存的是「层级标识列」的取值。它若等于节点自己的表，
+                // 查询会变成「从闭包表里读闭包表」—— 那多半是把 table 写成了
+                // dataset 名而不是那张预先展开的表。明确拒绝，而不是让它跑出空集。
+                if (r.closure().table().equalsIgnoreCase(r.to())) {
+                    throw new IllegalArgumentException(
+                            "层级关系「" + r.name() + "」的闭包表指向了节点表本身（"
+                                    + r.closure().table() + "）。闭包表应当是一张"
+                                    + "预先展开好的独立表，如 dw.dept_closure");
+                }
             }
         }
     }

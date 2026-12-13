@@ -235,4 +235,114 @@ class HierarchyDifferentialTest {
         assertThat(((CompileResult.Rejected) r).primaryReason())
                 .isEqualTo(RejectionReason.RECURSION_UNSUPPORTED);
     }
+
+    // ────────────────────────────────────────────────────────
+    // 闭包表：递归的替代路径
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 同一份模型换成「层级边声明了闭包表」的版本。
+     *
+     * <p>**不换夹具数据** —— 闭包表与部门树在同一份数据上并存，
+     * 于是两边算出来的必须是同一个数。这是这组测试的全部意义。
+     */
+    private void openWithClosure(Target t) throws Exception {
+        open(t);
+        this.model = OssieLoader.load(new ByteArrayInputStream(
+                HierarchyFixture.MODEL_WITH_CLOSURE.getBytes(StandardCharsets.UTF_8)),
+                "<hierarchy-closure>");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("闭包表与递归算出的子树是同一个数（90）")
+    void closureMatchesRecursion(Target t) throws Exception {
+        openWithClosure(t);
+        assumeTrue(t.dialect().supportsRecursiveCte(),
+                "「" + t.label() + "」不支持递归，没有可对照的递归结果");
+
+        var viaClosure = runCairn(subtree("d2"));
+        // 换成没有闭包表的模型跑同一条查询
+        open(t);
+        var viaRecursion = runCairn(subtree("d2"));
+
+        assertThat(SqlExecutor.diff(viaRecursion, viaClosure))
+                .as("闭包表与递归必须给出完全相同的结果 —— 它们回答的是同一个问题")
+                .isEmpty();
+        assertThat(amount(viaClosure)).isEqualByComparingTo("90");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("祖先链：闭包表与递归一致（190）")
+    void closureAncestorsMatchRecursion(Target t) throws Exception {
+        openWithClosure(t);
+        assumeTrue(t.dialect().supportsRecursiveCte(),
+                "「" + t.label() + "」不支持递归，没有可对照的递归结果");
+
+        var viaClosure = runCairn(ancestors("d5"));
+        open(t);
+        var viaRecursion = runCairn(ancestors("d5"));
+
+        assertThat(SqlExecutor.diff(viaRecursion, viaClosure)).isEmpty();
+        assertThat(amount(viaClosure)).isEqualByComparingTo("190");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("闭包表路径不生成递归 CTE —— 任何方言都能跑")
+    void closureDoesNotUseRecursion(Target t) throws Exception {
+        openWithClosure(t);
+        var sql = compileSql(subtree("d2"), t.dialect());
+
+        assertThat(sql).doesNotContain("WITH RECURSIVE");
+        assertThat(sql).contains("dept_closure");
+        // 子树方向：锚定祖先列、取后代列。
+        // 用方言自己的引号 —— MySQL 是反引号，写死双引号会在那边恒假。
+        assertThat(sql).contains(t.dialect().quote("ancestor") + " = ?");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("祖先方向把两列对调 —— 用同一列会得到相反方向的叶子集")
+    void closureAncestorsSwapColumns(Target t) throws Exception {
+        openWithClosure(t);
+        String sql = compileSql(ancestors("d5"), t.dialect());
+
+        assertThat(sql).contains(t.dialect().quote("descendant") + " = ?");
+        assertThat(sql).doesNotContain(t.dialect().quote("ancestor") + " = ?");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("叶子节点在闭包表上也是「只含自己」 —— 自反行不能少")
+    void closureLeafIncludesItself(Target t) throws Exception {
+        openWithClosure(t);
+        var cairn = runCairn(subtree("d5"));
+        assertThat(amount(cairn)).isEqualByComparingTo("10");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("targets")
+    @DisplayName("闭包表在 Doris 上能跑 —— 这正是它存在的理由")
+    void closureWorksOnNonRecursiveDialect(Target t) throws Exception {
+        assumeTrue(!t.dialect().supportsRecursiveCte(),
+                "只对不支持递归的方言有意义");
+        openWithClosure(t);
+
+        var cairn = runCairn(subtree("d2"));
+        assertThat(amount(cairn)).isEqualByComparingTo("90");
+    }
+
+    /** 只编译，不执行。 */
+    private String compileSql(Filter filter, SqlDialect dialect) {
+        var q = new MetricQuery(List.of("total_cost"), List.of(), List.of(filter),
+                TimeGrain.DAY, null);
+        var planned = Planner.plan(model, q);
+        if (!(planned instanceof PlanningResult.Planned p)) {
+            throw new AssertionError("预期规划成功，却被拒绝："
+                    + ((PlanningResult.Failure) planned).diagnostics());
+        }
+        return SqlRenderer.render(model, q, p.plan(), dialect).sql();
+    }
 }

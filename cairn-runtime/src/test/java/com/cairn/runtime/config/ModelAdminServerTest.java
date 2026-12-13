@@ -514,6 +514,81 @@ class ModelAdminServerTest {
         }
 
         @Test
+        @DisplayName("配置库模式：按数据源各开一条连接验各自库里的表")
+        void checksPerDatasource() throws Exception {
+            // 库名刻意叫 dw / crm：MySQL 方言下 db.table 的第一段要能对上库名，
+            // 否则会把存在的表报成不存在 —— 那正是这条测试要防的
+            String dwUrl = bizDb("dw", "orders_pd");
+            String crmUrl = bizDb("crm", "customers_pd");
+            var opened = new java.util.ArrayList<String>();
+            admin.setBusinessConnections(name -> {
+                opened.add(name);
+                try {
+                    return java.sql.DriverManager.getConnection(
+                            name.equals("dw") ? dwUrl : crmUrl, "sa", "");
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+            }, name -> "mysql");
+
+            long id = draft("perds", doc("dw.orders_pd", "crm.customers_pd", "crm.gone_pd"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(422);
+            // 明细要指出是 crm 的那张表，不能因为连错了库把 dw.orders_pd 也报成不存在
+            assertThat(json(r).get("details").get("missing").toString())
+                    .contains("crm.gone_pd").doesNotContain("dw.orders_pd");
+            assertThat(opened).containsExactlyInAnyOrder("dw", "crm");
+        }
+
+        @Test
+        @DisplayName("某个数据源连不上 → 只跳过它，不把它的表报成不存在")
+        void unreachableDatasourceOnlySkipsThatOne() throws Exception {
+            String dwUrl = bizDb("dw", "orders_half");
+            admin.setBusinessConnections(name -> {
+                if (name.equals("crm")) {
+                    throw new IllegalStateException("连接被拒绝");
+                }
+                try {
+                    return java.sql.DriverManager.getConnection(dwUrl, "sa", "");
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+            }, name -> "mysql");
+
+            long id = draft("half", doc("dw.orders_half", "crm.customers_half"));
+
+            var r = post("/admin/versions/" + id + "/publish", null);
+
+            assertThat(r.statusCode()).as("查不出不等于表不存在：%s", r.body()).isEqualTo(200);
+            var tc = json(r).get("tableCheck");
+            assertThat(tc.get("skipped").asBoolean()).isTrue();
+            assertThat(tc.get("reason").asText()).contains("crm");
+        }
+
+        /**
+         * 造一个 H2 库，在里面建一个与数据源同名的 schema，表放在该 schema 下。
+         *
+         * <p>为什么要建 schema：{@code dw.orders} 在 MySQL 方言下被解释成
+         * 「库 dw 里的表 orders」，而 {@code TableExistenceCheck} 拿第一段去比
+         * {@code table_schema}。H2 的默认 schema 是 {@code PUBLIC}，
+         * 不建同名 schema 的话，这条测试验的就不是那条路径了。
+         */
+        private String bizDb(String name, String... tables) throws Exception {
+            String url = "jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1;MODE=MySQL";
+            try (var c = java.sql.DriverManager.getConnection(url, "sa", "");
+                 var st = c.createStatement()) {
+                st.execute("CREATE SCHEMA IF NOT EXISTS " + name);
+                for (String t : tables) {
+                    st.execute("CREATE TABLE IF NOT EXISTS " + name + "." + t
+                            + " (id INT PRIMARY KEY)");
+                }
+            }
+            return url;
+        }
+
+        @Test
         @DisplayName("连库失败 → 跳过，不阻止发布")
         void skipsOnConnectionFailure() throws Exception {
             admin.setTableCheckConnection(() -> {

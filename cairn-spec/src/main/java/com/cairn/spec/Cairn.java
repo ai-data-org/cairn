@@ -204,18 +204,25 @@ public final class Cairn {
             if (!(f.value() instanceof Filter.Value.Hierarchy h)) {
                 continue;
             }
-            if (!dialect.supportsRecursiveCte()) {
+            String dir = f.operator() == Filter.Operator.IN_ANCESTORS
+                    ? "往上（祖先）" : "往下（子树）";
+            // 闭包表是递归的**替代路径**，不是补充。声明了它就不再需要递归，
+            // 所以方言能力这一关对前者不成立 —— 否则「给 Doris 配了闭包表」
+            // 也照样被拒，那让闭包表失去了唯一的存在理由。
+            boolean viaClosure = model.hierarchyOf(h.concept()) != null
+                    && model.hierarchyOf(h.concept()).hasClosure();
+            if (!viaClosure && !dialect.supportsRecursiveCte()) {
                 out.add(new CompileResult.Diagnostic(
                         RejectionReason.RECURSION_UNSUPPORTED,
                         CompileResult.Diagnostic.Severity.ERROR,
                         "「" + f.field() + "」用了层级筛选，但目标库「" + dialect.name()
                                 + "」不支持递归查询。层级展开必须靠递归 CTE（它自身又是"
-                                + "唯一能表达「任意深度」的写法），所以这条查询在这个库上做不到",
+                                + "唯一能表达「任意深度」的写法），所以这条查询在这个库上做不到。"
+                                + "要在这个库上用层级筛选，请给这条层级关系配一张"
+                                + "预先展开的闭包表（closure）",
                         List.of(f.field(), h.concept())));
                 continue;
             }
-            String dir = f.operator() == Filter.Operator.IN_ANCESTORS
-                    ? "往上（祖先）" : "往下（子树）";
             if (model.hierarchyOf(h.concept()) == null) {
                 out.add(new CompileResult.Diagnostic(
                         RejectionReason.HIERARCHY_UNBOUND,

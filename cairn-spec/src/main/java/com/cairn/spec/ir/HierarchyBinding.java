@@ -1,5 +1,6 @@
 package com.cairn.spec.ir;
 
+import com.cairn.spec.model.ClosureTable;
 import com.cairn.spec.model.Field;
 import com.cairn.spec.model.Relationship;
 import com.cairn.spec.model.SemanticModel;
@@ -43,7 +44,14 @@ public record HierarchyBinding(
         /** 起点值。数值或文本，按原类型绑定。 */
         Filter.Value seed,
         /** keyColumn 的逻辑类型，用于在绑定期发现「拿数字筛文本」这类错配。 */
-        Field.LogicalType keyType
+        Field.LogicalType keyType,
+        /**
+         * 预先展开的闭包表。非空时**不生成递归 CTE**，改查这张表。
+         *
+         * <p>这样方言不支持递归（Doris）时也能用层级筛选 —— 代价是
+         * 要有人负责建表与刷新，见 {@link com.cairn.spec.model.ClosureTable}。
+         */
+        ClosureTable closure
 ) {
 
     /** 往下还是往上。 */
@@ -68,6 +76,11 @@ public record HierarchyBinding(
             throw new IllegalArgumentException("层级绑定缺方向或起点");
         }
         keyType = keyType == null ? Field.LogicalType.UNKNOWN : keyType;
+    }
+
+    /** 这次筛选能不能不用递归。 */
+    public boolean usesClosure() {
+        return closure != null;
     }
 
     /**
@@ -143,6 +156,7 @@ public record HierarchyBinding(
                 rel.fromFields().get(0),
                 dir,
                 value.seed(),
-                keyType));
+                keyType,
+                rel.closure()));
     }
 }

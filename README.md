@@ -144,6 +144,10 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 
 **M9（能沿层级查）已完成**：`IN_SUBTREE` / `IN_ANCESTORS` —— 按模型里声明的父子关系
 展开成递归 CTE。环（含自环）在真库上验证过能终止；Doris 上编译期拒绝（ADR-0029）。
+也可以在关系上声明一张**预先展开好的闭包表**，让层级筛选退化成一次普通子查询 ——
+那样连不支持递归的库（Doris）也能用。闭包表内容不完整不会报错、只会让数字偏小，
+所以发布前会拿真库探一次（表在不在、有没有自反行、节点有没有漏进表），
+三种都拦（ADR-0030）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -252,6 +256,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
 - [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
+- [ADR 0030](docs/decisions/0030-closure-table.md) —— 预先物化的层级闭包表：Doris 上的绕法，发布前探一次
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
@@ -305,6 +310,22 @@ metric 与关系表达了，做出来会是第二个真相来源（ADR-0029）�
 
 展开成一段递归 CTE。环靠 `UNION` 去重终止，不需要深度上限；Doris 不支持递归 CTE，
 所以在**编译期**被拒绝为 `RECURSION_UNSUPPORTED`，而不是让库报语法错。
+
+要在这类库上用层级，就在同一条关系上再声明一张**预先展开好的闭包表**：
+
+```yaml
+nonportable_extensions:
+  - vendor_name: cairn
+    data:
+      hierarchy: Dept
+      closure: dw.dept_closure        # 列名默认 ancestor / descendant
+```
+
+声明了就改走它（`SELECT descendant FROM dw.dept_closure WHERE ancestor = ?`），
+一次普通子查询，与方言无关 —— 即使在支持递归的库上也不递归，那样两条路径
+才能互相对照。表里每行 `(ancestor, descendant)` 表示「前者是后者的祖先**或自己**」，
+所以每个节点都要有自反行，并且要存任意深度的祖孙关系。
+这三条在发布前用真库验，缺了会拦下发布（ADR-0030）。
 
 本体可以在配置台的「本体」页编辑、按版本发布（ADR-0014）。发布后：
 - 模型详情页显示每个声明概念的字段**是否真的生效**

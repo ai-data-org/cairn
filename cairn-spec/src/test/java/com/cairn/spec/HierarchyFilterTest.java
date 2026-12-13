@@ -184,6 +184,83 @@ class HierarchyFilterTest {
         }
     }
 
+    /**
+     * 声明了闭包表的模型：同样的层级筛选，编译成一次普通子查询。
+     *
+     * <p>闭包表路径最容易错的地方是**列对调** —— 子树要按祖先列过滤、
+     * 取出后代列；祖先方向正好相反。对调错了 SQL 依然合法，只是答案反过来，
+     * 也就是「筛选的是一棵倒过来的树」。所以每个方向都单独断言列名。
+     */
+    @Nested
+    @DisplayName("闭包表：不生成递归，退化成一次子查询")
+    class ClosureRendering {
+
+        private static final String CLOSURE_MODEL = MODEL.replace(
+                "data: {hierarchy: Dept}",
+                String.join("\n", java.util.List.of(
+                        "data:",
+                        "                      hierarchy: Dept",
+                        "                      closure:",
+                        "                        table: dw.dept_closure",
+                        "                        ancestor: anc",
+                        "                        descendant: desc_")));
+
+        private static CompileResult compileClosure(Filter filter, SqlDialect dialect) {
+            try {
+                var m = com.cairn.spec.ossie.OssieLoader.load(
+                        new java.io.ByteArrayInputStream(
+                                CLOSURE_MODEL.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        "<closure>");
+                return Cairn.compile(m,
+                        new MetricQuery(java.util.List.of("total_cost"), java.util.List.of(),
+                                java.util.List.of(filter), TimeGrain.DAY, null),
+                        dialect, Policies.open(), Principal.anonymous());
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Test
+        @DisplayName("子树：按祖先列过滤、取后代列")
+        void subtreeReadsDescendant() {
+            var c = (CompileResult.Compiled) compileClosure(subtree(Filter.Value.text("d2")),
+                    SqlDialect.POSTGRESQL);
+            assertThat(c.sql()).doesNotContain("WITH RECURSIVE");
+            assertThat(c.sql()).contains("SELECT \"desc_\" FROM \"dw\".\"dept_closure\""
+                    + " WHERE \"anc\" = ?");
+            assertThat(c.params()).containsExactly("d2");
+        }
+
+        @Test
+        @DisplayName("祖先方向：列正好对调")
+        void ancestorsSwapsColumns() {
+            var c = (CompileResult.Compiled) compileClosure(
+                    new Filter("costs.dept_id", Filter.Operator.IN_ANCESTORS,
+                            new Filter.Value.Hierarchy("Dept", Filter.Value.text("d5"))),
+                    SqlDialect.POSTGRESQL);
+            assertThat(c.sql()).contains("SELECT \"anc\" FROM \"dw\".\"dept_closure\""
+                    + " WHERE \"desc_\" = ?");
+            assertThat(c.sql()).doesNotContain("WITH RECURSIVE");
+        }
+
+        @Test
+        @DisplayName("Doris 上闭包表能跑 —— 这正是它存在的理由")
+        void dorisWorksThroughClosure() {
+            var r = compileClosure(subtree(Filter.Value.text("d2")), SqlDialect.DORIS);
+            assertThat(r).isInstanceOf(CompileResult.Compiled.class);
+            assertThat(((CompileResult.Compiled) r).sql()).contains("`dept_closure`");
+        }
+
+        @Test
+        @DisplayName("闭包表优先于递归 —— 即使方言支持递归也不用")
+        void closureWinsOverRecursion() {
+            var c = (CompileResult.Compiled) compileClosure(subtree(Filter.Value.text("d2")),
+                    SqlDialect.MYSQL);
+            assertThat(c.sql()).contains("dept_closure");
+            assertThat(c.sql()).doesNotContain("RECURSIVE");
+        }
+    }
+
     @Nested
     @DisplayName("明确拒绝，而不是悄悄只筛一个值")
     class Rejections {
@@ -357,6 +434,87 @@ class HierarchyFilterTest {
             assertThat(m.hierarchyOf("Dept")).isNull();
             assertThat(m.relationships()).hasSize(1);
         }
+
+        @Test
+        @DisplayName("闭包表没配 hierarchy —— 加载即拒（否则作者以为配上了）")
+        void closureNeedsHierarchy() {
+            assertThatThrownBy(() -> load("""
+                      - name: a
+                        from: depts
+                        to: depts
+                        from_columns: [parent_id]
+                        to_columns: [dept_id]
+                        cardinality: ManyToOne
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data:
+                              closure: {table: dw.dept_closure}
+                    """))
+                    .hasMessageContaining("没有 hierarchy");
+        }
+
+        @Test
+        @DisplayName("闭包表指向节点表本身 —— 加载即拒（那是把 dataset 名当表名写了）")
+        void closureCannotBeTheNodeTable() {
+            assertThatThrownBy(() -> load("""
+                      - name: a
+                        from: depts
+                        to: depts
+                        from_columns: [parent_id]
+                        to_columns: [dept_id]
+                        cardinality: ManyToOne
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data:
+                              hierarchy: Dept
+                              closure: {table: depts}
+                    """))
+                    .hasMessageContaining("节点表本身");
+        }
+
+        @Test
+        @DisplayName("只给表名时列名走默认值 —— 少写两行不该有任何行为差别")
+        void closureDefaultsColumns() {
+            SemanticModel m = load("""
+                      - name: a
+                        from: depts
+                        to: depts
+                        from_columns: [parent_id]
+                        to_columns: [dept_id]
+                        cardinality: ManyToOne
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data:
+                              hierarchy: Dept
+                              closure: {table: dw.dept_closure}
+                    """);
+            var ct = m.hierarchyOf("Dept").closure();
+            assertThat(ct).isNotNull();
+            assertThat(ct.ancestorColumn()).isEqualTo("ancestor");
+            assertThat(ct.descendantColumn()).isEqualTo("descendant");
+        }
+
+        @Test
+        @DisplayName("闭包表两列同名 —— 加载即拒（否则展开永远只有种子自己）")
+        void closureColumnsMustDiffer() {
+            assertThatThrownBy(() -> load("""
+                      - name: a
+                        from: depts
+                        to: depts
+                        from_columns: [parent_id]
+                        to_columns: [dept_id]
+                        cardinality: ManyToOne
+                        nonportable_extensions:
+                          - vendor_name: cairn
+                            data:
+                              hierarchy: Dept
+                              closure:
+                                table: dw.dept_closure
+                                ancestor: node
+                                descendant: node
+                    """))
+                    .hasMessageContaining("不能是同一列");
+        }
     }
 
     @Nested
@@ -381,6 +539,23 @@ class HierarchyFilterTest {
             assertThat(rel.toFields()).containsExactly("dept_id");
             assertThat(rel.reversed().fromFields()).containsExactly("dept_id");
             assertThat(rel.reversed().toFields()).containsExactly("parent_id");
+        }
+
+        @Test
+        @DisplayName("reversed() 也不丢闭包表 —— 丢了「往上查」会退回递归")
+        void reversedKeepsClosure() {
+            String doc = MODEL.replace("data: {hierarchy: Dept}",
+                    "data: {hierarchy: Dept, closure: dw.dept_closure}");
+            try {
+                var m = com.cairn.spec.ossie.OssieLoader.load(
+                        new java.io.ByteArrayInputStream(
+                                doc.getBytes(java.nio.charset.StandardCharsets.UTF_8)), "<c>");
+                var rel = m.hierarchyOf("Dept");
+                assertThat(rel.reversed().hasClosure()).isTrue();
+                assertThat(rel.reversed().closure().table()).isEqualTo("dw.dept_closure");
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 

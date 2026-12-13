@@ -551,5 +551,87 @@ class ModelDocumentTreeTest {
             assertThat(out).contains("something_else");
             assertThat(out).doesNotContain("hierarchy");
         }
+
+        @Test
+        @DisplayName("闭包表既能读简写字符串，也能读 {table: ...} 映射")
+        void readsClosureInBothShapes() {
+            for (String shape : List.of("closure: dw.dept_closure",
+                    "closure:\n                          table: dw.dept_closure")) {
+                String doc = DOC.replace("data: {hierarchy: Dept}",
+                        "data:\n                        hierarchy: Dept\n                        "
+                                + shape);
+                var v = ModelDocumentTree.view(ModelDocumentTree.parse(doc));
+                assertThat(v.relationships().get(0).closureTable())
+                        .as("闭包表应从 %s 读出来", shape)
+                        .isEqualTo("dw.dept_closure");
+            }
+        }
+
+        @Test
+        @DisplayName("写回闭包表后还能重新加载 —— 表单改的东西必须是自己能读的")
+        void writeClosureRoundTrips() throws Exception {
+            var tree = ModelDocumentTree.parse(DOC);
+            var v = ModelDocumentTree.view(tree);
+            var first = v.relationships().get(0);
+            var rels = List.of(
+                    new RelationshipView(first.name(), first.from(), first.to(),
+                            first.fromColumns(), first.toColumns(), first.cardinality(),
+                            "Dept", "dw.dept_closure"),
+                    v.relationships().get(1));
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(v.name(), v.description(), v.datasets(), v.metrics(), rels)));
+
+            var reloaded = com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            out.getBytes(java.nio.charset.StandardCharsets.UTF_8)), "<rt>");
+            var ct = reloaded.hierarchyOf("Dept").closure();
+            assertThat(ct).isNotNull();
+            assertThat(ct.table()).isEqualTo("dw.dept_closure");
+            assertThat(ct.ancestorColumn()).isEqualTo("ancestor");
+        }
+
+        @Test
+        @DisplayName("自定义列名不是表单编辑的东西 —— 改别的字段时不能被冲掉")
+        void customClosureColumnsSurviveEdits() {
+            String doc = DOC.replace("data: {hierarchy: Dept}",
+                    String.join("\n",
+                            "data:",
+                            "                        hierarchy: Dept",
+                            "                        closure:",
+                            "                          table: dw.dept_closure",
+                            "                          ancestor: anc",
+                            "                          descendant: desc_"));
+            var tree = ModelDocumentTree.parse(doc);
+            var v = ModelDocumentTree.view(tree);
+            var first = v.relationships().get(0);
+            // 表单只动描述之类不相干的字段：层级与闭包表名原样带回
+            var rels = List.of(
+                    new RelationshipView(first.name(), first.from(), first.to(),
+                            first.fromColumns(), first.toColumns(), first.cardinality(),
+                            first.hierarchy(), first.closureTable()),
+                    v.relationships().get(1));
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(v.name(), v.description(), v.datasets(), v.metrics(), rels)));
+
+            assertThat(out).contains("anc").contains("desc_");
+        }
+
+        @Test
+        @DisplayName("清空层级时闭包表一起清掉 —— 留着会写出一份加载不回来的文档")
+        void clearingHierarchyClearsClosure() {
+            String doc = DOC.replace("data: {hierarchy: Dept}",
+                    "data: {hierarchy: Dept, closure: dw.dept_closure}");
+            var tree = ModelDocumentTree.parse(doc);
+            var v = ModelDocumentTree.view(tree);
+            var rels = List.of(
+                    new RelationshipView("dept_parent", "depts", "depts",
+                            List.of("parent_id"), List.of("dept_id"), "MANY_TO_ONE", null, null),
+                    v.relationships().get(1));
+            String out = ModelDocumentTree.write(ModelDocumentTree.replace(tree,
+                    new ModelView(v.name(), v.description(), v.datasets(), v.metrics(), rels)));
+
+            assertThat(out).doesNotContain("closure");
+            assertThat(out).doesNotContain("nonportable_extensions");
+        }
     }
 }

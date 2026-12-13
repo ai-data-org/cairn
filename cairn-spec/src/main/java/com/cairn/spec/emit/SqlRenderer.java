@@ -662,6 +662,21 @@ public final class SqlRenderer {
 
         params.add(rawValue(b.seed()));
 
+        // 有闭包表就用它：一次普通子查询，任何方言都能跑。
+        // 列的角色按方向**对调** —— 子树是「从这个节点往下找后代」，
+        // 祖先链是「从这个节点往上找祖先」。用同一列会得到相反方向的叶子集，
+        // 而且它是个合法的小结果集，不会报错。
+        if (b.usesClosure()) {
+            var closure = b.closure();
+            String anchor = b.direction() == HierarchyBinding.Direction.SUBTREE
+                    ? closure.ancestorColumn() : closure.descendantColumn();
+            String pick = b.direction() == HierarchyBinding.Direction.SUBTREE
+                    ? closure.descendantColumn() : closure.ancestorColumn();
+            return "(SELECT " + dialect.quote(pick)
+                    + " FROM " + quoteQualified(dialect, closure.table())
+                    + " WHERE " + dialect.quote(anchor) + " = " + dialect.placeholder() + ")";
+        }
+
         if (b.direction() == HierarchyBinding.Direction.SUBTREE) {
             String parentCol = dialect.quote(b.parentColumn());
             return "(WITH RECURSIVE " + tree + "(" + key + ") AS ("

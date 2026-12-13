@@ -74,11 +74,52 @@ public final class HierarchyFixture {
                       (4, 'd5',  10.00),
                       (5, 'd4',  20.00)
                     """);
+            createClosure(conn);
+        }
+    }
+
+    /**
+     * 预先展开的闭包表。
+     *
+     * <p>五对节点里手工算好每一对祖孙关系，**包含自反行**：每个节点都有一行
+     * {@code (n, n)}。少了自反行，筛叶子会得到空集 —— 而那是闭包表最典型的
+     * 错法，见 {@link com.cairn.spec.model.ClosureTable}。
+     *
+     * <pre>
+     * d1 的子树 = d1 d2 d3 d5 d4
+     * d2 的子树 = d2 d3 d5
+     * d3 的子树 = d3 d5
+     * d5 的子树 = d5
+     * d4 的子树 = d4
+     * d9 / sz 都是孤立节点，各自只有自反行
+     * </pre>
+     */
+    private static void createClosure(java.sql.Connection conn) throws java.sql.SQLException {
+        try (Statement s = conn.createStatement()) {
+            s.execute("DROP TABLE IF EXISTS dept_closure");
+            s.execute("""
+                    CREATE TABLE dept_closure (
+                      ancestor   VARCHAR(16) NOT NULL,
+                      descendant VARCHAR(16) NOT NULL
+                    )
+                    """);
+            s.execute("""
+                    INSERT INTO dept_closure VALUES
+                      ('d1','d1'), ('d1','d2'), ('d1','d3'), ('d1','d5'), ('d1','d4'),
+                      ('d2','d2'), ('d2','d3'), ('d2','d5'),
+                      ('d3','d3'), ('d3','d5'),
+                      ('d4','d4'),
+                      ('d5','d5'),
+                      ('d9','d9'),
+                      ('sz','sz')
+                    """);
         }
     }
 
     public static void createSchemaForDoris(Connection conn) throws SQLException {
         try (Statement s = conn.createStatement()) {
+            s.execute("DROP TABLE IF EXISTS fact_dept_costs");
+            s.execute("DROP TABLE IF EXISTS dept_closure");
             s.execute("DROP TABLE IF EXISTS dim_depts_tree");
             s.execute("""
                     CREATE TABLE dim_depts_tree (
@@ -98,6 +139,35 @@ public final class HierarchyFixture {
                       ('d4', 'd1', '华东分部'),
                       ('d9', NULL, '已注销'),
                       ('sz', 'sz', '自环')
+                    """);
+            s.execute("""
+                    CREATE TABLE fact_dept_costs (
+                      id      INT NOT NULL,
+                      dept_id VARCHAR(16) NOT NULL,
+                      amount  DECIMAL(10,2) NOT NULL
+                    ) UNIQUE KEY(id)
+                    DISTRIBUTED BY HASH(id) BUCKETS 1
+                    PROPERTIES ("replication_num" = "1")
+                    """);
+            s.execute("""
+                    INSERT INTO fact_dept_costs VALUES
+                      (1, 'd1', 100.00), (2, 'd2', 50.00), (3, 'd3', 30.00),
+                      (4, 'd5', 10.00), (5, 'd4', 20.00)
+                    """);
+            s.execute("""
+                    CREATE TABLE dept_closure (
+                      ancestor   VARCHAR(16) NOT NULL,
+                      descendant VARCHAR(16) NOT NULL
+                    ) UNIQUE KEY(ancestor, descendant)
+                    DISTRIBUTED BY HASH(ancestor) BUCKETS 1
+                    PROPERTIES ("replication_num" = "1")
+                    """);
+            s.execute("""
+                    INSERT INTO dept_closure VALUES
+                      ('d1','d1'), ('d1','d2'), ('d1','d3'), ('d1','d5'), ('d1','d4'),
+                      ('d2','d2'), ('d2','d3'), ('d2','d5'),
+                      ('d3','d3'), ('d3','d5'),
+                      ('d4','d4'), ('d5','d5'), ('d9','d9'), ('sz','sz')
                     """);
         }
     }
@@ -154,6 +224,21 @@ public final class HierarchyFixture {
                   - vendor_name: cairn
                     data: {hierarchy: Dept}
             """;
+
+    /**
+     * 同一份模型，但层级边声明了闭包表。
+     *
+     * <p>留着 {@code hierarchy} 与父子列：闭包表是**替代路径**，不是另建一套模型。
+     * 递归需要的信息一条都不少，只是查询时不用它。
+     */
+    public static final String MODEL_WITH_CLOSURE = MODEL.replace(
+            "data: {hierarchy: Dept}",
+            "data:\n"
+                    + "                      hierarchy: Dept\n"
+                    + "                      closure:\n"
+                    + "                        table: dept_closure\n"
+                    + "                        ancestor: ancestor\n"
+                    + "                        descendant: descendant");
 
     // ── 手写的正确 SQL ──
 

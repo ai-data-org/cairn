@@ -77,6 +77,20 @@ public final class ModelAdminServer {
      */
     private java.util.concurrent.Callable<java.sql.Connection> tableCheckConn =
             TableExistenceCheck::openFromEnv;
+
+    /**
+     * 按数据源名开业务库连接。**配置库模式下必须接上** —— 那里的业务库
+     * 来自数据源注册表，不是 {@code CAIRN_JDBC_URL}。
+     *
+     * <p>早先只认环境变量，于是配置库模式下的发布校验永远是「跳过」：
+     * 界面显示「已发布」，而表是否存在、闭包表是否完整一项都没验过。
+     * 那正是这个项目在防的「看起来验过了」。
+     *
+     * <p>为 null 时回落到 {@link #tableCheckConn}（单库部署的老行为）。
+     */
+    private volatile java.util.function.Function<String, java.sql.Connection> businessConn;
+    /** 每个数据源的方言。{@link #businessConn} 为 null 时不用。 */
+    private volatile java.util.function.Function<String, String> businessDialect;
     /** 当前生效的本体。本体发布后刷新。 */
     private volatile com.cairn.ontology.Ontology activeOntology =
             com.cairn.ontology.Ontology.empty();
@@ -183,6 +197,20 @@ public final class ModelAdminServer {
     void setTableCheckConnection(java.util.concurrent.Callable<java.sql.Connection> supplier) {
         this.tableCheckConn = supplier == null
                 ? TableExistenceCheck::openFromEnv : supplier;
+    }
+
+    /**
+     * 按数据源开连接（配置库模式）。{@code open} 收到的是数据源名
+     * （{@code dw.orders} → {@code dw}），拿不到时应当抛异常而不是返回 null ——
+     * 抛异常会被转成「跳过并说明原因」，返回 null 会被当成「没有业务库」。
+     *
+     * @param open     数据源名 → 连接
+     * @param dialect  数据源名 → 方言名（{@code mysql} / {@code postgresql} / …）
+     */
+    public void setBusinessConnections(java.util.function.Function<String, java.sql.Connection> open,
+                                       java.util.function.Function<String, String> dialect) {
+        this.businessConn = open;
+        this.businessDialect = dialect;
     }
 
     /** 注入当前生效的本体。启动时与本体发布后调用。 */
@@ -958,6 +986,31 @@ public final class ModelAdminServer {
             return;
         }
 
+        // 闭包表校验。与表存在性分开报：它是一张**由外部作业维护的冗余索引**，
+        // 问题形态与「表拼错了」完全不同 —— 后者一查就挂，前者只是让结果变小，
+        // 而且不报错。用户看到「表都在」时不会想到「闭包表没刷新」。
+        var closureCheck = checkClosureTables(model);
+        if (!closureCheck.ok()) {
+            ObjectNode out = JSON.createObjectNode();
+            out.put("status", "error");
+            out.put("code", "closure_table_broken");
+            out.put("message", "层级关系声明的闭包表不完整。发布出去后，"
+                    + "按层级筛选会返回偏小的数字 —— 不报错，只是漏掉一部分。");
+            ObjectNode details = out.putObject("details");
+            ArrayNode arr = details.putArray("problems");
+            for (var p : closureCheck.problems()) {
+                ObjectNode n = arr.addObject();
+                n.put("relationship", p.relationship());
+                n.put("kind", p.kind().name());
+                n.put("detail", p.detail());
+                n.put("fix", p.fix());
+            }
+            details.put("fix", "重跑闭包表刷新作业；确认每个节点都有自反行。"
+                    + "或者去掉关系上的 closure 声明，改走递归。");
+            respond(ex, 422, out);
+            return;
+        }
+
         // 校验通过 / 跳过时，把「到底验了没有」带给前端。
         // 跳过了却不说，用户会以为验过 —— 那正是本项目在防的「看起来正常」。
         java.util.Map<String, Object> checkNote;
@@ -967,11 +1020,24 @@ public final class ModelAdminServer {
             checkNote = java.util.Map.of("skipped", false,
                     "checkedDatasets", model.datasets().size());
         }
+        // 闭包表也要说清验没验 —— 与表存在性同一个理由：
+        // 跳过了却不说，用户会以为验过。
 
         store.publish(id, by, note);
         var v = store.byId(id).orElseThrow();
         var resp = versionBody(v);
         resp.set("tableCheck", JSON.valueToTree(checkNote));
+        if (!model.relationships().stream().anyMatch(r -> r.hasClosure())) {
+            resp.put("closureCheck", "none");
+        } else if (closureCheck.skipped()) {
+            resp.set("closureCheck", JSON.valueToTree(java.util.Map.of(
+                    "skipped", true, "reason", closureCheck.reason())));
+        } else {
+            resp.set("closureCheck", JSON.valueToTree(java.util.Map.of(
+                    "skipped", false,
+                    "checkedRelationships", model.relationships().stream()
+                            .filter(r -> r.hasClosure()).count())));
+        }
         respond(ex, 200, resp);
     }
 
@@ -999,12 +1065,38 @@ public final class ModelAdminServer {
      * 回溯事故的唯一证据（见 {@code ModelStore.delete}）。
      */
     /**
-     * 校验模型里 source 指向的表存在。
+     * 校验闭包表真的展开完整。
      *
-     * <p>按需开一条**临时连接**：发布是低频动作，借用查询服务的池会让发布
-     * 依赖查询服务的生命周期。用完立刻关。
+     * <p>按数据源分别验：一张连接只看得见它自己那个库，拿 A 库的连接去查
+     * B 库的闭包表，会把存在的表报成「查不了」。
      */
+    private ClosureTableCheck.Result checkClosureTables(SemanticModel model) {
+        if (businessConn != null) {
+            return checkPerDatasource(model,
+                    (datasets, c) -> ClosureTableCheck.checkDatasets(model, datasets, c.conn()),
+                    ClosureTableCheck.Result::skip);
+        }
+        java.sql.Connection conn = null;
+        try {
+            conn = tableCheckConn.call();
+            return ClosureTableCheck.check(model, conn);
+        } catch (Exception e) {
+            log.warn("发布前闭包表校验跳过：{}", e.getMessage());
+            return ClosureTableCheck.Result.skip(
+                    "连接业务库失败，未校验闭包表：" + e.getMessage());
+        } finally {
+            closeQuietly(conn);
+        }
+    }
+
+    /** 校验 source 指向的表存在。按数据源分批，理由见 {@link #checkClosureTables}。 */
     private TableExistenceCheck.Result checkTables(SemanticModel model) {
+        if (businessConn != null) {
+            return checkPerDatasource(model,
+                    (datasets, c) -> TableExistenceCheck.checkDatasets(
+                            datasets, c.conn(), c.dialect()),
+                    TableExistenceCheck.Result::skip);
+        }
         java.sql.Connection conn = null;
         try {
             conn = tableCheckConn.call();
@@ -1016,14 +1108,121 @@ public final class ModelAdminServer {
             return TableExistenceCheck.Result.skip(
                     "连接业务库失败，未校验表是否存在：" + e.getMessage());
         } finally {
-            if (conn != null) {
-                try {
-                    conn.close();
-                } catch (java.sql.SQLException ignored) {
-                    // 关闭失败不影响结论
+            closeQuietly(conn);
+        }
+    }
+
+    /**
+     * 多数据源下按来源分组校验，把各批结论合成一个。
+     *
+     * <p>合成规则：任一批**真的发现问题**就拒绝；只有全部都没发现问题、
+     * 且有一部分跳过时才报跳过 —— 因为「验了一半」和「全验过」是两个结论，
+     * 不能让跳过的那半被「全验过」盖住。
+     */
+    private <R> R checkPerDatasource(
+            SemanticModel model,
+            java.util.function.BiFunction<java.util.Collection<
+                    com.cairn.spec.model.Dataset>, DatasourceConn, R> checkOne,
+            java.util.function.Function<String, R> skip) {
+        java.util.List<String> skippedSources = new java.util.ArrayList<>();
+        java.util.List<R> results = new java.util.ArrayList<>();
+        for (var e : groupByDatasource(model).entrySet()) {
+            java.sql.Connection conn = null;
+            try {
+                conn = businessConn.apply(e.getKey());
+            } catch (RuntimeException ex) {
+                log.warn("发布校验跳过数据源「{}」：{}", e.getKey(), ex.getMessage());
+                skippedSources.add(e.getKey() + "（" + ex.getMessage() + "）");
+                continue;
+            }
+            try {
+                results.add(checkOne.apply(e.getValue(),
+                        new DatasourceConn(conn, dialectOfDatasource(e.getKey()))));
+            } catch (RuntimeException ex) {
+                log.warn("发布校验数据源「{}」出错：{}", e.getKey(), ex.getMessage());
+                return skip.apply("校验数据源「" + e.getKey() + "」时出错：" + ex.getMessage());
+            } finally {
+                closeQuietly(conn);
+            }
+        }
+        return merge(results, skippedSources, skip);
+    }
+
+    /**
+     * 把各批结论合成一个。
+     *
+     * <p>合成的规则只有一条：**跳过不能盖住发现问题**。有一批查出问题就整体算失败；
+     * 全部通过但有一批跳过，就整体算「部分没验」并说清是哪个数据源。
+     */
+    @SuppressWarnings("unchecked")
+    private <R> R merge(java.util.List<R> results, java.util.List<String> skippedSources,
+                        java.util.function.Function<String, R> skip) {
+        for (R r : results) {
+            if (r instanceof TableExistenceCheck.Result t) {
+                if (!t.ok()) {
+                    return r;
+                }
+                if (t.skipped()) {
+                    skippedSources.add(t.reason());
+                }
+            } else if (r instanceof ClosureTableCheck.Result c) {
+                if (!c.ok()) {
+                    return r;
+                }
+                if (c.skipped()) {
+                    skippedSources.add(c.reason());
                 }
             }
         }
+        if (results.isEmpty()) {
+            return skip.apply("没有可校验的数据源连接");
+        }
+        if (!skippedSources.isEmpty()) {
+            return skip.apply("这些数据源没法校验：" + String.join("、", skippedSources));
+        }
+        return results.get(0);
+    }
+
+    /**
+     * 数据源名 → 方言。**每个数据源可能不同**（一个模型跨 MySQL 与 PG），
+     * 而 {@code source} 的切分方式由方言决定：PG 的两段是 schema.table，
+     * MySQL 的两段是 db.table。用错会拿错段去比，把存在的表报成不存在。
+     */
+    private com.cairn.spec.emit.SqlDialect dialectOfDatasource(String name) {
+        if (businessDialect == null) {
+            return com.cairn.spec.emit.SqlDialect.of(defaultDialect);
+        }
+        String d = businessDialect.apply(name);
+        return d == null ? com.cairn.spec.emit.SqlDialect.of(defaultDialect)
+                : com.cairn.spec.emit.SqlDialect.of(d);
+    }
+
+    /** 一条连接 + 它那个数据源的方言。 */
+    private record DatasourceConn(java.sql.Connection conn,
+                                  com.cairn.spec.emit.SqlDialect dialect) {
+    }
+
+    private static void closeQuietly(java.sql.Connection conn) {
+        if (conn != null) {
+            try {
+                conn.close();
+            } catch (java.sql.SQLException ignored) {
+                // 关闭失败不影响结论
+            }
+        }
+    }
+
+    /** 按 {@code source} 的第一段把 dataset 分给各自的数据源。 */
+    private static java.util.Map<String, java.util.List<com.cairn.spec.model.Dataset>>
+            groupByDatasource(SemanticModel model) {
+        var out = new java.util.LinkedHashMap<String, java.util.List<
+                com.cairn.spec.model.Dataset>>();
+        for (var ds : model.datasets().values()) {
+            out.computeIfAbsent(
+                    com.cairn.exec.DataSourceConfig.datasourceOf(ds.source()),
+                    k -> new java.util.ArrayList<>()).add(ds);
+        }
+        return out;
     }
 
     private void deleteModel(HttpExchange ex, String name) throws IOException, SQLException {
@@ -1673,6 +1872,9 @@ public final class ModelAdminServer {
             if (r.hierarchy() != null) {
                 n.put("hierarchy", r.hierarchy());
             }
+            if (r.closureTable() != null) {
+                n.put("closureTable", r.closureTable());
+            }
         }
         return out;
     }
@@ -1727,7 +1929,8 @@ public final class ModelAdminServer {
                         strList(r.get("fromColumns")),
                         strList(r.get("toColumns")),
                         textOr(r, "cardinality", null),
-                        textOr(r, "hierarchy", null)));
+                        textOr(r, "hierarchy", null),
+                        textOr(r, "closureTable", null)));
             }
         }
         // 顶层指标：表单这一版不编辑，传空 → replace 保留原有（见 replace 的注释）

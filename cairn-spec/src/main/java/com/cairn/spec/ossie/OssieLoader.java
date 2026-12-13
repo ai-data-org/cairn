@@ -260,7 +260,79 @@ public final class OssieLoader {
                 r.name(), r.from(), r.to(),
                 nullSafe(r.fromColumns()), nullSafe(r.toColumns()),
                 toCardinality(r.cardinality(), r.name(), where),
-                hierarchyOf(r));
+                hierarchyOf(r),
+                closureOf(r, where));
+    }
+
+    /**
+     * 关系上的闭包表声明。
+     *
+     * <pre>
+     *   nonportable_extensions:
+     *     - vendor_name: cairn
+     *       data:
+     *         hierarchy: Dept
+     *         closure:
+     *           table: dw.dept_closure
+     *           ancestor: ancestor        # 可省略，默认 ancestor
+     *           descendant: descendant    # 可省略，默认 descendant
+     * </pre>
+     *
+     * <p>{@code closure} 也可以只写表名（{@code closure: dw.dept_closure}）——
+     * 列名是约定俗成的，省掉它能让模型短一行。
+     */
+    private static com.cairn.spec.model.ClosureTable closureOf(
+            OssieDocument.OssieRelationship r, String where) {
+        Object raw = cairnData(r, "closure");
+        if (raw == null) {
+            return null;
+        }
+        try {
+            if (raw instanceof String s) {
+                return com.cairn.spec.model.ClosureTable.of(s);
+            }
+            if (raw instanceof java.util.Map<?, ?> m) {
+                Object table = m.get("table");
+                if (!(table instanceof String t) || t.isBlank()) {
+                    throw new IllegalArgumentException(
+                            "closure 缺 table（闭包表的物理来源，如 dw.dept_closure）");
+                }
+                return new com.cairn.spec.model.ClosureTable(
+                        t,
+                        m.get("ancestor") instanceof String a ? a : null,
+                        m.get("descendant") instanceof String d ? d : null);
+            }
+            throw new IllegalArgumentException(
+                    "closure 应当是一个表名字符串，或 {table, ancestor, descendant} 映射");
+        } catch (IllegalArgumentException e) {
+            throw new OssieLoadException(
+                    "[" + where + "] 关系「" + r.name() + "」的闭包表声明有误：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 从关系的 {@code nonportable_extensions} 里取 cairn 扩展块里的一个键。
+     *
+     * <p>层级与闭包表共用同一块 —— 分成两个遍历函数会让「同一份文档里
+     * 两个读取路径的约定不一致」成为可能。
+     */
+    private static Object cairnData(OssieDocument.OssieRelationship r, String key) {
+        if (r.nonportableExtensions() == null) {
+            return null;
+        }
+        for (Object ext : r.nonportableExtensions()) {
+            if (!(ext instanceof java.util.Map<?, ?> m)) {
+                continue;
+            }
+            if (!"cairn".equals(m.get("vendor_name"))) {
+                continue;
+            }
+            Object data = m.get("data");
+            if (data instanceof java.util.Map<?, ?> d && d.containsKey(key)) {
+                return d.get(key);
+            }
+        }
+        return null;
     }
 
     /**
@@ -278,22 +350,8 @@ public final class OssieLoader {
      * 会让人以为其中一个写错了。
      */
     private static String hierarchyOf(OssieDocument.OssieRelationship r) {
-        if (r.nonportableExtensions() == null) {
-            return null;
-        }
-        for (Object ext : r.nonportableExtensions()) {
-            if (!(ext instanceof java.util.Map<?, ?> m)) {
-                continue;
-            }
-            if (!"cairn".equals(m.get("vendor_name"))) {
-                continue;
-            }
-            Object data = m.get("data");
-            if (data instanceof java.util.Map<?, ?> d && d.get("hierarchy") instanceof String h) {
-                return h;
-            }
-        }
-        return null;
+        Object h = cairnData(r, "hierarchy");
+        return h instanceof String s ? s : null;
     }
 
     /**

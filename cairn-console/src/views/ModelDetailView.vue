@@ -959,13 +959,27 @@ watch(() => current.value?.id, () => {
                       placeholder="如 Dept，留空表示普通关系"
                       @input="touchForm" />
                   </label>
+                  <label v-if="r.hierarchy" class="rel-field rel-closure">
+                    <span class="rel-label">闭包表（可选）</span>
+                    <input v-model="r.closureTable" class="input mono"
+                      placeholder="如 dw.dept_closure"
+                      @input="touchForm" />
+                  </label>
                 </div>
                 <p v-if="r.hierarchy" class="rel-hint">
                   这是一条<strong>父子边</strong>：{{ r.from || '子表' }} 的
                   <code class="code-inline">{{ r.fromColumns.join(', ') || '父列' }}</code>
                   指向它自己的 <code class="code-inline">{{ r.toColumns.join(', ') || '标识列' }}</code>，
                   所以必须<strong>自关联</strong>（两边同一张表）。
-                  填了之后用户才能按「这棵树往下 / 往上」筛选 —— 展开成一段递归查询。
+                  填了之后用户才能按「这棵树往下 / 往上」筛选 —— 默认展开成一段递归查询。
+                </p>
+                <p v-if="r.hierarchy" class="rel-hint">
+                  <strong>闭包表</strong>填了就改走它（一次普通子查询，不再递归）——
+                  不支持递归查询的库（如 Doris）上没有它，层级筛选只能被拒绝。
+                  表里每行 <code class="code-inline">(ancestor, descendant)</code> 表示「前者是后者
+                  的祖先或自己」，所以<strong>每个节点都要有自反行</strong>，
+                  并且要存任意深度的祖孙关系。发布前 Cairn 会拿真库探一次，
+                  缺行会拦下发布。
                 </p>
               </div>
             </div>
@@ -1476,6 +1490,7 @@ watch(() => current.value?.id, () => {
 
 /* 层级名很短（「Dept」），但要能输入到复合名 */
 .rel-hierarchy { flex: 1 1 160px; }
+.rel-closure { flex: 1 1 180px; }
 
 .rel-hint {
   margin: 0.25rem 0 0;
