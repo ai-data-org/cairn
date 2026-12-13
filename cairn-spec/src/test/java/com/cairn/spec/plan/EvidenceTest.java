@@ -216,6 +216,68 @@ class EvidenceTest {
     }
 
     @Nested
+    @DisplayName("可加性：两个来源都要看")
+    class Additivity {
+
+        private static final String BASE = """
+                version: "0.3.0.dev0"
+                name: addi
+                datasets:
+                  - name: orders
+                    source: dw.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: customer_id
+                        expression: {sql: customer_id}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: m
+                        expression: {sql: SUM(amount)}
+                        datatype: Decimal
+                """;
+
+        private MetricQuery q() {
+            return simple("m");
+        }
+
+        @Test
+        @DisplayName("表达式里有 COUNT DISTINCT → additive 变 false，即使声明了可加")
+        void inferredNonAdditiveIsVisible() {
+            // 声明里没写 additive（默认 true），但表达式本身不可加。
+            // 编译器按「声明 ∧ 表达式」判；证据必须同口径，否则两处结论打架。
+            String doc = BASE.replace("SUM(amount)", "COUNT(DISTINCT customer_id)");
+
+            var e = evidence(doc, q());
+
+            var additive = check(e, "additive");
+            assertThat(additive.ok())
+                    .as("表达式不可加，证据却说可加 —— 那比不给证据更糟")
+                    .isFalse();
+            assertThat(additive.detail()).contains("不可加函数");
+        }
+
+        @Test
+        @DisplayName("声明里的不可加与表达式里的不可加要分别说清")
+        void bothSourcesAreDistinguished() {
+            String doc = BASE.replace(
+                    "        datatype: Decimal\n",
+                    "        datatype: Decimal\n"
+                            + "        nonportable_extensions:\n"
+                            + "          - vendor_name: cairn\n"
+                            + "            data: {additive: false}\n");
+
+            var e = evidence(doc, q());
+            var additive = check(e, "additive");
+            assertThat(additive.ok()).isFalse();
+            assertThat(additive.detail()).contains("声明为不可加");
+        }
+    }
+
+    @Nested
     @DisplayName("聚合层面")
     class AggregationFacts {
 

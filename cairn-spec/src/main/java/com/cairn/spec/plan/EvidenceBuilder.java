@@ -135,25 +135,49 @@ public final class EvidenceBuilder {
                 Evidence.Check.Kind.CORRECTNESS);
     }
 
-    /** 可加性是分治聚合的前提，而分治聚合是多事实表数字正确的前提。 */
+    /**
+     * 可加性是分治聚合的前提，而分治聚合是多事实表数字正确的前提。
+     *
+     * <p>判定要与编译器一致：{@code QueryBinder} 用的是
+     * 「声明可加 **且** 表达式里没有不可加函数」。早先这里只看声明，
+     * 于是 {@code COUNT(DISTINCT ...)} 这类表达式会让证据说「可加」，
+     * 而规划器在同一次编译里已经把它当成不可加了 —— 两处结论打架时，
+     * 用户该信哪一个？
+     *
+     * <p>所以两个来源分别说清：声明的、表达式里认出来的。
+     */
     private static Evidence.Check additive(SemanticModel model, List<String> metricNames) {
-        List<String> nonAdditive = new ArrayList<>();
+        List<String> declared = new ArrayList<>();
+        List<String> inferred = new ArrayList<>();
         for (String name : metricNames) {
             Metric m = model.metric(name).orElse(null);
             if (m == null) {
                 continue;
             }
             if (!m.additive()) {
-                nonAdditive.add(name);
+                declared.add(name);
+            } else if (com.cairn.spec.model.ExpressionInspector
+                    .isNonAdditive(m.expression())) {
+                // 声明为可加，但表达式里有 COUNT(DISTINCT) / MEDIAN 之类
+                inferred.add(name);
             }
         }
-        if (nonAdditive.isEmpty()) {
+        if (declared.isEmpty() && inferred.isEmpty()) {
             return new Evidence.Check("additive", true,
-                    "参与查询的指标都声明了可加 —— 可以先在各表粒度聚合再合并",
+                    "参与查询的指标都声明了可加，表达式里也没有不可加函数 —— "
+                            + "可以先在各表粒度聚合再合并",
                     Evidence.Check.Kind.CORRECTNESS);
         }
+        List<String> parts = new ArrayList<>();
+        if (!declared.isEmpty()) {
+            parts.add("声明为不可加：" + String.join("、", declared));
+        }
+        if (!inferred.isEmpty()) {
+            parts.add("声明了可加，但表达式里有不可加函数（如 COUNT DISTINCT / MEDIAN）："
+                    + String.join("、", inferred));
+        }
         return new Evidence.Check("additive", false,
-                "这些指标不可加：" + String.join("、", nonAdditive)
+                String.join("；", parts)
                         + "。它们不能跨粒度先聚合再合并；单表查询不受影响，"
                         + "多事实表时会被拒绝（NON_ADDITIVE_MEASURE）",
                 Evidence.Check.Kind.CORRECTNESS);
