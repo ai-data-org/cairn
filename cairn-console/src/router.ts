@@ -6,6 +6,7 @@ import CrossModelLineageView from './views/CrossModelLineageView.vue'
 import OntologyListView from './views/OntologyListView.vue'
 import OntologyDetailView from './views/OntologyDetailView.vue'
 import PolicyView from './views/PolicyView.vue'
+import PolicyEditView from './views/PolicyEditView.vue'
 import AuditView from './views/AuditView.vue'
 import DataSourceView from './views/DataSourceView.vue'
 import TryQueryView from './views/TryQueryView.vue'
@@ -35,6 +36,14 @@ export const router = createRouter({
     // 权限策略。独立一页而不是塞进某个模型的设置里 ——
     // 它按「角色 × 资源」定义，不属于任何一个模型
     { path: '/policy', name: 'policy', component: PolicyView },
+    // 规则编辑独立成页（而不是弹窗）：一条规则可能带行级条件与一段
+    // 说明，弹窗放不下；而且保存前要能确认「改完的原文长什么样」。
+    {
+      path: '/policy/rules/:index',
+      name: 'policyRule',
+      component: PolicyEditView,
+      props: true,
+    },
     // 审计。与策略并列在「治理」组：一个是「允许什么」，一个是「实际发生了什么」
     { path: '/audit', name: 'audit', component: AuditView },
     // 治理。健康度 / 体检 / 责任人 / 评论 —— 回答「这些数还有人管着吗」。

@@ -793,6 +793,30 @@ export const api = {
    */
   checkPolicy: (req: PolicyCheckRequest) =>
     http.post<PolicyCheckResult>('/policy/check', req),
+
+  /**
+   * 把表单里的规则列表写成策略文档。**不保存** —— 返回的是改好的原文。
+   *
+   * 前端不拼 YAML：规则名里一个含冒号或 `#` 的字符就能把文档写坏，
+   * 而那种坏法在保存时才暴露，用户还得从头找。序列化交给服务端，
+   * 它顺便用真正的解析器验一遍。
+   */
+  structurePolicy: (parsed: PolicyStructureInput) =>
+    http.post<{ doc: string }>('/policy/structure', { parsed }),
+}
+
+/** 结构化写策略的输入。形状与 PolicyLoader 的输出对齐。 */
+export interface PolicyStructureInput {
+  default: 'allow' | 'deny'
+  rules: Array<{
+    name: string
+    roles: string[]
+    effect: 'allow' | 'deny'
+    metric?: string
+    dataset?: string
+    rows?: Array<{ field: string; operator: string; value?: string }>
+    mask?: string[]
+  }>
 }
 
 /** 策略文档（原文 + 解析结果）。 */
@@ -847,11 +871,28 @@ export interface PolicyCheckRequest {
   dataset?: string
 }
 
+/** 只填身份时，命中的规则摘要。 */
+export interface PolicyMatchedRule {
+  name: string
+  effect: 'allow' | 'deny'
+  roles: string
+  dataset?: string
+  metric?: string
+}
+
 export interface PolicyCheckResult {
   user: string
   roles: string[]
   /** 查询侧是否真的在拦人。`false` = 结果只是「如果生效会怎样」。 */
   enforced?: boolean
+  /**
+   * 只填身份、没填资源时的命中规则。
+   *
+   * 没有它的话，这种试算在界面上会渲染成一个**空框**：用户点了按钮，
+   * 什么也看不到，以为是坏了。有它才能回答「这条规则对这个身份生效吗」。
+   */
+  matchedCount?: number
+  matchedRules?: PolicyMatchedRule[]
   metric?: string
   dataset?: string
   metricVerdict?: 'ALLOW' | 'DENY'

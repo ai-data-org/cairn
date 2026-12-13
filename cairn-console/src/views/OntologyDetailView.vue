@@ -72,6 +72,9 @@ const isActive = ref<boolean | null>(null)
 /** 生效的是哪个本体 —— 本页未生效时告诉用户去哪儿看。 */
 const activeOntologyName = ref<string | null>(null)
 
+/** 这个本体有没有发布过版本。没有的话不能说「已发布、只是没生效」。 */
+const hasPublished = computed(() => versions.value.some((v) => v.status === 'PUBLISHED'))
+
 const dirty = computed(() => current.value !== null && doc.value !== current.value.doc)
 
 const saving = ref(false)
@@ -473,8 +476,11 @@ watch(() => props.name, () => {
           {{ name }}
           <span v-if="isActive === true" class="tag tag-active page-tag"
             title="查询编译当前用的就是这个本体的概念层级">生效中</span>
-          <span v-else-if="isActive === false" class="tag tag-archived page-tag"
+          <span v-else-if="isActive === false && hasPublished"
+            class="tag tag-archived page-tag"
             title="已发布，但查询用的是另一个本体">未生效</span>
+          <span v-else-if="isActive === false" class="tag tag-archived page-tag"
+            title="还没有发布过任何版本">未发布</span>
         </h1>
       </div>
       <label class="actor field">
@@ -484,20 +490,40 @@ watch(() => props.name, () => {
     </header>
 
     <p v-if="error" class="note note-danger" role="alert">{{ error }}</p>
-    <!-- 未生效时必须说清「生效的是谁」—— 只说「未生效」用户不知道该去哪儿改 -->
-    <p v-else-if="isActive === false" class="note note-warn">
-      <strong>这个本体已发布，但不是当前生效的那个。</strong>
-      查询编译用的是
-      <RouterLink v-if="activeOntologyName" :to="`/ontologies/${activeOntologyName}`">
-        {{ activeOntologyName }}
-      </RouterLink>
-      <template v-else>另一个本体</template>
-      —— 多个本体可以各自发布，但只有一个生效（最近发布那个）。
-      要让这个生效，在这里发布一个版本即可。
-    </p>
-    <div v-else-if="loading" class="note">加载中…</div>
 
-    <div v-else class="detail-layout">
+    <!-- 横幅与编辑区**不是互斥的**：提示存在时编辑器照样要能打开，
+         否则「没有版本 → 提示建草稿」的同时用户点不到任何东西。
+         早先这几条写在同一个 v-if 链里，横幅一出现就把整个编辑区挤没了。 -->
+    <template v-if="!error">
+      <!-- 从未发布：不能说「已发布」——那会让用户以为只要没冲突就该生效。 -->
+      <p v-if="!loading && !hasPublished" class="note note-warn">
+        <template v-if="versions.length === 0">
+          <strong>这个本体还没有任何版本。</strong>
+          写在版本里的内容才算数 —— 建一个草稿，把概念写进去，再发布。
+          <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+            创建第一个草稿
+          </button>
+        </template>
+        <template v-else>
+          <strong>这个本体还没有发布过版本，所以查询不会用它。</strong>
+          左边有草稿，改完点「发布」才生效。
+        </template>
+      </p>
+      <!-- 已发布但没生效时必须说清「生效的是谁」 -->
+      <p v-else-if="!loading && isActive === false" class="note note-warn">
+        <strong>这个本体已发布，但不是当前生效的那个。</strong>
+        查询编译用的是
+        <RouterLink v-if="activeOntologyName" :to="`/ontologies/${activeOntologyName}`">
+          {{ activeOntologyName }}
+        </RouterLink>
+        <template v-else>另一个本体</template>
+        —— 多个本体可以各自发布，但只有一个生效（最近发布那个）。
+        要让这个生效，在这里发布一个版本即可。
+      </p>
+    </template>
+    <div v-if="loading" class="note">加载中…</div>
+
+    <div v-else-if="!error" class="detail-layout">
       <aside class="versions" aria-label="版本列表">
         <div class="versions-head">
           <span class="label">版本</span>

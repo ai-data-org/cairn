@@ -649,6 +649,19 @@ public final class ModelAdminServer {
             return;
         }
 
+        // /admin/policy/structure —— 结构化改写规则（表单模式，ADR-0021）
+        //
+        // 只把「改好的文档」返回，**不保存** —— 用户还要点「保存并生效」。
+        // 与本体/模型的表单模式同一个原则：表单操作不直接写版本。
+        if (path.equals("/admin/policy/structure")) {
+            if ("POST".equals(method)) {
+                policyStructure(ex);
+            } else {
+                respond(ex, 405, error("method", "只支持 POST", java.util.Map.of()));
+            }
+            return;
+        }
+
         // /admin/policy/check —— 试算：这个身份能不能查这个资源
         if (path.equals("/admin/policy/check")) {
             if ("POST".equals(method)) {
@@ -1327,10 +1340,41 @@ public final class ModelAdminServer {
         respond(ex, 200, out);
     }
 
+    /**
+     * 新建本体。
+     *
+     * <p><b>同时建一个空草稿。</b> 只建本体行的话，详情页打开后
+     * 「版本列表」是空的 —— 没有可编辑、可发布的东西，用户看到的是一个
+     * 打不开的空页面。模型那边一开始就是这么做的（{@code ModelStore.seed}），
+     * 本体漏了这一步。
+     */
     private void createOntology(HttpExchange ex) throws IOException, SQLException {
         JsonNode body = readBody(ex);
-        long id = ontologies.create(text(body, "name"), textOr(body, "description", null));
-        respond(ex, 201, java.util.Map.<String, Object>of("id", id));
+        String name = text(body, "name");
+        String description = textOr(body, "description", null);
+        long id = ontologies.create(name, description);
+
+        String by = textOr(body, "by", "anonymous");
+        String initial = "name: " + name + "\n"
+                + (description == null
+                        ? "" : "description: " + yamlScalar(description) + "\n")
+                + "ontology: []\n";
+        long draftId = ontologies.createDraft(id, initial, by).id();
+
+        respond(ex, 201, java.util.Map.<String, Object>of(
+                "id", id, "name", name, "draftId", draftId));
+    }
+
+    /**
+     * 把一段文字写成 YAML 标量。
+     *
+     * <p>中文描述常含 {@code :}、{@code #}、{@code -}，直接拼进 YAML 会
+     * 被当成键或注释，导致「新建本体成功，打开却解析失败」。用双引号 +
+     * 转义是最省事的正确做法。
+     */
+    private static String yamlScalar(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n") + "\"";
     }
 
     private void listOntologyVersions(HttpExchange ex, String name)
@@ -3545,6 +3589,51 @@ public final class ModelAdminServer {
     }
 
     /**
+     * 结构化改写策略：把界面上的规则列表变成一份新文档。
+     *
+     * <h2>为什么不保存</h2>
+     *
+     * <p>与本体/模型的表单模式（ADR-0021）一致：这次请求返回**改好的文档**，
+     * 用户看到原文变化后自己点「保存并生效」。表单操作直接落库会让
+     * 「点一下删除」变成一次不可撤销的版本写入。
+     *
+     * <h2>校验</h2>
+     *
+     * <p>序列化后用 {@link com.cairn.spec.auth.PolicyLoader} 解析一遍。
+     * 解析不过就把解析器的原话返回（它已经指到规则名与字段），
+     * 而不是把一份存不进库的文档交给用户。
+     */
+    private void policyStructure(HttpExchange ex) throws IOException {
+        JsonNode body = readBody(ex);
+        JsonNode parsed = body.get("parsed");
+        if (parsed == null || !parsed.isObject()) {
+            respond(ex, 400, error("bad_request",
+                    "缺 parsed（{default, rules:[...]}）", java.util.Map.of()));
+            return;
+        }
+        // 与 PolicyLoader / RuleBasedPolicy.toMap 的形状对齐。
+        // 直接用它序列化成 YAML —— 不自己拼字符串：
+        // 拼字符串时一个含冒号或 # 的规则名就能把文档写坏。
+        String doc;
+        try {
+            doc = com.cairn.spec.ossie.ModelDocumentTree.write(
+                    (ObjectNode) JSON.valueToTree(parsed));
+        } catch (RuntimeException e) {
+            respond(ex, 400, error("bad_policy", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+
+        // 序列化出来必须能解析 —— 不能返回一份存不进去的文档
+        try {
+            com.cairn.spec.auth.PolicyLoader.load(doc, "表单写回");
+        } catch (com.cairn.spec.auth.PolicyLoader.PolicyFormatException e) {
+            respond(ex, 400, error("bad_policy", e.getMessage(), java.util.Map.of()));
+            return;
+        }
+        respond(ex, 200, java.util.Map.of("doc", doc));
+    }
+
+    /**
      * 试算：这个身份能不能查这个资源。
      *
      * <h2>为什么需要它</h2>
@@ -3699,6 +3788,42 @@ public final class ModelAdminServer {
             var masked = policy.maskedFields(who, model, d);
             ArrayNode ms = out.putArray("maskedFields");
             masked.forEach(ms::add);
+        }
+
+        // 只填了身份、没填模型/表/指标。
+        //
+        // 直接把上面那个空壳返回去，界面会渲染成一个**空的判定框** ——
+        // 用户点了「试算」却什么也看不到，以为按钮坏了。
+        // 先试算没选表时，判 determinate 的就是「这个人匹配了哪几条规则」。
+        // 这本身是有用的答案：能回答「我这条规则对这个身份到底有没有生效」。
+        if (metricName == null && datasetName == null) {
+            ArrayNode matched = out.putArray("matchedRules");
+            int n = 0;
+            for (var r : rp.rules()) {
+                // 规则对「有没有可能匹配这个身份」的判定要先于资源 ——
+                // 这里没有资源，只能按角色判。
+                if (r.roles().isEmpty() || who.roles().stream().anyMatch(r.roles()::contains)) {
+                    ObjectNode ro = matched.addObject();
+                    ro.put("name", r.name());
+                    ro.put("effect", r.effect().name().toLowerCase());
+                    ro.put("roles", r.roles().isEmpty()
+                            ? "所有人" : String.join(", ", r.roles()));
+                    if (r.dataset() != null) {
+                        ro.put("dataset", r.dataset());
+                    }
+                    if (r.metric() != null) {
+                        ro.put("metric", r.metric());
+                    }
+                    n++;
+                }
+            }
+            out.put("matchedCount", n);
+            out.put("note", n == 0
+                    ? "这个身份没有匹配任何规则 —— 按 default: "
+                            + rp.fallback().name().toLowerCase() + " 处理。"
+                            + "要试算具体资源，请在上面填「模型」或「表」。"
+                    : "这个身份匹配了 " + n + " 条规则。"
+                            + "要看某张表上的最终判定，请在上面填「模型」与「表」。");
         }
 
         respond(ex, 200, out);

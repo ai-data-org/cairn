@@ -896,6 +896,40 @@ class ModelAdminServerTest {
                 """;
 
         @Test
+        @DisplayName("**新建本体立刻有一个草稿** —— 否则详情页打开是空的，什么都编辑不了")
+        void createIncludesDraft() throws Exception {
+            // 真 bug：只建本体行时，列表里能看到，点「打开」后没有任何版本 ——
+            // 不能编辑、不能发布，只能再点一次「新草稿」。
+            var created = post("/admin/ontologies",
+                    "{\"name\":\"org\",\"description\":\"组织结构\"}");
+
+            assertThat(created.statusCode()).isEqualTo(201);
+            assertThat(json(created).get("draftId").asLong())
+                    .as("响应里要直接给出草稿 id，界面才能打开它")
+                    .isPositive();
+
+            var versions = json(get("/admin/ontologies/org/versions"));
+            assertThat(versions.get("versions")).hasSize(1);
+            assertThat(versions.get("versions").get(0).get("status").asText())
+                    .isEqualTo("DRAFT");
+        }
+
+        @Test
+        @DisplayName("描述里有冒号或 # 也不把初始草稿写坏")
+        void descriptionWithYamlMetaCharsSurvives() throws Exception {
+            // 直接拼 YAML 时「描述: 含冒号 #1」会被解析成嵌套键或注释，
+            // 于是「新建成功，打开却解析失败」。
+            post("/admin/ontologies",
+                    "{\"name\":\"org2\",\"description\":\"UI 走查: 含冒号 #1\"}");
+
+            var versions = json(get("/admin/ontologies/org2/versions"));
+            long id = versions.get("versions").get(0).get("id").asLong();
+            var v = json(get("/admin/ontology-versions/" + id));
+
+            assertThat(v.get("doc").asText()).contains("含冒号 #1");
+        }
+
+        @Test
         @DisplayName("建本体 → 建草稿 → 发布 → 概念树可查")
         void flow() throws Exception {
             post("/admin/ontologies", "{\"name\":\"org\",\"description\":\"t\"}");
@@ -2115,6 +2149,35 @@ class ModelAdminServerTest {
 
             assertThat(r.statusCode()).isEqualTo(404);
             assertThat(json(r).get("details").get("available").asText()).contains("orders");
+        }
+
+        @Test
+        @DisplayName("**只填身份时也要有结果** —— 返回空对象会让界面渲染出一个空框")
+        void checkIdentityOnlyReturnsMatchedRules() throws Exception {
+            // 真 bug：点「试算」时模型/表都没填，接口返回 {user, roles} 就完了，
+            // 前端渲染成一块空的绿框 —— 用户以为按钮坏了。
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("""
+                    {"user":"alice","roles":["sales"],"attrs":{"region":"east"}}
+                    """));
+
+            assertThat(body.get("matchedCount").asInt()).isPositive();
+            assertThat(body.get("matchedRules")).isNotEmpty();
+            assertThat(body.get("note").asText()).contains("模型").contains("表");
+        }
+
+        @Test
+        @DisplayName("身份匹配不到任何规则时，说清是按 default 处理")
+        void checkIdentityOnlyNoMatch() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var body = json(check("{\"user\":\"bob\"}"));
+
+            assertThat(body.get("matchedCount").asInt()).isZero();
+            assertThat(body.get("note").asText()).contains("default").contains("deny");
         }
 
         @Test
