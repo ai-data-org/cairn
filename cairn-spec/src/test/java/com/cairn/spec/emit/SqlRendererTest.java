@@ -339,6 +339,78 @@ class SqlRendererTest {
     }
 
     @Nested
+    @DisplayName("时间粒度 × 窗口函数：窗口里的时间列也要截断")
+    class WindowGrain {
+
+        /** 按 d 排序的窗口指标。d 是时间字段，物理列名也是 d。 */
+        private static final String WINDOW_MODEL = """
+                version: "0.3.0.dev0"
+                name: grain_win
+                datasets:
+                  - name: orders
+                    source: t.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: d
+                        expression: {sql: d}
+                        datatype: Date
+                        dimension: {is_time: true}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: cum
+                        expression: {sql: SUM(SUM(amount)) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}
+                        datatype: Decimal
+                """;
+
+        private RenderedSql renderAt(TimeGrain grain, SqlDialect dialect) throws Exception {
+            var m = OssieLoader.load(new ByteArrayInputStream(
+                    WINDOW_MODEL.getBytes(StandardCharsets.UTF_8)), "<grain-win>");
+            MetricQuery q = new MetricQuery(List.of("cum"), List.of("orders.d"),
+                    List.of(), grain, null);
+            var planned = (com.cairn.spec.plan.PlanningResult.Planned) Planner.plan(m, q);
+            return SqlRenderer.render(m, q, planned.plan(), dialect);
+        }
+
+        @Test
+        @DisplayName("按天：不截断，窗口照旧")
+        void dayKeepsRawColumn() throws Exception {
+            var sql = renderAt(TimeGrain.DAY, SqlDialect.MYSQL).sql();
+
+            assertThat(sql).contains("OVER (ORDER BY `t1`.`d`");
+            assertThat(sql).doesNotContain("DATE_FORMAT");
+        }
+
+        @Test
+        @DisplayName("**按月：GROUP BY 截断了，窗口里的同一列也要截断**")
+        void monthTruncatesWindowToo() throws Exception {
+            // 真库实测：只截断 GROUP BY 时 MySQL 报
+            //   ERROR 1055 ... 't1.d' is not in GROUP BY clause
+            // 因为窗口仍引用未分组的原始列。
+            var sql = renderAt(TimeGrain.MONTH, SqlDialect.MYSQL).sql();
+
+            assertThat(sql).contains("GROUP BY DATE_FORMAT(`t1`.`d`, '%Y-%m-01')");
+            assertThat(sql).contains(
+                    "OVER (ORDER BY DATE_FORMAT(`t1`.`d`, '%Y-%m-01')");
+            assertThat(sql)
+                    .as("不能生成 t1.DATE_FORMAT(...) 这种把别名当成函数名的废 SQL")
+                    .doesNotContain("`t1`.`DATE_FORMAT");
+        }
+
+        @Test
+        @DisplayName("按年：PostgreSQL 用 DATE_TRUNC，窗口与 GROUP BY 一致")
+        void yearTruncatesWindowOnPostgres() throws Exception {
+            var sql = renderAt(TimeGrain.YEAR, SqlDialect.POSTGRESQL).sql();
+
+            assertThat(sql).contains("GROUP BY DATE_TRUNC('year', \"t1\".\"d\")");
+            assertThat(sql).contains("ORDER BY DATE_TRUNC('year', \"t1\".\"d\")");
+        }
+    }
+
+    @Nested
     @DisplayName("端到端:规划 + 渲染")
     class EndToEnd {
 

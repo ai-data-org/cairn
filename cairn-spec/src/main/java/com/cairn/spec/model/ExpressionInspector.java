@@ -162,6 +162,110 @@ public final class ExpressionInspector {
         return out;
     }
 
+    /**
+     * 把**窗口子句里的裸列引用**替换掉（聚合调用内部不动）。
+     *
+     * <h2>为什么需要它</h2>
+     *
+     * <p>按月/年汇总时，维度渲染成 {@code DATE_FORMAT(d, '%Y-%m-01')} 并进
+     * GROUP BY，而窗口函数仍写着 {@code OVER (ORDER BY d)}。原始列 {@code d}
+     * 既没分组也不是聚合值 —— 真库直接拒绝：
+     *
+     * <pre>
+     *   ERROR 1055 ... 't1.d' ... is not in GROUP BY clause ...
+     *   incompatible with sql_mode=only_full_group_by
+     * </pre>
+     *
+     * <p>把窗口里的时间列也套上同一个截断就对了（实测通过）：
+     * {@code OVER (ORDER BY DATE_FORMAT(t1.d, '%Y-%m-01'))}。
+     * 语义上也更对 —— 按月的累计，本来就该按月排序。
+     *
+     * <p>聚合调用内部**不能**动：{@code OVER (ORDER BY SUM(x))} 是合法的，
+     * 而 {@code SUM(DATE_FORMAT(x))} 不是同一个东西。
+     *
+     * @param sql         表达式
+     * @param columns     要替换的裸列名（通常是时间字段的物理列名）
+     * @param replacement 每个裸列名 → 替换文本。返回 null/原样表示保留
+     * @return 改写后的表达式。没有窗口子句时原样返回
+     */
+    public static String rewriteWindowColumns(
+            String sql, java.util.Set<String> columns,
+            java.util.function.UnaryOperator<String> replacement) {
+        if (sql == null || sql.isBlank() || columns == null || columns.isEmpty()) {
+            return sql;
+        }
+        java.util.regex.Matcher over = OVER_CLAUSE.matcher(sql);
+        StringBuilder out = new StringBuilder();
+        int copied = 0;
+        while (over.find()) {
+            int open = sql.indexOf('(', over.start());
+            if (open < 0) {
+                continue;
+            }
+            int close = matchingParen(sql, open);
+            if (close < 0) {
+                continue;
+            }
+            out.append(sql, copied, open + 1);
+            out.append(rewriteBareColumns(sql.substring(open + 1, close), columns, replacement));
+            out.append(')');
+            copied = close + 1;
+        }
+        out.append(sql.substring(copied));
+        return out.toString();
+    }
+
+    /** 在一段文本里替换裸列名，跳过所有聚合调用的实参。 */
+    private static String rewriteBareColumns(
+            String body, java.util.Set<String> columns,
+            java.util.function.UnaryOperator<String> replacement) {
+        // 先标出聚合调用覆盖的区间 —— 那些位置一个字符都不许动
+        java.util.List<int[]> protectedSpans = new java.util.ArrayList<>();
+        java.util.regex.Matcher agg = AGGREGATE_CALL.matcher(body);
+        while (agg.find()) {
+            int open = body.indexOf('(', agg.end() - 1);
+            int close = open < 0 ? -1 : matchingParen(body, open);
+            if (close > 0) {
+                protectedSpans.add(new int[]{agg.start(), close + 1});
+            }
+        }
+
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        java.util.regex.Matcher col = COLUMN_BOUNDARY.matcher(body);
+        while (i < body.length()) {
+            col.region(i, body.length());
+            if (!col.find()) {
+                out.append(body, i, body.length());
+                break;
+            }
+            String name = col.group();
+            if (!columns.contains(name) || inside(protectedSpans, col.start())) {
+                // 不是要改的列，或在聚合实参里 —— 原样保留，继续往后找
+                out.append(body, i, col.end());
+                i = col.end();
+                continue;
+            }
+            String repl = replacement.apply(name);
+            out.append(body, i, col.start());
+            out.append(repl == null ? name : repl);
+            i = col.end();
+        }
+        return out.toString();
+    }
+
+    private static boolean inside(java.util.List<int[]> spans, int pos) {
+        for (int[] sp : spans) {
+            if (pos >= sp[0] && pos < sp[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 代码里的裸标识符。用于按词边界找列名，而不是子串包含。 */
+    private static final Pattern COLUMN_BOUNDARY = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
     /** {@code OVER} 后面跟左括号。允许 {@code OVER w} 这种命名窗口，但这里不解析。 */
     private static final Pattern OVER_CLAUSE = Pattern.compile(
             "\\bOVER\\s*\\(", Pattern.CASE_INSENSITIVE);

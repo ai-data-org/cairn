@@ -108,7 +108,7 @@ public final class SqlRenderer {
 
         // 指标
         for (QueryBinder.BoundMetric m : unit.metrics()) {
-            selectItems.add(qualifyMetric(model, m, aliases, dialect)
+            selectItems.add(qualifyMetric(model, m, aliases, dialect, query.grain())
                     + " AS " + dialect.quote(m.name()));
         }
         sql.append(String.join(", ", selectItems));
@@ -193,7 +193,7 @@ public final class SqlRenderer {
                 items.add(expr + " AS " + dialect.quote(d.name()));
             }
             for (QueryBinder.BoundMetric m : unit.metrics()) {
-                items.add(qualifyMetric(model, m, aliases, dialect)
+                items.add(qualifyMetric(model, m, aliases, dialect, query.grain())
                         + " AS " + dialect.quote(m.name()));
             }
 
@@ -442,6 +442,24 @@ public final class SqlRenderer {
      */
     private static String qualifyMetric(SemanticModel model, QueryBinder.BoundMetric metric,
                                         AliasMap aliases, SqlDialect dialect) {
+        return qualifyMetric(model, metric, aliases, dialect, null);
+    }
+
+    /**
+     * 同上，并处理时间粒度与窗口函数的冲突。
+     *
+     * <h2>为什么窗口子句也要截断</h2>
+     *
+     * <p>按月汇总时维度渲染成 {@code DATE_FORMAT(d, '%Y-%m-01')}，而窗口函数
+     * 仍持有原始列 {@code ORDER BY d}。原始列没分组也不是聚合值 —— 真库拒绝：
+     * {@code ERROR 1055 ... incompatible with sql_mode=only_full_group_by}。
+     *
+     * <p>把窗口里的时间列套上同一个截断即可（实测通过）。语义上也更对。
+     * {@code grant} 为 null 时保持旧行为。
+     */
+    private static String qualifyMetric(SemanticModel model, QueryBinder.BoundMetric metric,
+                                        AliasMap aliases, SqlDialect dialect,
+                                        TimeGrain grain) {
         String expr = metric.expression();
         if (metric.dataset() == null) {
             return expr;
@@ -458,7 +476,25 @@ public final class SqlRenderer {
                 .filter(SqlRenderer::isSimpleIdentifier)
                 .sorted((a, b) -> Integer.compare(b.length(), a.length()))
                 .toList();
+        // 时间字段的物理列名 —— groupBy 里出现的是它的截断形态
+        java.util.Set<String> timeColumns = new java.util.LinkedHashSet<>();
+        for (Field f : ds.fields()) {
+            if (f.isTime() && isSimpleIdentifier(f.expression())) {
+                timeColumns.add(f.expression());
+            }
+        }
+
         String out = expr;
+
+        // 窗口子句里的时间列要套上与 GROUP BY 相同的截断，否则引用的是未分组的原始列。
+        // **必须在别名替换之前做**：之后列名已变成 t1.d，再按裸列名找就找不到了，
+        // 而按 t1. 前缀换又会把截断套到别名字符串上（生成 t1.DATE_FORMAT(...) 这种废 SQL）。
+        if (grain != null && grain.truncates() && !timeColumns.isEmpty()) {
+            out = com.cairn.spec.model.ExpressionInspector.rewriteWindowColumns(
+                    out, timeColumns, col -> dialect.dateTrunc(
+                            grain.name().toLowerCase(), dialect.quote(alias) + "." + dialect.quote(col)));
+        }
+
         for (String n : names) {
             out = out.replaceAll(
                     "(?<![\\w.\"`])" + java.util.regex.Pattern.quote(n) + "(?![\\w\"`])",

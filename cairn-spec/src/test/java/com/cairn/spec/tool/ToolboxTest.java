@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -155,6 +156,44 @@ class ToolboxTest {
                         .as("报告的原因与真编译不一致：%s", dim.name())
                         .isEqualTo(dim.reason());
             }
+        }
+
+        @Test
+        @DisplayName("**承诺的完整版**：安全维度两两/三三组合也都要能编译")
+        void safeDimensionsCompose() throws Exception {
+            // get_dimensions 对 agent 说的是「直接用返回的维度做 groupBy
+            // 一定能编译通过」。实现是逐个验的，所以这里把组合也验一遍 ——
+            // 一条兑现不了的硬承诺，比没有承诺更糟：agent 会信它。
+            var retail = com.cairn.spec.ossie.OssieLoader.load(
+                    java.nio.file.Path.of("../examples/retail/03-model.yaml"));
+
+            for (String metricName : retail.metrics().keySet()) {
+                var scan = Toolbox.scanDimensions(retail, retail.metric(metricName).orElseThrow(),
+                        Policies.open(), who, ConceptClosure.none(), SqlDialect.MYSQL);
+                List<String> safe = scan.safe().stream()
+                        .map(Toolbox.DimensionOption::name).toList();
+
+                for (int i = 0; i < safe.size(); i++) {
+                    for (int j = i + 1; j < safe.size(); j++) {
+                        assertCompiles(retail, metricName, List.of(safe.get(i), safe.get(j)));
+                        for (int k = j + 1; k < safe.size(); k++) {
+                            assertCompiles(retail, metricName,
+                                    List.of(safe.get(i), safe.get(j), safe.get(k)));
+                        }
+                    }
+                }
+            }
+        }
+
+        private void assertCompiles(com.cairn.spec.model.SemanticModel m, String metric,
+                                    List<String> dims) {
+            var r = com.cairn.spec.Cairn.compile(m,
+                    new com.cairn.spec.ir.MetricQuery(List.of(metric), dims,
+                            List.of(), com.cairn.spec.ir.TimeGrain.DAY, null),
+                    SqlDialect.MYSQL, Policies.open(), who, ConceptClosure.none());
+            assertThat(r)
+                    .as("get_dimensions 说 %s 可以按 %s 拆，但真编译被拒了", metric, dims)
+                    .isInstanceOf(CompileResult.Compiled.class);
         }
 
         @Test

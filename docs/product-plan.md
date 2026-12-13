@@ -158,9 +158,17 @@ Datus 左侧有「共享上下文」「指标」「概念」三个分组。
 | 项 | 说明 |
 |---|---|
 | 变更说明 / 评论 | 多人协作的痕迹 |
-| 模型健康度评分 | 基数缺失率、未使用字段、悬空概念 |
+| 模型健康度评分 | 基数缺失率、悬空概念、主键/描述缺失（**没有「未使用字段」这一项**，见下方注） |
 | 定时体检 + 通知 | 模型腐化前发现 |
 | 指标 SLA / 责任人 | 谁负责这个数字 |
+
+> **关于「未使用字段」**：早期规划里列了这一项，实际没做，
+> 而且理由站得住：Cairn 不知道字段在模型外被谁用 —— 一个字段没出现在
+> 任何指标/维度里，也可能被下游 BI 直接引用，或者刚刚加上还没接进来。
+> 「没用上」不是「该删掉」，判错了会让人去删有用的列。
+> 真正的实现见 `ModelHealth.of(...)` 的九项检查（`cardinality`、`concept_dangling`、
+> `concept_leaf`、`dataset_description`、`primary_key`、`metric_expression`、
+> `metric_description`、`hierarchy_anchor`、`hierarchy_anchor_unverified`）。
 
 ---
 

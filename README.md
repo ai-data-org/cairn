@@ -265,6 +265,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
 - [ADR 0030](docs/decisions/0030-closure-table.md) —— 预先物化的层级闭包表：Doris 上的绕法，发布前探一次
 - [ADR 0031](docs/decisions/0031-evidence-pack.md) —— 数字的证据包：「凭什么对」要能核对
+- [ADR 0032](docs/decisions/0032-window-groupby-aliasing.md) —— 窗口函数与 GROUP BY 的三处对不上：裸名、名≠列名、时间粒度
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试

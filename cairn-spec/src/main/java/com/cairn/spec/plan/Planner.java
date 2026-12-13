@@ -2,6 +2,7 @@ package com.cairn.spec.plan;
 
 import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.model.Dataset;
+import com.cairn.spec.model.Field;
 import com.cairn.spec.model.JoinGraph;
 import com.cairn.spec.model.SemanticModel;
 
@@ -111,11 +112,25 @@ public final class Planner {
      */
     private static CompileResult.Diagnostic windowColumnProblem(
             SemanticModel model, MetricQuery query, QueryBinder.Binding binding) {
-        // 已经分组了的字段（用全名，如 orders.d）
-        java.util.Set<String> grouped = new java.util.LinkedHashSet<>();
+        // 已经分组了的字段。**必须按 (dataset, 列名) 成对判断，不能只看裸名**。
+        //
+        // 早先这里同时收裸名与全名，结果别的表里恰好同名的列也算「已分组」：
+        // 窗口函数在 orders 上 ORDER BY d，客户表里也有个 d 被加进 groupBy，
+        // 于是判定通过 —— 而渲染出来的 SQL 是
+        //   GROUP BY t2.d  ...  OVER (ORDER BY t1.d)
+        // t1.d 既没分组也不是聚合值，MySQL 直接 1055 拒绝。
+        // 真库实测确认过：`customers.d` 曾被标成「安全且必须」，
+        // 而它是 get_dimensions 里最不该出现的那种维度。
+        //
+        // 判据与渲染器一致：一个维度只有在「指标所属 dataset」上分组，
+        // 才真正解了窗口函数的排序依据。带角色的维度落在另一个别名上
+        // （ADR-0006），同样不解。
+        java.util.Set<String> groupedHere = new java.util.LinkedHashSet<>();
         for (QueryBinder.BoundDimension d : binding.dimensions()) {
-            grouped.add(d.dataset() + "." + d.field().name());
-            grouped.add(d.field().name());
+            if (d.hasRole()) {
+                continue;
+            }
+            groupedHere.add(d.dataset() + "." + d.field().name());
         }
 
         for (QueryBinder.BoundMetric m : binding.metrics()) {
@@ -123,24 +138,40 @@ public final class Planner {
             if (ds == null) {
                 continue;
             }
-            // 这个指标能引用的字段集合 —— 只认本 dataset 的，避免跨表误报
-            java.util.Set<String> known = new java.util.LinkedHashSet<>();
-            ds.fields().forEach(f -> known.add(f.name()));
+            // 这个指标能引用的列 —— 只认本 dataset 的，避免跨表误报。
+            //
+            // **必须同时认字段名与物理列名**。渲染器写进 SQL 的是
+            // field.expression()（物理列名），而模型里两者可以不同：
+            //   - name: sold_at
+            //     expression: {sql: sold_date}
+            // 早先这里只收字段名，于是 `OVER (ORDER BY sold_date)` 一个都匹配不上，
+            // 裸查（不带维度）被判成「能编译」。真库实测：
+            //   ERROR 1140 ... nonaggregated column ... is incompatible
+            //   with sql_mode=only_full_group_by
+            java.util.Map<String, String> columnToField = new java.util.LinkedHashMap<>();
+            for (Field f : ds.fields()) {
+                columnToField.putIfAbsent(f.name(), f.name());
+                if (f.expression().matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                    columnToField.putIfAbsent(f.expression(), f.name());
+                }
+            }
 
             java.util.Set<String> need = com.cairn.spec.model.ExpressionInspector
-                    .windowOrderByColumns(m.expression(), known);
+                    .windowOrderByColumns(m.expression(), columnToField.keySet());
             for (String col : need) {
-                if (grouped.contains(col) || grouped.contains(ds.name() + "." + col)) {
+                // 物理列名映射回字段名 —— groupedHere 是按字段名记的
+                String fieldName = columnToField.getOrDefault(col, col);
+                if (groupedHere.contains(ds.name() + "." + fieldName)) {
                     continue;
                 }
                 return new CompileResult.Diagnostic(
                         RejectionReason.MISSING_WINDOW_GROUP_BY,
                         CompileResult.Diagnostic.Severity.ERROR,
                         "指标「" + m.name() + "」是窗口函数，它的排序/分区依据「"
-                                + ds.name() + "." + col + "」必须出现在 groupBy 里 —— "
+                                + ds.name() + "." + fieldName + "」必须出现在 groupBy 里 —— "
                                 + "否则生成的 SQL 会引用没有分组的列，数据库直接拒绝执行。"
                                 + "把它加到分组里，或者改用不带窗口的指标。",
-                        java.util.List.of(ds.name() + "." + col, m.name()));
+                        java.util.List.of(ds.name() + "." + fieldName, m.name()));
             }
         }
         return null;

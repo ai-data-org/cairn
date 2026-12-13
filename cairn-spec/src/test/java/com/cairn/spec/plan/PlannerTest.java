@@ -230,6 +230,126 @@ class PlannerTest {
             assertThat(plan("orders.d")).isInstanceOf(PlanningResult.Planned.class);
         }
 
+        /** 客户表里也有个叫 d 的列 —— 与订单表的 d 同名但不是同一列。 */
+        private static final String CROSS_TABLE_SAME_NAME = """
+                version: "0.3.0.dev0"
+                name: dup_d
+                datasets:
+                  - name: orders
+                    source: t.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: customer_id
+                        expression: {sql: customer_id}
+                      - name: d
+                        expression: {sql: d}
+                        datatype: Date
+                        dimension: {is_time: true}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: cum
+                        expression: {sql: SUM(SUM(amount)) OVER (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}
+                        datatype: Decimal
+                  - name: customers
+                    source: t.customers
+                    primary_key: [city]
+                    fields:
+                      - name: city
+                        expression: {sql: city}
+                      - name: d
+                        expression: {sql: d}
+                        datatype: String
+                relationships:
+                  - name: orders_to_customers
+                    from: orders
+                    to: customers
+                    from_columns: [customer_id]
+                    to_columns: [city]
+                    cardinality: MANY_TO_ONE
+                """;
+
+        @Test
+        @DisplayName("**别的表里的同名例外不算数** —— 曾让窗口查询带着不可执行的 SQL 通过")
+        void sameNameInAnotherDatasetDoesNotCount() throws Exception {
+            // 真库实测的失败：
+            //   GROUP BY t2.d ... OVER (ORDER BY t1.d)
+            //   ERROR 1055 ... 't1.d' is not in GROUP BY clause
+            // 规划器当时只看字段裸名，于是 customers.d 也算「已分组」。
+            var model = com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            CROSS_TABLE_SAME_NAME.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<dup-d>");
+            var r = Planner.plan(model, new MetricQuery(
+                    List.of("cum"), List.of("customers.d"), List.of(), TimeGrain.DAY, null));
+
+            assertThat(r).isInstanceOf(PlanningResult.Failure.class);
+            assertThat(((PlanningResult.Failure) r).diagnostics().get(0).reason())
+                    .isEqualTo(RejectionReason.MISSING_WINDOW_GROUP_BY);
+        }
+
+        /** 字段名与物理列名不同：name 是 sold_at，SQL 里写的是 sold_date。 */
+        private static final String NAME_DIFFERS_FROM_COLUMN = """
+                version: "0.3.0.dev0"
+                name: name_ne_expr
+                datasets:
+                  - name: orders
+                    source: t.orders
+                    primary_key: [id]
+                    fields:
+                      - name: id
+                        expression: {sql: id}
+                      - name: sold_at
+                        expression: {sql: sold_date}
+                        datatype: Date
+                        dimension: {is_time: true}
+                      - name: amount
+                        expression: {sql: amount}
+                        datatype: Decimal
+                    metrics:
+                      - name: cum
+                        expression: {sql: SUM(SUM(amount)) OVER (ORDER BY sold_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)}
+                        datatype: Decimal
+                """;
+
+        @Test
+        @DisplayName("**窗口里写的是物理列名时也要认出来** —— 否则裸查会被放行")
+        void physicalColumnNameInWindowIsRecognised() throws Exception {
+            // 真库实测：不带任何维度时曾生成
+            //   SELECT SUM(SUM(amount)) OVER (ORDER BY sold_date) FROM orders
+            //   ERROR 1140 ... incompatible with sql_mode=only_full_group_by
+            // 当时按字段名（sold_at）找，一个都匹配不上。
+            var model = com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            NAME_DIFFERS_FROM_COLUMN.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<name-ne-expr>");
+            var r = Planner.plan(model, new MetricQuery(
+                    List.of("cum"), List.of(), List.of(), TimeGrain.DAY, null));
+
+            assertThat(r).isInstanceOf(PlanningResult.Failure.class);
+            var d = ((PlanningResult.Failure) r).diagnostics().get(0);
+            assertThat(d.reason()).isEqualTo(RejectionReason.MISSING_WINDOW_GROUP_BY);
+            assertThat(d.message())
+                    .as("提示要指向 agent 能用的那个名字（字段名 orders.sold_at），而不是物理列名")
+                    .contains("orders.sold_at");
+        }
+
+        @Test
+        @DisplayName("物理列名的模型带上这个维度 → 通过")
+        void physicalColumnNameGroupedPasses() throws Exception {
+            var model = com.cairn.spec.ossie.OssieLoader.load(
+                    new java.io.ByteArrayInputStream(
+                            NAME_DIFFERS_FROM_COLUMN.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    "<name-ne-expr>");
+            var r = Planner.plan(model, new MetricQuery(
+                    List.of("cum"), List.of("orders.sold_at"), List.of(), TimeGrain.DAY, null));
+
+            assertThat(r).isInstanceOf(PlanningResult.Planned.class);
+        }
+
         @Test
         @DisplayName("按别的列分组不算数 —— 仍要拒绝")
         void rejectsWhenGroupedByOtherColumn() throws Exception {
