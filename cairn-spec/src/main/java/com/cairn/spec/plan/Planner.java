@@ -233,9 +233,15 @@ public final class Planner {
             return PlanningResult.failed(problems, alternatives(binding, groups));
         }
 
+        List<Plan.JoinStep> steps = toJoinSteps(path);
+        // 单元**必须带上自己的 join 步骤**。早先这里用了不带 joins 的
+        // AggregationUnit.single(...)，于是单事实跨表查询的计划摘要里
+        // 「读了哪些表」只剩事实表 —— 维度表明明被读了却不在记录里。
+        // 行级策略往往就加在维度表上，漏掉它会让证据与审计都看不全。
         return PlanningResult.planned(new Plan(
-                List.of(Plan.AggregationUnit.single(measureDataset, binding.dimensions(), binding.metrics())),
-                toJoinSteps(path),
+                List.of(Plan.AggregationUnit.single(
+                        measureDataset, binding.dimensions(), binding.metrics(), steps)),
+                steps,
                 false,
                 query.grain().name()));
     }

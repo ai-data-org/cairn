@@ -213,6 +213,30 @@ class CairnToolsTest {
         }
 
         @Test
+        @DisplayName("编译成功的响应里带证据包 —— agent 能解释「为什么这个数字可信」")
+        void carriesEvidence() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of("orders.region"),
+                    List.of(), null, null, who);
+
+            @SuppressWarnings("unchecked")
+            var ev = (java.util.Map<String, Object>) r.get("evidence");
+            assertThat(ev).as("编译成功却不给证据，等于不给解释").isNotNull();
+            @SuppressWarnings("unchecked")
+            var checks = (java.util.List<java.util.Map<String, Object>>) ev.get("checks");
+            assertThat(checks).isNotEmpty();
+            // 每条判定都要带依据，不能只有名字和结论
+            assertThat(checks).allSatisfy(c -> {
+                assertThat(c.get("name")).isNotNull();
+                assertThat((String) c.get("detail")).isNotBlank();
+            });
+            @SuppressWarnings("unchecked")
+            var path = (java.util.Map<String, Object>) ev.get("path");
+            assertThat((java.util.List<String>) path.get("metrics")).contains("revenue");
+            // 行级权限必须出现 —— 用户以为看的是全量，那是最容易误解的一处
+            assertThat((java.util.List<?>) ev.get("rowScopes")).isNotNull();
+        }
+
+        @Test
         @DisplayName("fan-out 组合被拒绝，带可行动的建议")
         void rejectedQuery() {
             var r = tools.queryMetrics(List.of("revenue"),

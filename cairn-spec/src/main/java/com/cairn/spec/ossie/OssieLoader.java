@@ -246,13 +246,48 @@ public final class OssieLoader {
         if (m.expression() == null || m.expression().sql() == null) {
             throw new OssieLoadException("[" + where + "] 指标「" + m.name() + "」缺 expression.sql");
         }
-        // Ossie 没有「可加性」概念。这里用保守的默认值 true,
-        // 但分治聚合时还会再校验一次(见 RejectionReason.NON_ADDITIVE_MEASURE)。
-        // 默认 true 的理由:绝大多数指标是 SUM/COUNT,真正的不可加指标
-        // (COUNT DISTINCT / MEDIAN)在语法上可识别,后续版本可以升级为自动判定。
+        // Ossie 没有「可加性」概念，Cairn 用扩展块声明：
+        //
+        //   nonportable_extensions:
+        //     - vendor_name: cairn
+        //       data: {additive: false}
+        //
+        // 默认 true：绝大多数指标是 SUM/COUNT。但**这个默认值不能当成证据**——
+        // 分治聚合前 Planner 会再判一次（见 NON_ADDITIVE_MEASURE），
+        // 而 COUNT DISTINCT / MEDIAN 这类表达式也会被 ExpressionInspector 认出来。
         return new Metric(
                 m.name(), owner, m.expression().sql(),
-                toLogicalType(m.datatype()), true, m.description());
+                toLogicalType(m.datatype()), additiveOf(m), m.description());
+    }
+
+    /**
+     * 指标可加性的声明。没声明就是 {@code true}。
+     *
+     * <p>**为什么要有这条通道**：分治聚合的正确性建立在「可加」上。
+     * 如果引擎里写死 true，那「这个指标可加」就永远无法被否定，
+     * 证据包里的 additive 判定也就永远为真 —— 一条恒真的判定不是证据。
+     */
+    private static boolean additiveOf(OssieDocument.OssieMetric m) {
+        Object raw = cairnData(m.nonportableExtensions(), "additive");
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if (raw instanceof String str) {
+            String t = str.trim();
+            if (t.equalsIgnoreCase("true")) {
+                return true;
+            }
+            if (t.equalsIgnoreCase("false")) {
+                return false;
+            }
+            throw new OssieLoadException("指标「" + m.name()
+                    + "」的 additive 只能是 true / false，现在是：" + str);
+        }
+        if (raw != null) {
+            throw new OssieLoadException("指标「" + m.name()
+                    + "」的 additive 只能是 true / false，现在是：" + raw);
+        }
+        return true;
     }
 
     private static Relationship toRelationship(OssieDocument.OssieRelationship r, String where) {
@@ -317,10 +352,21 @@ public final class OssieLoader {
      * 两个读取路径的约定不一致」成为可能。
      */
     private static Object cairnData(OssieDocument.OssieRelationship r, String key) {
-        if (r.nonportableExtensions() == null) {
+        return cairnData(r.nonportableExtensions(), key);
+    }
+
+    /**
+     * 从任意一组 {@code nonportable_extensions} 里读 cairn 扩展块的某个键。
+     *
+     * <p>关系上有层级 / 闭包表，指标上有可加性 —— 约定是同一套
+     * （{@code vendor_name: cairn} + {@code data}），读取也该只有一份实现。
+     * 两处各写一遍，迟早会有一处对不上，而那种差异查起来极费劲。
+     */
+    private static Object cairnData(java.util.List<Object> extensions, String key) {
+        if (extensions == null) {
             return null;
         }
-        for (Object ext : r.nonportableExtensions()) {
+        for (Object ext : extensions) {
             if (!(ext instanceof java.util.Map<?, ?> m)) {
                 continue;
             }

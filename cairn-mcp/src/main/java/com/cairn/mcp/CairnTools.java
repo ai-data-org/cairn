@@ -195,6 +195,11 @@ public final class CairnTools {
         out.put("sql", compiled.sql());
         out.put("params", compiled.params());
         out.put("plan", planBody(compiled));
+        // 证据包：为什么这个数字可信（ADR-0031）。与 plan 分开给 ——
+        // plan 说「读了什么」，evidence 说「凭什么对」。
+        if (compiled.evidence() != null) {
+            out.put("evidence", evidenceBody(compiled.evidence()));
+        }
 
         if (runner == null) {
             // 没配数据源：明说只编译了。**不返回一个空的 rows 假装执行过** ——
@@ -479,6 +484,76 @@ public final class CairnTools {
             out.add(o);
         }
         return out;
+    }
+
+    /**
+     * 证据包。**结构照搬，不加工** —— 它会被人拿去核对，
+     * 这里换个说法就等于换了一个来源。
+     */
+    private static Map<String, Object> evidenceBody(
+            com.cairn.spec.plan.Evidence e) {
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("allOk", e.allOk());
+
+        Map<String, Object> path = new LinkedHashMap<>();
+        path.put("metrics", e.path().metrics());
+        path.put("factDatasets", e.path().factDatasets());
+        List<Map<String, Object>> joins = new ArrayList<>();
+        for (var j : e.path().joins()) {
+            Map<String, Object> jm = new LinkedHashMap<>();
+            jm.put("from", j.from());
+            jm.put("to", j.to());
+            jm.put("cardinality", j.cardinality());
+            joins.add(jm);
+        }
+        path.put("joins", joins);
+        o.put("path", path);
+
+        List<Map<String, Object>> checks = new ArrayList<>();
+        for (var c : e.checks()) {
+            Map<String, Object> cm = new LinkedHashMap<>();
+            cm.put("name", c.name());
+            cm.put("ok", c.ok());
+            cm.put("kind", c.kind().name());
+            cm.put("detail", c.detail());
+            checks.add(cm);
+        }
+        o.put("checks", checks);
+
+        List<Map<String, Object>> scopes = new ArrayList<>();
+        for (var sc : e.rowScopes()) {
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("dataset", sc.dataset());
+            sm.put("limited", sc.limited());
+            if (sc.limited()) {
+                sm.put("filters", sc.filters());
+            }
+            scopes.add(sm);
+        }
+        o.put("rowScopes", scopes);
+
+        Map<String, Object> agg = new LinkedHashMap<>();
+        agg.put("aggregateLocality", e.aggregation().aggregateLocality());
+        agg.put("grain", e.aggregation().grain());
+        agg.put("units", e.aggregation().units());
+        o.put("aggregation", agg);
+
+        // 层级展开读了哪张树 —— 不披露的话，agent 会以为只读了一张表。
+        // 树的内容不完整时数字悄悄偏小，那是这个项目最防的失败模式。
+        if (!e.hierarchies().isEmpty()) {
+            List<Map<String, Object>> hs = new ArrayList<>();
+            for (var h : e.hierarchies()) {
+                Map<String, Object> hm = new LinkedHashMap<>();
+                hm.put("concept", h.concept());
+                hm.put("direction", h.direction());
+                hm.put("seed", h.seed());
+                hm.put("source", h.source());
+                hm.put("viaClosure", h.viaClosure());
+                hs.add(hm);
+            }
+            o.put("hierarchies", hs);
+        }
+        return o;
     }
 
     private static Map<String, Object> planBody(CompileResult.Compiled c) {

@@ -629,11 +629,77 @@ public final class CairnServer {
             o.put("to", j.to());
             o.put("cardinality", j.cardinality());
         }
+        if (c.evidence() != null) {
+            out.set("evidence", evidenceBody(c.evidence()));
+        }
         ArrayNode notes = out.putArray("notes");
         for (var n : c.notes()) {
             notes.add(n.message());
         }
         return out;
+    }
+
+    /**
+     * 证据包：为什么这个数字可信（ADR-0031）。
+     *
+     * <p>结构照搬编译产物，不加工 —— 它会被拿去核对。
+     * 这里换个说法就等于换了一个来源。
+     */
+    private ObjectNode evidenceBody(com.cairn.spec.plan.Evidence e) {
+        ObjectNode o = JSON.createObjectNode();
+        o.put("allOk", e.allOk());
+
+        ObjectNode path = o.putObject("path");
+        ArrayNode ms = path.putArray("metrics");
+        e.path().metrics().forEach(ms::add);
+        ArrayNode facts = path.putArray("factDatasets");
+        e.path().factDatasets().forEach(facts::add);
+        ArrayNode joins = path.putArray("joins");
+        for (var j : e.path().joins()) {
+            ObjectNode jm = joins.addObject();
+            jm.put("from", j.from());
+            jm.put("to", j.to());
+            jm.put("cardinality", j.cardinality());
+        }
+
+        ArrayNode checks = o.putArray("checks");
+        for (var c : e.checks()) {
+            ObjectNode cm = checks.addObject();
+            cm.put("name", c.name());
+            cm.put("ok", c.ok());
+            cm.put("kind", c.kind().name());
+            cm.put("detail", c.detail());
+        }
+
+        ArrayNode scopes = o.putArray("rowScopes");
+        for (var sc : e.rowScopes()) {
+            ObjectNode sm = scopes.addObject();
+            sm.put("dataset", sc.dataset());
+            sm.put("limited", sc.limited());
+            if (sc.limited()) {
+                ArrayNode fl = sm.putArray("filters");
+                sc.filters().forEach(fl::add);
+            }
+        }
+
+        ObjectNode agg = o.putObject("aggregation");
+        agg.put("aggregateLocality", e.aggregation().aggregateLocality());
+        agg.put("grain", e.aggregation().grain());
+        agg.put("units", e.aggregation().units());
+
+        // 层级展开读了哪张树。与 join 一样属于「读了什么」，必须披露。
+        if (!e.hierarchies().isEmpty()) {
+            ArrayNode hs = o.putArray("hierarchies");
+            for (var h : e.hierarchies()) {
+                ObjectNode hm = hs.addObject();
+                hm.put("concept", h.concept());
+                hm.put("direction", h.direction());
+                hm.put("seed", h.seed());
+                hm.put("source", h.source());
+                hm.put("viaClosure", h.viaClosure());
+            }
+        }
+        return o;
     }
 
     private ObjectNode rejectedBody(CompileResult.Rejected r) {

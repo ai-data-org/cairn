@@ -13,8 +13,11 @@ import com.cairn.spec.model.Field;
 import com.cairn.spec.model.Metric;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.CompileResult;
+import com.cairn.spec.plan.Evidence;
+import com.cairn.spec.plan.EvidenceBuilder;
 import com.cairn.spec.plan.Plan;
 import com.cairn.spec.plan.PlanningResult;
+import com.cairn.spec.plan.QueryPlan;
 import com.cairn.spec.plan.Planner;
 import com.cairn.spec.plan.RejectionReason;
 
@@ -181,8 +184,14 @@ public final class Cairn {
                             + "等于泄露总行数",
                     List.of(e.field()))), List.of());
         }
+        QueryPlan planSummary = toQueryPlan(p.plan());
+        // 证据在这里算 —— 输入全是这次编译真的用过的东西（计划、权限上下文、
+        // 诊断）。**不重新规划**：重算一遍可能与编译器得出不同结论，
+        // 那时证据就在说谎，而且说得很有道理。
+        Evidence evidence = EvidenceBuilder.build(model, guarded, planSummary,
+                access, p.plan().units(), p.warnings());
         return new CompileResult.Compiled(
-                sql.sql(), sql.params(), p.plan(), toQueryPlan(p.plan()), p.warnings());
+                sql.sql(), sql.params(), p.plan(), planSummary, p.warnings(), evidence);
     }
 
     /**
@@ -761,6 +770,19 @@ public final class Cairn {
                 accesses.add(new com.cairn.spec.plan.QueryPlan.DatasetAccess(
                         u.factDataset(), u.factDataset(),
                         com.cairn.spec.plan.QueryPlan.DatasetAccess.Role.MEASURE_SOURCE));
+            }
+        }
+        // 维度表也要登记。它们确实被读了 —— 只记事实表会让「这次读了哪些表」
+        // 漏掉跨表查询里最关键的那一半（行级策略往往就加在维度表上）。
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        accesses.forEach(a -> seen.add(a.dataset()));
+        for (Plan.AggregationUnit u : plan.units()) {
+            for (var j : u.joins()) {
+                if (seen.add(j.to())) {
+                    accesses.add(new com.cairn.spec.plan.QueryPlan.DatasetAccess(
+                            j.to(), j.to(),
+                            com.cairn.spec.plan.QueryPlan.DatasetAccess.Role.DIMENSION_SOURCE));
+                }
             }
         }
         List<com.cairn.spec.plan.QueryPlan.JoinStep> joins = plan.joins().stream()

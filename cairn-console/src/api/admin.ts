@@ -1008,10 +1008,62 @@ export interface TryResult {
       related?: string[]
     }>
     alternatives?: unknown[]
+    /**
+     * 证据包：这个数字凭什么对（ADR-0031）。
+     *
+     * 每条 `checks[]` 都是编译期真跑过的一次判定，`detail` 是它的依据。
+     * `rowScopes[]` 里 `limited: true` 表示**你看到的是子集**，不是全量 ——
+     * 这一点必须显示出来，否则用户会以为数字是全部数据的汇总。
+     */
+    evidence?: Evidence
   }
   raw?: string
   asUser?: string
   asRoles?: string[]
+}
+
+/** 数字的证据包。字段与 `/query` 的响应一一对应，不在这里重新解释。 */
+export interface Evidence {
+  /** 所有判定都成立吗。false 时仍然有数字，但它带着一条没成立的判定。 */
+  allOk: boolean
+  path: {
+    metrics: string[]
+    factDatasets: string[]
+    joins: Array<{ from: string; to: string; cardinality?: string }>
+  }
+  checks: Array<{
+    /** 机器可读的判定名，稳定。 */
+    name: string
+    ok: boolean
+    /** CORRECTNESS = 正确性证明；SCOPE = 权限事实 */
+    kind: 'CORRECTNESS' | 'SCOPE' | string
+    /** 这条凭什么成立 / 为什么不成立。内容是真实判定的产物。 */
+    detail: string
+  }>
+  rowScopes: Array<{
+    dataset: string
+    limited: boolean
+    filters?: string[]
+  }>
+  aggregation: {
+    aggregateLocality: boolean
+    grain?: string
+    units: number
+  }
+  /**
+   * 层级展开读了哪张树。空表示这次查询没有层级筛选。
+   *
+   * 必须显示：层级筛选会去读另一张表，而那张表的内容不完整时，
+   * 查询不报错、只是数字偏小。用户看到「只读了 costs」时
+   * 不会想到背后还有一棵树。
+   */
+  hierarchies?: Array<{
+    concept: string
+    direction: 'SUBTREE' | 'ANCESTORS' | string
+    seed: string
+    source: string
+    viaClosure: boolean
+  }>
 }
 
 

@@ -235,6 +235,38 @@ class QueryEndpointTest {
     }
 
     @Test
+    @DisplayName("/query 的响应带证据包 —— 这个数字凭什么对")
+    void queryCarriesEvidence() throws Exception {
+        var r = post("/query", """
+                {"metrics":["revenue"],"groupBy":["customers.region"],"dialect":"mysql"}
+                """, "X-Cairn-User", "u1", "X-Cairn-Attr-region", EAST);
+
+        JsonNode body = JSON.readTree(r.body());
+        JsonNode ev = body.get("evidence");
+        assertThat(ev).as("执行成功却不给证据，调用方没法判断数字可不可信").isNotNull();
+        assertThat(ev.get("checks").size()).isGreaterThan(0);
+
+        // 每条判定都要有依据
+        ev.get("checks").forEach(c -> {
+            assertThat(c.get("name").asText()).isNotBlank();
+            assertThat(c.get("detail").asText()).isNotBlank();
+        });
+
+        // 行级收窄必须如实出现在证据里 —— 华东用户拿到的是子集，
+        // 这一点不能只活在策略配置里
+        boolean disclosed = false;
+        for (JsonNode sc : ev.get("rowScopes")) {
+            if (sc.get("limited").asBoolean(true)) {
+                disclosed = true;
+                assertThat(sc.get("filters").size()).isGreaterThan(0);
+            }
+        }
+        assertThat(disclosed)
+                .as("行级收窄了却不在证据里说，用户会以为这是全量:" + ev.get("rowScopes"))
+                .isTrue();
+    }
+
+    @Test
     @DisplayName("行级权限生效：华东用户只拿到华东的数")
     void rowPolicyAppliesToResults() throws Exception {
         var r = post("/query", """

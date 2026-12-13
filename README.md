@@ -47,7 +47,7 @@ Cairn 的立场只有一句话：
 | **模型格式** | 直接读写 **Apache Ossie** 文档 | 已是行业标准，自造格式等于自绝于生态 |
 | **指标语义** | 遵循 Ossie 的 model / dataset / metric / field 抽象 | 与 MetricFlow、Cube、AtScale 的字段可互转 |
 | **本体层** | 实现 Ossie 第四层（ontology）的**可执行**部分 | Ossie 定义了本体格式但**没有参考引擎**，这是真空 |
-| **Agent 接入** | MCP server（`list_metrics` / `describe_metric` / `get_dimensions` / `query_metrics` / `explain_rejection`） | MCP 已是 agent 接语义层的事实标准 |
+| **Agent 接入** | MCP server，8 个工具（`list_metrics` / `describe_metric` / `get_dimensions` / `query_metrics` / `explain_rejection` / `lineage` / `field_impact` / `join_paths`） | MCP 已是 agent 接语义层的事实标准 |
 | **正确性** | 基数感知的 join 规划 + fan/chasm trap 判定 | **这是 Cairn 的核心差异，也是唯一值得重写的部分** |
 
 Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要一个能对数字负责的
@@ -114,8 +114,8 @@ cairn/
 │                      （纯库，无 Spring，可嵌入任何 JVM 服务）
 ├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
 ├── cairn-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
-└── cairn-mcp/         MCP server（stdio）：list_metrics / describe_metric /
-                       get_dimensions / query_metrics / explain_rejection
+└── cairn-mcp/         MCP server（stdio）：8 个工具，含 lineage / field_impact /
+                       join_paths；query_metrics 带回证据包
 ```
 
 第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
@@ -130,7 +130,7 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 - 加载 → 权限 → 规划 → 生成 SQL，带 HTTP 服务
 - 配置管理台（模型/本体编辑、体检、预览、发布、影响面回放）
 - 本体子类型闭包（`extends`），按父概念筛选自动展开
-- MCP server（stdio），5 个工具，`get_dimensions` 只返回安全维度
+- MCP server（stdio），8 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
 审计查询界面、数据源注册（密码不落库）、Dockerfile + compose。
@@ -148,6 +148,13 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 那样连不支持递归的库（Doris）也能用。闭包表内容不完整不会报错、只会让数字偏小，
 所以发布前会拿真库探一次（表在不在、有没有自反行、节点有没有漏进表），
 三种都拦（ADR-0030）。
+
+**M10（说清凭什么对）已完成**：每次查询成功都带一份**证据包** ——
+逐条列出编译期真跑过的判定（join 不放大、基数齐全、指标可加、分治聚合、无警告），
+每条都带依据。同时披露两件最容易被误解的事：**行级收窄过**（你看到的是子集，
+不是全量）与**层级展开读了哪张树**（那张表不完整时不会报错，只会让数字偏小）。
+三条出口同一结构：`/query` 的 `evidence`、MCP 的 `query_metrics`、试查页的
+「这个数字凭什么对」面板（ADR-0031）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -257,6 +264,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
 - [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
 - [ADR 0030](docs/decisions/0030-closure-table.md) —— 预先物化的层级闭包表：Doris 上的绕法，发布前探一次
+- [ADR 0031](docs/decisions/0031-evidence-pack.md) —— 数字的证据包：「凭什么对」要能核对
 - [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
 - [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
 - [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试

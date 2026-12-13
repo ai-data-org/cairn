@@ -501,6 +501,104 @@ onMounted(loadModels)
                   </table>
                 </div>
               </div>
+
+              <!--
+                证据包：这个数字凭什么对（ADR-0031）。
+                每条判定都是编译期真跑过的，detail 是它的依据。
+                没有这一栏，用户拿到数字只能选择信或不信。
+              -->
+              <div v-if="result.result.evidence" class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">这个数字凭什么对</h2>
+                  <span class="panel-sub mono">
+                    {{ result.result.evidence.checks.filter(c => c.ok).length }}
+                    / {{ result.result.evidence.checks.length }} 条成立
+                  </span>
+                </div>
+
+                <!-- 行级收窄必须最先说：用户以为看的是全量，那是最容易误解的一处 -->
+                <p
+                  v-if="result.result.evidence.rowScopes.some(s => s.limited)"
+                  class="note note-warn evidence-scope"
+                >
+                  <strong>你看到的是子集，不是全量。</strong>
+                  这些表被权限收窄过：
+                  <span
+                    v-for="s in result.result.evidence.rowScopes.filter(x => x.limited)"
+                    :key="s.dataset"
+                    class="scope-item"
+                  >
+                    <code class="code-inline mono">{{ s.dataset }}</code>
+                    <template v-if="s.filters?.length">
+                      （{{ s.filters.join(' 且 ') }}）
+                    </template>
+                  </span>
+                </p>
+
+                <ul class="checks">
+                  <li
+                    v-for="c in result.result.evidence.checks"
+                    :key="c.name"
+                    class="check"
+                    :class="{ 'check-bad': !c.ok }"
+                  >
+                    <span class="check-mark" :class="{ bad: !c.ok }" aria-hidden="true">
+                      {{ c.ok ? '✓' : '✕' }}
+                    </span>
+                    <div class="check-body">
+                      <div class="check-name mono">{{ c.name }}</div>
+                      <div class="check-detail">{{ c.detail }}</div>
+                    </div>
+                  </li>
+                </ul>
+
+                <p
+                  v-if="result.result.evidence.path.factDatasets.length"
+                  class="field-note evidence-path"
+                >
+                  事实表：
+                  <code
+                    v-for="d in result.result.evidence.path.factDatasets"
+                    :key="d"
+                    class="code-inline mono"
+                  >{{ d }}</code>
+                  <template v-if="result.result.evidence.aggregation.units > 1">
+                    · {{ result.result.evidence.aggregation.units }} 个聚合单元
+                    <template v-if="result.result.evidence.aggregation.aggregateLocality">
+                      （分治聚合，各自先聚合再合并）
+                    </template>
+                  </template>
+                </p>
+
+                <!--
+                  层级展开读了哪张树。这是最容易被忽略的一处：
+                  树的内容不完整时查询不报错，只是数字偏小（ADR-0030）。
+                  不显示它，用户会以为「只读了上面那几张事实表」。
+                -->
+                <div
+                  v-if="result.result.evidence.hierarchies?.length"
+                  class="evidence-hierarchy"
+                >
+                  <p class="hierarchy-k">这次还按层级展开过，读的是另一张树表：</p>
+                  <p
+                    v-for="h in result.result.evidence.hierarchies"
+                    :key="h.concept + h.seed"
+                    class="hierarchy-item"
+                  >
+                    <code class="code-inline mono">{{ h.concept }}</code>
+                    {{ h.direction === 'ANCESTORS' ? '往上找祖先' : '往下找子树' }}
+                    从 <code class="code-inline mono">{{ h.seed }}</code>
+                    → 读 <code class="code-inline mono">{{ h.source }}</code>
+                    <span class="hierarchy-how">
+                      &nbsp;{{ h.viaClosure ? '— 闭包表，一次子查询' : '— 递归展开，逐层查这张表' }}
+                    </span>
+                  </p>
+                  <p class="field-note">
+                    树的内容不完整时<strong>不会报错</strong>，只会让数字偏小 ——
+                    请确认这张树表是按你预期维护的。
+                  </p>
+                </div>
+              </div>
             </template>
 
             <!-- 其它（500 / 400） -->
@@ -615,6 +713,57 @@ onMounted(loadModels)
 
 /* 「谁来修」单独一行，带标签 —— 它是这一块里唯一告诉用户「下一步」的东西，
    混在诊断列表里会被当成又一条错误信息。 */
+.evidence-scope { margin-bottom: 12px; }
+.scope-item { display: inline-block; margin-right: 8px; }
+
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.check {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.check:last-child { border-bottom: 0; }
+.check-mark {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ok, #1a7f4b);
+  text-align: center;
+}
+.check-mark.bad { color: var(--danger, #b3261e); }
+.check-name {
+  font-size: 12px;
+  letter-spacing: .02em;
+  color: var(--ink-2);
+}
+.check-detail {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.check-bad .check-detail { color: var(--danger, #b3261e); }
+.evidence-path code { margin-right: 4px; }
+
+.evidence-hierarchy {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-left: 2px solid var(--warn, #b26a00);
+  background: var(--warn-bg, rgba(178, 106, 0, .06));
+  border-radius: 0 6px 6px 0;
+}
+.hierarchy-k { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.hierarchy-item {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.hierarchy-how { color: var(--ink-2); }
+.evidence-hierarchy .field-note { margin: 6px 0 0; }
+
 .reject-owner {
   margin: var(--space-3) 0 var(--space-1);
   display: flex;

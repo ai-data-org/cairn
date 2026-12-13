@@ -31,7 +31,15 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
              */
             Plan executionPlan,
             QueryPlan plan,
-            List<Diagnostic> notes
+            List<Diagnostic> notes,
+            /**
+             * 「这个数字为什么对」—— 逐条来自编译期真实执行的判定（ADR-0031）。
+             *
+             * <p>与 {@link #plan()} 的分工：plan 说「读了什么」，evidence 说「凭什么可信」。
+             * 它可以为空（老构造器），但**能算出来时必须算** ——
+             * 一个总是返回空证据的引擎，等于没有证据。
+             */
+            Evidence evidence
     ) implements CompileResult {
         public Compiled {
             if (sql == null || sql.isBlank()) {
@@ -51,7 +59,13 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
 
         /** 兼容构造器：没有参数的场景（测试与短期迁移）。 */
         public Compiled(String sql, QueryPlan plan, List<Diagnostic> notes) {
-            this(sql, List.of(), null, plan, notes);
+            this(sql, List.of(), null, plan, notes, null);
+        }
+
+        /** 兼容构造器：有执行计划但没有证据（测试与短期迁移）。 */
+        public Compiled(String sql, List<Object> params, Plan executionPlan,
+                        QueryPlan plan, List<Diagnostic> notes) {
+            this(sql, params, executionPlan, plan, notes, null);
         }
 
         /** 没有警告的便捷判断。 */
