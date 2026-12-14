@@ -858,12 +858,37 @@ public final class ModelAdminServer {
         respond(ex, 200, out);
     }
 
+    /**
+     * 新建模型。
+     *
+     * <p><b>同时建一个空草稿</b> —— 与本体同一个道理（见 createOntology）。
+     * 只建模型行的话，详情页打开后没有任何版本，用户既不能编辑也不能发布，
+     * 只能再点一次「＋ 新草稿」猜一下该做什么。
+     */
     private void createModel(HttpExchange ex) throws IOException, SQLException {
         JsonNode body = readBody(ex);
         String name = text(body, "name");
         String description = text(body, "description");
         long id = store.createModel(name, description);
-        respond(ex, 201, java.util.Map.<String, Object>of("id", id, "name", name));
+
+        String by = textOr(body, "by", "anonymous");
+        // 空模型：一个占位数据集，让「体检」与「预览」有东西可看。
+        // 名字与 source 都写得很显眼，不填就发布会被表校验拦下。
+        String initial = "version: \"0.3.0.dev0\"\n"
+                + "name: " + name + "\n"
+                + (description == null
+                        ? "" : "description: " + yamlScalar(description) + "\n")
+                + "datasets:\n"
+                + "  - name: placeholder\n"
+                + "    source: your_schema.your_table\n"
+                + "    primary_key: [id]\n"
+                + "    fields:\n"
+                + "      - name: id\n"
+                + "        expression: {sql: id}\n";
+        long draftId = store.createDraft(id, initial, by).id();
+
+        respond(ex, 201, java.util.Map.<String, Object>of(
+                "id", id, "name", name, "draftId", draftId));
     }
 
     private void listVersions(HttpExchange ex, String modelName) throws IOException, SQLException {

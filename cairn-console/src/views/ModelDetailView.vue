@@ -415,6 +415,31 @@ function setList(target: { primaryKey?: string[]; fromColumns?: string[]; toColu
 }
 
 /**
+ * 表单基准与编辑器里的 YAML 不一致 —— 用户切到表单后又在 YAML 改过。
+ *
+ * <p>此时写回会覆盖那些改动，所以拦下来。但**必须有出路**：
+ * 提示里说了「请先保存…或撤销它们」，那就得有一个真能点的撤销入口。
+ * 没有入口的话，用户只能离开页面再回来 —— 那等于丢失判断依据。
+ */
+const yamlAheadOfForm = computed(
+  () => current.value?.status === 'DRAFT' && doc.value !== formBaseDoc.value,
+)
+
+/** 放弃 YAML 里未写回的改动，按库里的版本重新载入表单。 */
+async function discardYamlEdits(): Promise<void> {
+  if (!current.value) return
+  formError.value = ''
+  try {
+    const v = await api.getVersion(current.value.id)
+    doc.value = v.doc
+    current.value = v
+    await loadForm()
+  } catch (e: unknown) {
+    formError.value = errorMessage(e)
+  }
+}
+
+/**
  * 用表单内容生成新文档。**不保存**。
  *
  * 与本体页一致：返回改好的 doc 填进编辑器，用户还要点保存。
@@ -745,13 +770,17 @@ watch(() => current.value?.id, () => {
             >
               {{ saving ? '保存中…' : '保存' }}
             </button>
+            <!-- 有未保存的改动时禁止发布：发布会取库里的版本，
+                 当前编辑器内容不会进去 —— 用户会以为改的内容发出去了。 -->
             <button
               v-if="current.status === 'DRAFT'"
               class="btn btn-publish btn-sm"
               type="button"
+              :disabled="publishing || dirty"
+              :title="dirty ? '先保存再发布' : '发布后查询端才能用这个模型'"
               @click="openPublish"
             >
-              发布
+              {{ publishing ? '发布中…' : '发布' }}
             </button>
           </div>
         </div>
@@ -811,6 +840,16 @@ watch(() => current.value?.id, () => {
             表单有未写回的改动 —— 点「写回编辑器」。
           </span>
         </div>
+
+        <!-- 切回表单时就要看见「YAML 比表单新」这件事，而不是等点写回才报错。
+             提示里承诺了「撤销」，所以撤销按钮必须就在旁边。 -->
+        <p v-if="mode === 'form' && yamlAheadOfForm" class="note note-warn">
+          <strong>编辑器里的 YAML 比表单新。</strong>
+          表单是照着上一次的原文解析的 —— 现在写回会把 YAML 里的改动覆盖掉。
+          <button class="btn btn-quiet btn-sm" type="button" @click="discardYamlEdits">
+            放弃 YAML 里的改动，重新载入表单
+          </button>
+        </p>
 
         <!-- 表单模式 -->
         <section v-if="mode === 'form' && current.status === 'DRAFT'" class="panel"
@@ -1171,7 +1210,15 @@ watch(() => current.value?.id, () => {
         </div>
       </div>
 
-      <div v-else class="note">这个模型还没有任何版本。</div>
+      <!-- 没有版本时不能只提示一句 —— 用户会停在这里不知道怎么开始。
+           和本体页一样，直接给一个能点的入口。 -->
+      <div v-else class="note note-warn">
+        <strong>这个模型还没有任何版本。</strong>
+        写在版本里的内容才算数 —— 建一个草稿，把数据集与指标写进去，再发布。
+        <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+          创建第一个草稿
+        </button>
+      </div>
     </div>
 
     <!-- 发布确认 -->

@@ -195,6 +195,43 @@ class ModelAdminServerTest {
         }
 
         @Test
+        @DisplayName("**新建模型立刻有一个草稿** —— 否则详情页打开是空的，什么都编辑不了")
+        void createIncludesDraft() throws Exception {
+            // 真 bug（与本体同一个）：只插模型行时，列表里能看到，
+            // 点「打开」后没有任何版本 —— 不能编辑也不能发布。
+            var created = post("/admin/models", "{\"name\":\"fresh\",\"description\":\"t\"}");
+
+            assertThat(created.statusCode()).isEqualTo(201);
+            assertThat(json(created).get("draftId").asLong())
+                    .as("响应里要直接给出草稿 id，界面才能打开它")
+                    .isPositive();
+
+            var versions = json(get("/admin/models/fresh/versions"));
+            assertThat(versions.get("versions")).hasSize(1);
+            assertThat(versions.get("versions").get(0).get("status").asText())
+                    .isEqualTo("DRAFT");
+        }
+
+        @Test
+        @DisplayName("自动建的草稿有可解析的内容，描述里的冒号/# 不会写坏文档")
+        void createdDraftIsUsable() throws Exception {
+            post("/admin/models",
+                    "{\"name\":\"fresh2\",\"description\":\"走查: 含冒号 #1\"}");
+
+            var fresh2 = json(get("/admin/models/fresh2/versions"))
+                    .get("versions").get(0);
+            long id = fresh2.get("id").asLong();
+
+            var lint = post("/admin/versions/" + id + "/lint", null);
+            assertThat(lint.statusCode())
+                    .as("刚建出来的草稿应该能体检：%s", lint.body())
+                    .isEqualTo(200);
+
+            assertThat(json(get("/admin/versions/" + id)).get("doc").asText())
+                    .contains("含冒号 #1");
+        }
+
+        @Test
         @DisplayName("完整流程：草稿 → 编辑 → 预览出 SQL → 发布后才有已发布版本")
         void fullFlow() throws Exception {
             var draft = newDraft("sales");
