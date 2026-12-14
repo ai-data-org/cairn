@@ -19,6 +19,16 @@ import type { LineageReport } from '../../api/admin'
  * 任何血缘。把它们画进去，图会从可读变成一团 —— 而它们本来就不回答
  * 任何问题。页面会明说「另有 N 个字段没被用到」，不让人以为渲染漏了。
  *
+ * ## 收起是按数据集来的
+ *
+ * 27 个字段摊成一列，图仍然偏长。收起以**数据集**为单位（不是单个字段）：
+ * 血缘的分组本来就是表，按字段收会变成一堆零散的开关。
+ *
+ * 收起的簇只剩标题行，字段节点与 ds2field 边都不画；**但字段→指标的边
+ * 不能就这么消失** —— 那会让人以为这张表不再喂指标。它们汇总成一条
+ * 数据集→指标的「汇总边」，权重是它贡献的列数。收起后仍能回答
+ * 「哪张表在喂哪个指标」，只是不再回答「靠哪一列」。
+ *
  * ## 指标全画，包括认不出列的
  *
  * `line_count` 这种表达式里没有任何列引用的指标，会成为一个孤立的节点。
@@ -50,8 +60,10 @@ export const SIZE = {
   rowGap: 4,
   /** 数据集之间多留的空隙 */
   clusterGap: 16,
-  /** 簇标题行高（"sales · 9 列"） */
+  /** 簇标题行高（"sales · 9 列"）。它同时是折起开关的点击区 */
   clusterHeadH: 20,
+  /** 收起后的汇总节点高 */
+  groupH: 26,
   colGap: 88,
   padX: 16,
   padTop: 30,
@@ -64,7 +76,7 @@ export const SIZE = {
   radius: 5,
 } as const
 
-export type WireKind = 'ds2field' | 'field2metric'
+export type WireKind = 'ds2field' | 'field2metric' | 'rollup'
 
 export interface GBox {
   id: string
@@ -83,6 +95,12 @@ export interface GBox {
   pickable: boolean
   /** 只被 join 用到，不被任何指标读。改坏了会静默少行，必须与前者不同色 */
   relationOnly: boolean
+  /** 数据集节点：它的字段簇当前是收起的 */
+  collapsed: boolean
+  /** 这是「收起的字段簇」本身（FIELD 列里的那颗汇总节点） */
+  group: boolean
+  /** 点击切换该数据集字段的收起状态 */
+  toggleable: boolean
 }
 
 export interface GWire {
@@ -94,13 +112,24 @@ export interface GWire {
   weight: number
 }
 
-/** 字段列的簇标题。让「哪些字段属于同一张表」成为视觉分组，而不是靠猜。 */
+/**
+ * 字段列的簇标题。让「哪些字段属于同一张表」成为视觉分组，而不是靠猜。
+ *
+ * 它同时是**收起开关**：点标题行收起/展开这一簇。按数据集收而不是
+ * 按单个字段收 —— 人脑子里就是「这张表」，逐字段开合只会变成杂音。
+ */
 export interface ClusterLabel {
+  dataset: string
   text: string
   /** 第二段，淡色 */
   meta: string
+  count: number
+  collapsed: boolean
   x: number
+  /** 行顶部（不是基线） */
   y: number
+  w: number
+  h: number
 }
 
 export interface Layout {
@@ -110,8 +139,18 @@ export interface Layout {
   width: number
   height: number
   columns: Array<{ layer: Layer; x: number; w: number }>
-  /** 图上画出来的字段数 */
+  /** 被用到的字段总数（与是否收起无关） */
   usedFields: number
+  /** 当前实际画出来的字段数 */
+  shownFields: number
+  /** 因收起而没画的字段数 */
+  collapsedFields: number
+  /** 有字段的数据集，按名字排序 */
+  datasets: string[]
+  /** 当前收起的数据集 */
+  collapsedDatasets: string[]
+  /** 汇总边条数（收起后替代 field2metric） */
+  rollups: number
   /** 图上的指标数（含追不到血缘的孤立节点） */
   metrics: number
   /** 追不到任何列的指标名 */
@@ -126,6 +165,8 @@ interface Input {
   metricFields: Map<string, string[]>
   fieldWeight: Map<string, number>
   datasetWeight: Map<string, number>
+  /** 收起字段的数据集。空 = 全展开 */
+  collapsed: Set<string>
 }
 
 /** 字段的 `dataset.field` 引用。 */
@@ -136,9 +177,14 @@ export function fieldKey(dataset: string, field: string): string {
 /**
  * 把 report 摊平成布局输入。
  *
- * @param focus 非空时只保留这个指标及其来路（ADR-0023 的单指标子图）
+ * @param focus     非空时只保留这个指标及其来路（ADR-0023 的单指标子图）
+ * @param collapsed 收起字段的数据集。默认全展开
  */
-export function buildInput(report: LineageReport, focus: string | null): Input {
+export function buildInput(
+  report: LineageReport,
+  focus: string | null,
+  collapsed: Iterable<string> = [],
+): Input {
   const datasetSource = new Map<string, string>()
   for (const d of report.datasets) {
     datasetSource.set(d.name, d.source)
@@ -190,6 +236,7 @@ export function buildInput(report: LineageReport, focus: string | null): Input {
     metricFields,
     fieldWeight,
     datasetWeight,
+    collapsed: new Set(collapsed),
   }
 }
 
@@ -220,6 +267,14 @@ export function layout(input: Input): Layout {
     return nb !== na ? nb - na : a.localeCompare(b)
   })
 
+  // ── 哪些数据集收起了 ──
+  //
+  // 只收「真的在这里、且有字段」的：搜索会把某些数据集整个滤掉，
+  // 收起状态里留着它们的名字不该影响任何计算。
+  const dsList = [...byDataset.keys()].sort()
+  const collapsedDatasets = dsList.filter((d) => input.collapsed.has(d))
+  const isCollapsed = (d: string) => input.collapsed.has(d)
+
   // ── 列坐标 ──
   const columns: Array<{ layer: Layer; x: number; w: number }> = []
   let cursor = SIZE.padX
@@ -232,11 +287,12 @@ export function layout(input: Input): Layout {
   const col = (l: Layer) => columns.find((c) => c.layer === l)!
 
   // ── 字段列高度（含簇标题） ──
-  const dsList = [...byDataset.keys()].sort()
   let fieldH = 0
   dsList.forEach((d, i) => {
     const n = byDataset.get(d)?.length ?? 0
-    fieldH += SIZE.clusterHeadH + n * SIZE.fieldH + Math.max(0, n - 1) * SIZE.rowGap
+    fieldH += isCollapsed(d)
+      ? SIZE.clusterHeadH + SIZE.groupH
+      : SIZE.clusterHeadH + n * SIZE.fieldH + Math.max(0, n - 1) * SIZE.rowGap
     if (i < dsList.length - 1) {
       fieldH += SIZE.clusterGap
     }
@@ -253,6 +309,7 @@ export function layout(input: Input): Layout {
 
   const boxes: GBox[] = []
   const clusters: ClusterLabel[] = []
+  let shownFields = 0
 
   // ── 数据集 ──
   //
@@ -273,6 +330,9 @@ export function layout(input: Input): Layout {
         weight: Math.max(1, input.datasetWeight.get(d) ?? 1),
         pickable: false,
         relationOnly: false,
+        collapsed: isCollapsed(d),
+        group: false,
+        toggleable: byDataset.has(d),
       })
     })
   }
@@ -283,33 +343,66 @@ export function layout(input: Input): Layout {
     let y = SIZE.padTop
     for (const d of dsList) {
       const arr = byDataset.get(d) ?? []
+      const col_ = isCollapsed(d)
       clusters.push({
+        dataset: d,
         text: d,
         meta: `${arr.length} 列`,
+        count: arr.length,
+        collapsed: col_,
         x: c.x + 2,
-        y: y + 13,
+        y,
+        w: c.w,
+        h: SIZE.clusterHeadH,
       })
       y += SIZE.clusterHeadH
-      arr.forEach((f, i) => {
-        const key = fieldKey(d, f.field)
+
+      if (col_) {
+        // 收起的簇：一颗汇总节点接住它所有的「字段→指标」边。
+        // 不画汇总边的话，这张表看上去就不再喂任何指标 —— 那是误读。
         boxes.push({
-          id: `field:${key}`,
+          id: `group:${d}`,
           layer: 'FIELD',
-          title: f.field,
-          sub: f.relationOnly ? 'join' : f.datatype,
+          title: `${arr.length} 列已收起`,
+          sub: '展开',
           x: c.x,
-          y,
+          y: y + 2,
           w: c.w,
-          h: SIZE.fieldH,
-          weight: Math.max(1, input.fieldWeight.get(key) ?? 0),
-          pickable: true,
-          relationOnly: f.relationOnly,
+          h: SIZE.groupH,
+          weight: Math.max(1, input.datasetWeight.get(d) ?? 1),
+          pickable: false,
+          relationOnly: false,
+          collapsed: true,
+          group: true,
+          toggleable: true,
         })
-        y += SIZE.fieldH
-        if (i < arr.length - 1) {
-          y += SIZE.rowGap
-        }
-      })
+        y += SIZE.groupH + 2
+      } else {
+        shownFields += arr.length
+        arr.forEach((f, i) => {
+          const key = fieldKey(d, f.field)
+          boxes.push({
+            id: `field:${key}`,
+            layer: 'FIELD',
+            title: f.field,
+            sub: f.relationOnly ? 'join' : f.datatype,
+            x: c.x,
+            y,
+            w: c.w,
+            h: SIZE.fieldH,
+            weight: Math.max(1, input.fieldWeight.get(key) ?? 0),
+            pickable: true,
+            relationOnly: f.relationOnly,
+            collapsed: false,
+            group: false,
+            toggleable: false,
+          })
+          y += SIZE.fieldH
+          if (i < arr.length - 1) {
+            y += SIZE.rowGap
+          }
+        })
+      }
       y += SIZE.clusterGap
     }
   }
@@ -335,6 +428,9 @@ export function layout(input: Input): Layout {
         weight: 1,
         pickable: false,
         relationOnly: false,
+        collapsed: false,
+        group: false,
+        toggleable: false,
       })
     })
   }
@@ -350,13 +446,32 @@ export function layout(input: Input): Layout {
     wires.push({ id: `${from}>${to}`, from, to, kind, d: bezier(a, b), weight: a.weight })
   }
 
+  // 收起的簇：一个指标一列贡献 → 一条汇总边。同一张表的多个字段喂同一个
+  // 指标只算一条，否则 9 条平行线叠在一起还是一条。
+  const rollupBy = new Map<string, number>()
+
   for (const f of fields) {
-    add(`dataset:${f.dataset}`, `field:${fieldKey(f.dataset, f.field)}`, 'ds2field')
+    const key = fieldKey(f.dataset, f.field)
+    if (isCollapsed(f.dataset)) {
+      continue
+    }
+    add(`dataset:${f.dataset}`, `field:${key}`, 'ds2field')
   }
   for (const m of metrics) {
     for (const k of metricFields.get(m) ?? []) {
+      const ds = k.slice(0, k.lastIndexOf('.'))
+      if (isCollapsed(ds)) {
+        rollupBy.set(`${ds}>${m}`, (rollupBy.get(`${ds}>${m}`) ?? 0) + 1)
+        continue
+      }
       add(`field:${k}`, `metric:${m}`, 'field2metric')
     }
+  }
+  for (const [pair, n] of rollupBy) {
+    const [ds, m] = pair.split('>')
+    add(`group:${ds}`, `metric:${m}`, 'rollup')
+    // 汇总边的粗细按贡献列数走，但别让它比真边还重
+    wires[wires.length - 1].weight = Math.min(n, 4)
   }
 
   return {
@@ -367,6 +482,11 @@ export function layout(input: Input): Layout {
     height,
     columns,
     usedFields: fields.length,
+    shownFields,
+    collapsedFields: fields.length - shownFields,
+    datasets: dsList,
+    collapsedDatasets,
+    rollups: rollupBy.size,
     metrics: metrics.length,
     isolatedMetrics,
   }

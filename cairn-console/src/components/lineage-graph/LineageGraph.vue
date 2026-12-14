@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { LineageReport } from '../../api/admin'
 import {
   buildInput,
@@ -47,7 +47,42 @@ const emit = defineEmits<{
 
 const hovered = ref<string | null>(null)
 
-const lay = computed(() => layout(buildInput(props.report, props.focus)))
+/**
+ * 收起字段的数据集。
+ *
+ * 放在组件里而不是父页面：这是**看图时**的动作，换模型/换聚焦应当回到
+ * 全展开 —— 否则新模型里一个同名数据集还会是收起的，而用户没做过那个动作。
+ */
+const collapsed = ref<Set<string>>(new Set())
+
+watch(
+  () => [props.focus, props.report],
+  () => {
+    collapsed.value = new Set()
+  },
+)
+
+/** 有字段的数据集（收起开关只对它们有意义）。 */
+const datasets = computed(() => lay.value.datasets)
+const allCollapsed = computed(
+  () => datasets.value.length > 0 && collapsed.value.size >= datasets.value.length,
+)
+
+function toggleDataset(d: string): void {
+  const next = new Set(collapsed.value)
+  if (next.has(d)) {
+    next.delete(d)
+  } else {
+    next.add(d)
+  }
+  collapsed.value = next
+}
+
+function toggleAll(): void {
+  collapsed.value = allCollapsed.value ? new Set() : new Set(datasets.value)
+}
+
+const lay = computed(() => layout(buildInput(props.report, props.focus, collapsed.value)))
 
 /** 邻接表。悬停时只亮**直接相邻**的边，而不是整条链路 —— 后者看着还是一团。 */
 const adjacency = computed(() => {
@@ -121,9 +156,22 @@ function onNodeClick(b: GBox): void {
     emit('pickMetric', b.id.replace(/^metric:/, ''))
     return
   }
+  if (b.toggleable) {
+    toggleDataset(b.layer === 'DATASET' ? b.title : b.id.replace(/^group:/, ''))
+    return
+  }
   if (b.pickable) {
     emit('pickField', b.id.replace(/^field:/, ''))
   }
+}
+
+/** 键盘也能开合 —— 簇标题行与汇总节点都是 button 语义。 */
+function onNodeKeydown(e: KeyboardEvent, b: GBox): void {
+  if (e.key !== 'Enter' && e.key !== ' ') {
+    return
+  }
+  e.preventDefault()
+  onNodeClick(b)
 }
 
 /**
@@ -174,10 +222,32 @@ function clip(text: string, n: number): string {
           只看 <b class="mono">{{ focus }}</b> 的来路
         </template>
         <template v-else>
-          <b class="mono">{{ lay.usedFields }}</b> 个被用到的字段汇入
-          <b class="mono">{{ lay.metrics }}</b> 个指标
+          <template v-if="lay.collapsedFields > 0">
+            画了 <b class="mono">{{ lay.shownFields }}</b> /
+            <b class="mono">{{ lay.usedFields }}</b> 个被用到的字段（收起
+            <b class="mono">{{ lay.collapsedDatasets.length }}</b> 张表的
+            {{ lay.collapsedFields }} 个），汇入
+            <b class="mono">{{ lay.metrics }}</b> 个指标
+          </template>
+          <template v-else>
+            <b class="mono">{{ lay.usedFields }}</b> 个被用到的字段汇入
+            <b class="mono">{{ lay.metrics }}</b> 个指标
+          </template>
         </template>
       </p>
+      <button
+        v-if="datasets.length > 0"
+        type="button"
+        class="btn btn-quiet btn-sm"
+        :title="
+          allCollapsed
+            ? '展开所有字段'
+            : '按数据集收起字段 —— 收起后连到指标的关系汇总成一条'
+        "
+        @click="toggleAll"
+      >
+        {{ allCollapsed ? '展开全部' : '收起全部' }}
+      </button>
       <button
         v-if="focus"
         type="button"
@@ -230,18 +300,38 @@ function clip(text: string, n: number): string {
           </text>
         </g>
 
-        <!-- 字段簇标题：让「哪些字段属于同一张表」成为视觉分组 -->
+        <!-- 字段簇标题：既是分组，也是收起开关（按数据集收） -->
         <g>
-          <text
+          <g
             v-for="cl in lay.clusters"
-            :key="cl.text"
-            :x="cl.x"
-            :y="cl.y"
-            class="cluster-label"
+            :key="cl.dataset"
+            class="cluster-head"
+            :class="{ 'cluster-collapsed': cl.collapsed }"
+            role="button"
+            tabindex="0"
+            :aria-expanded="!cl.collapsed"
+            :aria-label="`${cl.text} 的 ${cl.count} 个字段，${cl.collapsed ? '已收起' : '已展开'}`"
+            @click="toggleDataset(cl.dataset)"
+            @keydown.enter.prevent="toggleDataset(cl.dataset)"
+            @keydown.space.prevent="toggleDataset(cl.dataset)"
           >
-            {{ cl.text }}
-            <tspan class="cluster-meta" dx="6">{{ cl.meta }}</tspan>
-          </text>
+            <title>
+              {{ cl.collapsed ? '展开' : '收起' }} {{ cl.text }} 的字段
+            </title>
+            <rect
+              :x="cl.x - 4"
+              :y="cl.y - 2"
+              :width="cl.w"
+              :height="cl.h"
+              :rx="SIZE.radius"
+              class="cluster-hit"
+            />
+            <text :x="cl.x" :y="cl.y + 13" class="cluster-label">
+              <tspan class="cluster-caret">{{ cl.collapsed ? '▸' : '▾' }}</tspan>
+              <tspan dx="5">{{ cl.text }}</tspan>
+              <tspan class="cluster-meta" dx="6">{{ cl.meta }}</tspan>
+            </text>
+          </g>
         </g>
 
         <!-- 边 -->
@@ -251,7 +341,10 @@ function clip(text: string, n: number): string {
             :key="w.id"
             :d="w.d"
             class="wire"
-            :class="[`wire-${w.kind}`, { 'wire-active': activeWires.has(w.id) }]"
+            :class="[
+              `wire-${w.kind}`,
+              { 'wire-active': activeWires.has(w.id) },
+            ]"
             :style="{ strokeWidth: Math.min(1 + w.weight * 0.22, 2.6) }"
             marker-end="url(#lg-arrow)"
           />
@@ -267,17 +360,22 @@ function clip(text: string, n: number): string {
             :class="[
               `node-${b.layer.toLowerCase()}`,
               {
-                'node-clickable': b.pickable || b.layer === 'METRIC',
+                'node-clickable': b.pickable || b.layer === 'METRIC' || b.toggleable,
                 'node-relation': b.relationOnly,
                 'node-hot': b.weight >= 3 && !b.relationOnly,
                 'node-active': activeNodes.has(b.id),
                 'node-dim': dimmed && !activeNodes.has(b.id),
+                'node-group': b.group,
+                'node-collapsed': b.collapsed && b.layer === 'DATASET',
               },
             ]"
             :transform="`translate(${b.x} ${b.y})`"
+            :role="b.toggleable ? 'button' : undefined"
+            :tabindex="b.toggleable ? 0 : undefined"
             @mouseenter="hovered = b.id"
             @mouseleave="hovered = null"
             @click="onNodeClick(b)"
+            @keydown="onNodeKeydown($event, b)"
           >
             <title>{{ b.title }}{{ b.sub ? ' · ' + b.sub : '' }}</title>
             <rect :width="b.w" :height="b.h" :rx="SIZE.radius" class="node-box" />
@@ -302,7 +400,8 @@ function clip(text: string, n: number): string {
       <span class="lg-item"><i class="lg-swatch lg-field" />字段</span>
       <span class="lg-item"><i class="lg-swatch lg-relation" />只被 join 用</span>
       <span class="lg-item"><i class="lg-swatch lg-metric" />指标</span>
-      <span class="lg-hint">悬停看邻居 · 点指标看它的来路 · 点字段在下面定位</span>
+      <span class="lg-item"><i class="lg-swatch lg-rollup" />收紧后的汇总边</span>
+      <span class="lg-hint">悬停看邻居 · 点表名收起字段 · 点指标看它的来路 · 点字段在下面定位</span>
     </p>
   </div>
 </template>
@@ -356,11 +455,45 @@ function clip(text: string, n: number): string {
   opacity: 0.65;
 }
 
+.cluster-head {
+  cursor: pointer;
+}
+
+.cluster-hit {
+  fill: transparent;
+  stroke: none;
+  transition: fill var(--duration-fast) var(--ease-out);
+}
+
+.cluster-head:hover .cluster-hit {
+  fill: var(--surface-sunk);
+}
+
+.cluster-head:focus-visible {
+  outline: none;
+}
+
+.cluster-head:focus-visible .cluster-hit {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.cluster-caret {
+  fill: var(--ink-faint);
+  font-size: 9px;
+}
+
 .cluster-label {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
   fill: var(--ink-soft);
+  pointer-events: none;
+}
+
+.cluster-collapsed .cluster-label {
+  fill: var(--ink-faint);
 }
 
 .cluster-meta {
@@ -388,6 +521,13 @@ function clip(text: string, n: number): string {
 /* 字段→指标是主角 */
 .wire-field2metric {
   opacity: 0.62;
+}
+
+/* 收起后的汇总边：一条顶多条。实线比结构边显眼，但弱于真血缘 ——
+ * 它只说明「这张表喂这个指标」，不说明靠哪一列 */
+.wire-rollup {
+  opacity: 0.5;
+  stroke-dasharray: 7 4;
 }
 
 .wire-active {
@@ -474,6 +614,23 @@ function clip(text: string, n: number): string {
   opacity: 0.7;
 }
 
+/* 收起的字段簇：一颗矮节点，与数据集同色系但更淡，表明它是「占位」 */
+.node-group .node-box {
+  fill: var(--surface-sunk);
+  stroke: var(--line-strong);
+  stroke-dasharray: 4 3;
+}
+
+.node-group .node-title {
+  fill: var(--ink-soft);
+  font-weight: 500;
+}
+
+/* 数据集节点在它的簇收起时给个提示：留着 ▸ 的暗示 */
+.node-collapsed .node-box {
+  stroke-dasharray: 4 3;
+}
+
 /* ── 高亮 —— */
 .node-active .node-box {
   stroke: var(--ink);
@@ -534,6 +691,15 @@ function clip(text: string, n: number): string {
 .lg-metric {
   background: var(--accent);
   border-color: var(--accent);
+}
+
+.lg-rollup {
+  border: none;
+  background: none;
+  border-top: 1.5px dashed var(--line-strong);
+  border-radius: 0;
+  height: 0;
+  width: 14px;
 }
 
 .lg-hint {
