@@ -1,0 +1,619 @@
+# ============================================================================
+# 便利店语义模型 —— PosSkuDaily
+#
+# 配置台「模型」页 → 新建 → 新草稿 → 粘贴 → 体检 → 预览 → 发布。
+#
+# 这份模型覆盖便利店门店/区域/商品经营的日常问题：
+#   1. 今天各店卖了多少、毛利多少
+#   2. 华东大区本月卖得怎么样  ← 层级筛选：筛大区自动含其下城市与门店
+#   3. 鲜食卖了多少、报废多少  ← 品类层级 + 报废率
+#   4. 生鲜的库存周转          ← 库存是日快照，**不能跨天 SUM**
+#   5. 客单价、连带率          ← 票级指标，**不可加**
+#
+# ── 建模约束（写下来是给后面改模型的人看）─────────────────────────
+#
+# A. 销售流水只到「一行一个 SKU」，没有订单头。
+#    客单价 = 净销售额 / 交易单数。这两个都不可加：
+#    * 净销售额按门店 × 日期求和是对的（同一小票的不同行不重复）
+#    * 交易单数 CANNOT 跨维度相加 —— 同一张小票若含鲜食与饮品，
+#      按品类分组后两张子组都含这张票，再相加会重复计票
+#    所以客单价只在「不按品类分组、只按门店/时间」时可算。
+#    模型里把交易单数声明为 additive: false，让编译器在跨粒度合并时拒绝它。
+#
+# B. 库存是**日快照**，一天的库存 = 那天 on_hand_qty 之和。
+#    跨天求和没有业务含义（同一个商品会重复计）。
+#    正确写法：库存天数 = 某日库存 / 日均销量。
+#    模型里 on_hand_qty 用 SUM 聚合，但它是「某一天的库存」，
+#    分析时必须带 on_snap_date 筛选到单日。这一点写进字段描述，
+#    并在 README 里给出正确与错误的两种查法。
+#
+# C. 报废与销售是两件事，但都在日粒度上。
+#    报废率 = 报废金额 / (销售成本 + 报废金额)，分母避开销售额，
+#    因为报废的商品没有销售额。
+#
+# D. 组织与品类各有一棵层级树，都配了闭包表。
+#    这样在 Doris 这类不支持递归 CTE 的库上也能做层级筛选。
+# ============================================================================
+
+version: "0.3.0.dev0"
+
+name: cstore
+description: >
+  便利店经营语义模型。覆盖 POS 销售、日库存快照、门店订货三类事实，
+  组织树与商品品类树两个维度。门店以一线/二线城市为主，
+  鲜食是毛利与客流的核心。
+
+ai_context:
+  instructions: >-
+    这是便利店（一线/二线城市，直营与加盟混合）的经营分析模型。
+    回答经营问题时优先使用本模型的指标，不要直接写 SQL。
+    注意三点：库存是日快照，跨天求和会重复计数；
+    交易单数不可跨维度相加；鲜食的报废率显著高于常规商品。
+
+datasets:
+  # ──────────────────────────── 维度：组织 ────────────────────────────
+  #
+  # 组织单元是一棵树：加盟商 → 大区 → 城市 → 门店。
+  # 门店也在这棵树里（org_type = STORE），所以按组织筛门店时，
+  # 用 org_id + IN_SUBTREE 即可，不必另建门店维度表。
+  - name: org_units
+    source: cairn_cstore.dim_org_unit
+    primary_key: [org_id]
+    description: 组织树。门店、城市、大区、加盟商在同一棵树里
+    fields:
+      - name: org_id
+        expression: {sql: org_id}
+        datatype: String
+        description: 组织单元标识。层级筛选也落在这上面
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: OrgUnit}
+      - name: org_name
+        expression: {sql: org_name}
+        datatype: String
+        description: 组织单元名称
+      - name: org_type
+        expression: {sql: org_type}
+        datatype: String
+        description: FRANCHISEE / REGION / CITY / STORE
+      - name: parent_org_id
+        expression: {sql: parent_org_id}
+        datatype: String
+        description: 上级组织。根节点为空
+
+  # 门店维度。与组织树是两张表，因为门店有面积、店型、座位数等
+  # 组织树上没有的属性（坪效、座位周转都要用）
+  - name: stores
+    source: cairn_cstore.dim_store
+    primary_key: [store_id]
+    description: 门店维度。一楼一店
+    fields:
+      - name: store_id
+        expression: {sql: store_id}
+        datatype: String
+        description: 门店标识
+      - name: store_name
+        expression: {sql: store_name}
+        datatype: String
+      - name: org_id
+        expression: {sql: org_id}
+        datatype: String
+        description: 门店在组织树上的节点。层级筛选从这里上溯
+        nonportable_extensions:
+          # 挂 City 而不是 Store：门店节点在组织树上是叶子，
+          # 挂在叶子上「筛父概念自动含子类型」就不成立（lint 会提醒）。
+          # 门店归属到城市，于是「筛华东大区」能展开到它下面的城市与门店。
+          - vendor_name: cairn
+            data: {concept: City}
+      - name: format
+        expression: {sql: format}
+        datatype: String
+        description: 店型。STANDARD 标准店 / COMPACT 紧凑店 / TRANSIT 交通枢纽店
+      - name: floor_area
+        expression: {sql: floor_area}
+        datatype: Decimal
+        description: 营业面积（平方米）。坪效的分母
+      - name: seat_count
+        expression: {sql: seat_count}
+        datatype: Integer
+        description: 堂食座位数。鲜食与堂食占比有关
+      - name: is_24h
+        expression: {sql: is_24h}
+        datatype: Integer
+        description: 是否 24 小时营业
+      - name: city_tier
+        expression: {sql: city_tier}
+        datatype: String
+        description: CITY_TIER_1 一线 / CITY_TIER_2 二线
+      - name: open_date
+        expression: {sql: open_date}
+        datatype: Date
+        dimension: {is_time: true}
+        description: 开业日期
+      - name: close_date
+        expression: {sql: close_date}
+        datatype: Date
+        dimension: {is_time: true}
+        description: 闭店日期。为空表示在营
+
+  # ──────────────────────────── 维度：商品 ────────────────────────────
+  - name: products
+    source: cairn_cstore.dim_product
+    primary_key: [product_id]
+    description: 商品维度（SKU）
+    fields:
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: String
+      - name: product_name
+        expression: {sql: product_name}
+        datatype: String
+      - name: category_id
+        expression: {sql: category_id}
+        datatype: String
+        description: 所属品类。品类层级从这里展开
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: Category}
+      - name: brand
+        expression: {sql: brand}
+        datatype: String
+        description: 品牌。「自有」表示自有品牌
+      - name: supplier_id
+        expression: {sql: supplier_id}
+        datatype: String
+      - name: unit
+        expression: {sql: unit}
+        datatype: String
+        description: 计量单位（份 / 瓶 / 个）
+      - name: is_fresh
+        expression: {sql: is_fresh}
+        datatype: Integer
+        description: 是否鲜食
+      - name: shelf_life_hours
+        expression: {sql: shelf_life_hours}
+        datatype: Integer
+        description: 保质期（小时）。只有鲜食有
+      - name: is_own_brand
+        expression: {sql: is_own_brand}
+        datatype: Integer
+        description: 是否自有品牌。毛利与复购的关键变量
+      - name: launch_date
+        expression: {sql: launch_date}
+        datatype: Date
+        dimension: {is_time: true}
+
+  - name: categories
+    source: cairn_cstore.dim_category
+    primary_key: [category_id]
+    description: 品类树。大类 → 中类 → 小类
+    fields:
+      - name: category_id
+        expression: {sql: category_id}
+        datatype: String
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {concept: Category}
+      - name: category_name
+        expression: {sql: category_name}
+        datatype: String
+      - name: parent_id
+        expression: {sql: parent_id}
+        datatype: String
+        description: 父品类
+      - name: level
+        expression: {sql: level}
+        datatype: Integer
+        description: 层级。1 大类 / 2 中类
+      - name: is_fresh
+        expression: {sql: is_fresh}
+        datatype: Integer
+
+  # ──────────────────────────── 事实：销售 ────────────────────────────
+  #
+  # 一行 = 一个 SKU 的一次销售。没有订单头，交易单数要从 transaction_no
+  # 去重计数得出 —— 这也是它不可加的原因。
+  - name: sales
+    source: cairn_cstore.fact_sales_line
+    primary_key: [line_id]
+    description: POS 销售明细。一行一个 SKU
+    fields:
+      - name: line_id
+        expression: {sql: line_id}
+        datatype: Integer
+      - name: biz_date
+        expression: {sql: biz_date}
+        datatype: Date
+        dimension: {is_time: true}
+        description: 营业日期（不是自然日 —— 24 小时店跨零点的那部分算前一天）
+      - name: store_id
+        expression: {sql: store_id}
+        datatype: String
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: String
+      - name: transaction_no
+        expression: {sql: transaction_no}
+        datatype: String
+        description: 小票号。同一张票可能有多行
+      - name: line_time
+        expression: {sql: line_time}
+        datatype: TIMESTAMP
+        dimension: {is_time: true}
+        description: 售出时刻。鲜食按时段（早餐/午餐/晚间）分析靠它
+      - name: member_id
+        expression: {sql: member_id}
+        datatype: Integer
+        description: 会员标识。为空表示非会员
+      - name: qty
+        expression: {sql: qty}
+        datatype: Decimal
+        description: 数量
+      - name: gross_amount
+        expression: {sql: gross_amount}
+        datatype: Decimal
+        description: 含税原价金额（未扣折扣）
+      - name: discount_amount
+        expression: {sql: discount_amount}
+        datatype: Decimal
+        description: 折扣金额
+      - name: net_amount
+        expression: {sql: net_amount}
+        datatype: Decimal
+        description: 实收金额
+      - name: cost_amount
+        expression: {sql: cost_amount}
+        datatype: Decimal
+        description: 成本金额（移动加权）
+      - name: is_return
+        expression: {sql: is_return}
+        datatype: Integer
+        description: 是否退货行。金额为负
+    metrics:
+      - name: net_sales
+        expression: {sql: SUM(net_amount)}
+        datatype: Decimal
+        description: 净销售额（实收）。按明细行求和
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: gross_sales
+        expression: {sql: SUM(gross_amount)}
+        datatype: Decimal
+        description: 原价销售额（未扣折扣）
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: discount_total
+        expression: {sql: SUM(discount_amount)}
+        datatype: Decimal
+        description: 折扣总额。折扣率 = 折扣总额 / 原价销售额
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: cogs
+        expression: {sql: SUM(cost_amount)}
+        datatype: Decimal
+        description: 销货成本。毛利 = 净销售额 - 销货成本
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: gross_profit
+        expression: {sql: SUM(net_amount - cost_amount)}
+        datatype: Decimal
+        description: 毛利额
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: units_sold
+        expression: {sql: SUM(qty)}
+        datatype: Decimal
+        description: 销售件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: line_count
+        expression: {sql: COUNT(1)}
+        datatype: Integer
+        description: 销售行数。不是单数 —— 一单可能多行
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      # ⚠ 不可加：同一张小票若含多个品类，按品类分组后各子组都含这张票。
+      # 子组单数相加 > 真实单数。只在「不按商品维度分组」时可用。
+      - name: basket_count
+        expression: {sql: COUNT(DISTINCT transaction_no)}
+        datatype: Integer
+        description: 交易单数（小票数）。不可跨维度相加 —— 按品类分组后各子组会重复计票
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: false}
+
+      - name: member_units
+        expression: {sql: SUM(qty)}
+        datatype: Decimal
+        description: 会员购买件数。会员销售占比 = 会员件数 / 总件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+  # ──────────────────────────── 事实：库存 ────────────────────────────
+  #
+  # 一天一张快照。跨天 SUM 会重复计数 —— 这是便利店报表最常见的错误。
+  - name: inventory
+    source: cairn_cstore.fact_inventory_daily
+    primary_key: [snap_date, store_id, product_id]
+    description: 日库存快照。一行 = 一天一店一 SKU
+    fields:
+      - name: snap_date
+        expression: {sql: snap_date}
+        datatype: Date
+        dimension: {is_time: true}
+        description: 快照日期。库存分析必须**筛到单日**，不能跨天求和
+      - name: store_id
+        expression: {sql: store_id}
+        datatype: String
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: String
+      - name: on_hand_qty
+        expression: {sql: on_hand_qty}
+        datatype: Decimal
+        description: 日终在库数量
+      - name: in_qty
+        expression: {sql: in_qty}
+        datatype: Decimal
+        description: 当日到货数量
+      - name: waste_qty
+        expression: {sql: waste_qty}
+        datatype: Decimal
+        description: 当日报废数量（鲜食过期）
+      - name: waste_amount
+        expression: {sql: waste_amount}
+        datatype: Decimal
+        description: 当日报废金额（按成本价）
+    metrics:
+      - name: on_hand_units
+        expression: {sql: SUM(on_hand_qty)}
+        datatype: Decimal
+        description: 在库件数。**某一天**的库存，必须配 snap_date 筛选
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: waste_units
+        expression: {sql: SUM(waste_qty)}
+        datatype: Decimal
+        description: 报废件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: waste_cost
+        expression: {sql: SUM(waste_amount)}
+        datatype: Decimal
+        description: 报废成本。报废率的分母之一
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: stock_in_units
+        expression: {sql: SUM(in_qty)}
+        datatype: Decimal
+        description: 入库到货件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+  # ──────────────────────────── 事实：订货 ────────────────────────────
+  - name: orders
+    source: cairn_cstore.fact_order_daily
+    primary_key: [order_date, store_id, product_id]
+    description: 门店订货。一行 = 一天一店一 SKU
+    fields:
+      - name: order_date
+        expression: {sql: order_date}
+        datatype: Date
+        dimension: {is_time: true}
+      - name: store_id
+        expression: {sql: store_id}
+        datatype: String
+      - name: product_id
+        expression: {sql: product_id}
+        datatype: String
+      - name: order_qty
+        expression: {sql: order_qty}
+        datatype: Decimal
+        description: 订货数量
+      - name: received_qty
+        expression: {sql: received_qty}
+        datatype: Decimal
+        description: 实收数量。到货率 = 实收 / 订货
+      - name: arrive_date
+        expression: {sql: arrive_date}
+        datatype: Date
+        dimension: {is_time: true}
+    metrics:
+      - name: order_units
+        expression: {sql: SUM(order_qty)}
+        datatype: Decimal
+        description: 订货件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: received_units
+        expression: {sql: SUM(received_qty)}
+        datatype: Decimal
+        description: 实收件数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+# ──────────────────────────── 模型级指标 ────────────────────────────
+#
+# 这些指标跨表，或需要把两张表的数放一起算，所以放在模型级。
+# 注意：跨事实表的指标（如「库存周转」）不能在行级安全地合并 ——
+# Cairn 会用分治聚合或直接拒绝，不会给你一个错误数字。
+metrics:
+  - name: avg_ticket
+    expression: {sql: SUM(sales.net_amount) / COUNT(DISTINCT sales.transaction_no)}
+    datatype: Decimal
+    description: 客单价。只在按门店/时间分组时正确，按品类分组会偏高
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+  - name: units_per_ticket
+    expression: {sql: SUM(sales.qty) / COUNT(DISTINCT sales.transaction_no)}
+    datatype: Decimal
+    description: 连带率（每单件数）
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+  - name: gross_margin_rate
+    expression: {sql: SUM(sales.net_amount - sales.cost_amount) / SUM(sales.net_amount)}
+    datatype: Decimal
+    description: 毛利率。分子分母都按明细行求和，跨粒度合并前要各自重算
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+  - name: discount_rate
+    expression: {sql: SUM(sales.discount_amount) / SUM(sales.gross_amount)}
+    datatype: Decimal
+    description: 折扣率
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+  # 报废率的分母是「销货成本 + 报废成本」，不是销售额 ——
+  # 报废的商品没有销售额，用销售额做分母会让报废率虚低。
+  - name: waste_rate
+    expression:
+      {sql: SUM(inventory.waste_amount) / (SUM(sales.cost_amount) + SUM(inventory.waste_amount))}
+    datatype: Decimal
+    description: 报废率。分母是销货成本加报废成本
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+# ──────────────────────────── 关系 ────────────────────────────
+#
+# from 是「多」的一侧，to 是「一」的一侧。每条都必须声明基数 ——
+# 不声明的边，依赖它的查询会被拒绝（ADR-0003）。
+#
+# 两棵层级树各用一条自关联表达（同一个 dataset 里父子相连），
+# 并配闭包表。层级筛选走闭包表，不依赖方言的递归能力。
+relationships:
+  # ── 销售 → 门店 ──
+  - name: sales_to_store
+    from: sales
+    to: stores
+    from_columns: [store_id]
+    to_columns: [store_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: 一家门店有多行销售
+
+  # ── 销售 → 商品 ──
+  - name: sales_to_product
+    from: sales
+    to: products
+    from_columns: [product_id]
+    to_columns: [product_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: 一个 SKU 有多行销售
+
+  # ── 库存 → 门店 / 商品 ──
+  - name: inventory_to_store
+    from: inventory
+    to: stores
+    from_columns: [store_id]
+    to_columns: [store_id]
+    cardinality: MANY_TO_ONE
+
+  - name: inventory_to_product
+    from: inventory
+    to: products
+    from_columns: [product_id]
+    to_columns: [product_id]
+    cardinality: MANY_TO_ONE
+
+  # ── 订货 → 门店 / 商品 ──
+  - name: orders_to_store
+    from: orders
+    to: stores
+    from_columns: [store_id]
+    to_columns: [store_id]
+    cardinality: MANY_TO_ONE
+
+  - name: orders_to_product
+    from: orders
+    to: products
+    from_columns: [product_id]
+    to_columns: [product_id]
+    cardinality: MANY_TO_ONE
+
+  # ── 商品 → 品类 ──
+  - name: product_to_category
+    from: products
+    to: categories
+    from_columns: [category_id]
+    to_columns: [category_id]
+    cardinality: MANY_TO_ONE
+    ai_context:
+      notes: 一个品类下有多个 SKU
+
+  # ── 门店 → 组织 ──
+  - name: store_to_org
+    from: stores
+    to: org_units
+    from_columns: [org_id]
+    to_columns: [org_id]
+    cardinality: MANY_TO_ONE
+
+  # ── 组织树的父子边（自关联），带闭包表 ──
+  #
+  # 层级筛选（IN_SUBTREE）就作用在这条边上：
+  # 筛一个 org_id，自动展开成它下面所有节点。
+  # parent_org_id 是子指向父，所以 from=子、to=父，多对一。
+  - name: org_parent
+    from: org_units
+    to: org_units
+    from_columns: [parent_org_id]
+    to_columns: [org_id]
+    cardinality: MANY_TO_ONE
+    nonportable_extensions:
+      - vendor_name: cairn
+        data:
+          hierarchy: OrgUnit
+          closure:
+            table: cairn_cstore.dim_org_unit_closure
+            ancestor: ancestor_id
+            descendant: descendant_id
+
+  # ── 品类树的父子边（自关联），带闭包表 ──
+  - name: category_parent
+    from: categories
+    to: categories
+    from_columns: [parent_id]
+    to_columns: [category_id]
+    cardinality: MANY_TO_ONE
+    nonportable_extensions:
+      - vendor_name: cairn
+        data:
+          hierarchy: Category
+          closure:
+            table: cairn_cstore.dim_category_closure
+            ancestor: ancestor_id
+            descendant: descendant_id

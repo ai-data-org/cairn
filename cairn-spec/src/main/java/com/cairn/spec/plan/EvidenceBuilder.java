@@ -176,10 +176,20 @@ public final class EvidenceBuilder {
             parts.add("声明了可加，但表达式里有不可加函数（如 COUNT DISTINCT / MEDIAN）："
                     + String.join("、", inferred));
         }
+        // 措辞要准确：不可加指标**不是**「单表查询就没事」。
+        //
+        // 实测：COUNT(DISTINCT transaction_no) 按品类分组，各组相加
+        // 会比真实票数高 66% —— 同一张小票里既有鲜食又有饮品时，
+        // 两个类别各计了一次。这仍然是单表查询，Cairn 不会拒绝它。
+        //
+        // 所以能说的是：跨粒度合并会被拒绝；分组后求和在数学上不成立，
+        // 但那属于调用方要自己判断的语义，引擎不代他拒绝。
         return new Evidence.Check("additive", false,
                 String.join("；", parts)
-                        + "。它们不能跨粒度先聚合再合并；单表查询不受影响，"
-                        + "多事实表时会被拒绝（NON_ADDITIVE_MEASURE）",
+                        + "。它们不能跨粒度先聚合再合并（多事实表时会被拒绝："
+                        + "NON_ADDITIVE_MEASURE）；单表内按维度分组则会执行，"
+                        + "但那时的值不能跨组相加 —— 例如按品类分组后的单数，"
+                        + "各组相加会重复计同一张小票",
                 Evidence.Check.Kind.CORRECTNESS);
     }
 

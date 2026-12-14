@@ -4,6 +4,7 @@ import com.cairn.spec.ir.Filter;
 import com.cairn.spec.ir.HierarchyBinding;
 import com.cairn.spec.ir.MetricQuery;
 import com.cairn.spec.ir.TimeGrain;
+import com.cairn.spec.model.ExpressionInspector;
 import com.cairn.spec.model.Field;
 import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.Plan;
@@ -462,7 +463,24 @@ public final class SqlRenderer {
                                         TimeGrain grain) {
         String expr = metric.expression();
         if (metric.dataset() == null) {
-            return expr;
+            // 跨表的模型级指标（表达式里引用了两张以上 dataset）。
+            //
+            // 这类指标在 Ossie 里写成 `sales.net_amount / inventory.waste_amount` ——
+            // 前缀是 **dataset 名**，不是 SQL 里的表名。原样渲染出去会得到
+            // `sales.net_amount`，而 FROM 里的表别名叫 t1 —— 真库报
+            // Unknown column，且错误指向一个完全不存在的「sales」表。
+            //
+            // 所以要把每个出现过的 dataset 前缀换成它自己的别名。
+            // 只替换 `dataset.` 这种带点的形态，避免把同名的列名也改掉。
+            String out = expr;
+            for (String ds : model.datasets().keySet()) {
+                if (!ExpressionInspector.referencedDatasets(expr, java.util.Set.of(ds)).isEmpty()) {
+                    out = out.replaceAll(
+                            "(?<![\\w.])" + java.util.regex.Pattern.quote(ds) + "\\.",
+                            java.util.regex.Matcher.quoteReplacement(dialect.quote(aliases.of(ds)) + "."));
+                }
+            }
+            return out;
         }
         String alias = aliases.of(metric.dataset());
         var ds = model.dataset(metric.dataset()).orElse(null);
@@ -485,6 +503,29 @@ public final class SqlRenderer {
         }
 
         String out = expr;
+
+        // 模型级指标里的 `dataset.column` 前缀要换成本表的别名。
+        //
+        // Ossie 允许模型级指标（写在顶层 metrics:）用 `sales.net_amount`
+        // 这种**带 dataset 名前缀**的写法。那个前缀不是 SQL 表名，
+        // 而 FROM 里这张表的别名叫 t1 —— 原样渲染出去，真库会报
+        // `Unknown column 'sales.net_amount'`，错误还指向一张不存在的表。
+        //
+        // 必须在裸字段名替换**之前**做：否则 `net_amount` 会先被换成
+        // `t1.net_amount`，前缀 `sales.` 就孤零零留在前面，替换规则匹配不上了。
+        // 一次替换 `dataset.column` 整个形态，而不是只换前缀 ——
+        // 只换前缀的话，后面的裸名替换会看到 `t1.net_amount`，
+        // 而它的 lookbehind 禁止前面是标识符字符，就匹配不上了，
+        // 结果留下 `t1.net_amount`（列名没引号）。
+        if (!isSimpleIdentifier(expr)) {
+            for (String n : names) {
+                out = out.replaceAll(
+                        "(?<![\\w.\"`])" + java.util.regex.Pattern.quote(metric.dataset() + "." + n)
+                                + "(?![\\w\"`])",
+                        java.util.regex.Matcher.quoteReplacement(
+                                dialect.quote(alias) + "." + dialect.quote(n)));
+            }
+        }
 
         // 窗口子句里的时间列要套上与 GROUP BY 相同的截断，否则引用的是未分组的原始列。
         // **必须在别名替换之前做**：之后列名已变成 t1.d，再按裸列名找就找不到了，

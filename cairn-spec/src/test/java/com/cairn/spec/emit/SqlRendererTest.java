@@ -441,4 +441,91 @@ class SqlRendererTest {
             assertThat(rendered.params()).hasSize(2);
         }
     }
+
+    /**
+     * 模型级指标（写在顶层 {@code metrics:}）里的 {@code dataset.column} 前缀。
+     *
+     * <p>Ossie 允许这种写法，而那个前缀**不是 SQL 表名** —— 渲染后的
+     * FROM 里这张表的别名叫 t1。原样输出会让真库报
+     * {@code Unknown column 'sales.net_amount'}，错误还指向一张不存在的表。
+     *
+     * <p>实测发现的两种表现，两个都得测到：
+     * <ul>
+     *   <li>只换前缀 → 后面留下没引号的 {@code t1.net_amount}</li>
+     *   <li>完全不换 → 留下 {@code sales.net_amount}</li>
+     * </ul>
+     */
+    @Nested
+    @DisplayName("模型级指标的 dataset 前缀")
+    class ModelScopedMetrics {
+
+        private static final String MODEL = """
+                version: "0.3.0.dev0"
+                name: scoped
+                datasets:
+                  - name: sales
+                    source: dw.sales
+                    primary_key: [line_id]
+                    fields:
+                      - name: line_id
+                        expression: {sql: line_id}
+                      - name: net_amount
+                        expression: {sql: net_amount}
+                        datatype: Decimal
+                      - name: tx_no
+                        expression: {sql: tx_no}
+                        datatype: String
+                  - name: stores
+                    source: dw.stores
+                    primary_key: [store_id]
+                    fields:
+                      - name: store_id
+                        expression: {sql: store_id}
+                      - name: store_name
+                        expression: {sql: store_name}
+                        datatype: String
+                metrics:
+                  - name: avg_ticket
+                    expression: {sql: SUM(sales.net_amount) / COUNT(DISTINCT sales.tx_no)}
+                    datatype: Decimal
+                relationships: []
+                """;
+
+        private static String renderSql(MetricQuery q) {
+            SemanticModel m;
+            try {
+                m = OssieLoader.load(new ByteArrayInputStream(
+                        MODEL.getBytes(StandardCharsets.UTF_8)), "<scoped>");
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+            var planned = (com.cairn.spec.plan.PlanningResult.Planned) Planner.plan(m, q);
+            return SqlRenderer.render(m, q, planned.plan(), SqlDialect.MYSQL).sql();
+        }
+
+        @Test
+        @DisplayName("前缀被换成本表别名，不留裸 dataset 名")
+        void datasetPrefixBecomesAlias() {
+            String sql = renderSql(MetricQuery.of("avg_ticket"));
+
+            assertThat(sql)
+                    .as("不该出现 sales. 这种表名前缀:" + sql)
+                    .doesNotContain("sales.net_amount")
+                    .doesNotContain("sales.tx_no");
+            assertThat(sql).contains("SUM(`t1`.`net_amount`)");
+            assertThat(sql)
+                    .as("列名必须带引号 —— 只换前缀会留下 t1.net_amount:" + sql)
+                    .contains("COUNT(DISTINCT `t1`.`tx_no`)");
+        }
+
+        @Test
+        @DisplayName("没带 dataset 前缀的裸字段名也能认出")
+        void bareFieldStillQualified() {
+            String sql = renderSql(MetricQuery.of("avg_ticket"));
+            assertThat(sql)
+                    .as("反引号必须成对出现，不能有 `t1.net_amount 这种半截形态:" + sql)
+                    .doesNotContain("`t1.net_amount")
+                    .doesNotContain("`t1.tx_no");
+        }
+    }
 }

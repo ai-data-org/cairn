@@ -1,0 +1,72 @@
+# ============================================================================
+# 便利店本体 —— 业务概念与层级
+#
+# 本体只回答一件事：**哪些概念是哪些概念的父概念**。
+# 它不生成 SQL，但会让「筛父概念自动含子概念」成立 —— 这是便利店
+# 最常出错的地方：区域经理说「看华东大区」，分析师手写 IN 漏了一个城市。
+#
+# 配置台「本体」页 → 新建 → 粘贴 → 保存 → 发布。
+# ============================================================================
+
+name: cstore_ontology
+description: 便利店经营的概念层级。组织树与品类树是两条主要分析轴
+
+ontology:
+  # ── 组织：加盟商 → 大区 → 城市 → 门店 ──
+  #
+  # 层级筛选（IN_SUBTREE）作用在 org_id 上，展开成整棵子树。
+  # 这里声明的是**业务概念**，具体哪张表的哪一列挂在概念上，
+  # 在语义模型里用 nonportable_extensions.concept 声明。
+  - concept: OrgUnit
+    type: EntityType
+    description: 组织单元。门店、城市、大区、加盟商处在同一棵树里
+  - concept: Franchisee
+    type: EntityType
+    extends: [OrgUnit]
+    description: 加盟商。层级最顶端
+  - concept: Region
+    type: EntityType
+    extends: [Franchisee]
+    description: 大区。区域经理的管理范围
+  - concept: City
+    type: EntityType
+    extends: [Region]
+    description: 城市。一线或二线
+  - concept: Store
+    type: EntityType
+    extends: [City]
+    description: 门店。经营分析的基本单元
+
+  # ── 品类：大类 → 中类 → 小类 ──
+  - concept: Category
+    type: EntityType
+    description: 品类。商品分析的主要维度
+  - concept: FreshCategory
+    type: EntityType
+    extends: [Category]
+    description: 鲜食。高毛利、高报废、强时效，需要单独看
+  - concept: BeverageCategory
+    type: EntityType
+    extends: [Category]
+    description: 饮品
+  - concept: SnackCategory
+    type: EntityType
+    extends: [Category]
+    description: 零食
+  - concept: DailyCategory
+    type: EntityType
+    extends: [Category]
+    description: 日用品
+
+  # ── 商品 ──
+  - concept: Product
+    type: EntityType
+    description: 商品（SKU）
+  - concept: FreshProduct
+    type: EntityType
+    extends: [Product]
+    description: 鲜食商品。效期短、需要按日配
+  - concept: RegularProduct
+    type: EntityType
+    extends: [Product]
+    description: 常温常规商品
