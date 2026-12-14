@@ -25,7 +25,7 @@ if [[ ! -f "$CP_FILE" || ! -d "$CLASSES" ]]; then
     -Dmdep.outputFile=target/cp.txt >&2
 fi
 
-# serve 走 runtime 模块（需要 HttpServer 与 Jackson）
+# serve 走 web 模块（Spring Boot + Jackson）
 if [[ "${1:-}" == "serve" ]]; then
   RT_CP_FILE="cairn-app-web/target/cp.txt"
   RT_CLASSES="cairn-app-web/target/classes"

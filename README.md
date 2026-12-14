@@ -300,6 +300,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0026](docs/decisions/0026-datasource-registry.md) —— 数据源注册，密码不落库
 - [ADR 0027](docs/decisions/0027-scale-search-try-paging.md) —— 规模化：跨模型搜索、试查、服务端分页
 - [ADR 0028](docs/decisions/0028-governance-m8.md) —— 治理：确定性健康度、只在结论变化时通知、责任人、追加式评论
+- [ADR 0033](docs/decisions/0033-spring-boot-migration.md) —— 迁到 Spring Boot 4.1.0：模块三段式命名、配置台用适配器而非重写
 
 ## 本体层
 
