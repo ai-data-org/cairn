@@ -18,33 +18,33 @@ FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /build
 # 同上：先拷 pom，再拷源码。依赖层能复用。
 COPY pom.xml ./
-COPY cairn-spec/pom.xml cairn-spec/
-COPY cairn-exec/pom.xml cairn-exec/
-COPY cairn-ontology/pom.xml cairn-ontology/
-COPY cairn-runtime/pom.xml cairn-runtime/
-COPY cairn-mcp/pom.xml cairn-mcp/
+COPY cairn-common-spec/pom.xml cairn-common-spec/
+COPY cairn-common-exec/pom.xml cairn-common-exec/
+COPY cairn-common-ontology/pom.xml cairn-common-ontology/
+COPY cairn-app-web/pom.xml cairn-app-web/
+COPY cairn-app-mcp/pom.xml cairn-app-mcp/
 RUN mvn -B -q dependency:go-offline -DskipTests || true
 
-COPY cairn-spec/src cairn-spec/src
-COPY cairn-exec/src cairn-exec/src
-COPY cairn-ontology/src cairn-ontology/src
-COPY cairn-runtime/src cairn-runtime/src
-COPY cairn-mcp/src cairn-mcp/src
+COPY cairn-common-spec/src cairn-common-spec/src
+COPY cairn-common-exec/src cairn-common-exec/src
+COPY cairn-common-ontology/src cairn-common-ontology/src
+COPY cairn-app-web/src cairn-app-web/src
+COPY cairn-app-mcp/src cairn-app-mcp/src
 # bin/cairn 与 examples 也要进构建阶段 —— 运行阶段从它拷
 COPY bin bin
 COPY examples examples
 
 # 配置台的产物是 Maven 资源的一部分（打进 jar）
-COPY --from=console /build/dist cairn-runtime/src/main/resources/console
+COPY --from=console /build/dist cairn-app-web/src/main/resources/console
 
 # install 而不是 package：build-classpath 在**单模块**上跑时要能从
-# 本地仓库解析兄弟模块（cairn-exec / cairn-ontology）。
+# 本地仓库解析兄弟模块（cairn-common-exec / cairn-common-ontology）。
 # 只 package 的话它们不在仓库里，那一步会报「找不到构件」。
 #
 # 然后把依赖**拷成一个目录**，而不是记下 ~/.m2 里的绝对路径 ——
 # 后者在运行镜像里根本不存在（那里没有 .m2）。
 RUN mvn -B -q install -DskipTests \
- && mvn -B -q -pl cairn-runtime dependency:copy-dependencies \
+ && mvn -B -q -pl cairn-app-web dependency:copy-dependencies \
       -DoutputDirectory=/build/libs -DincludeScope=runtime \
  && ls /build/libs | wc -l
 
@@ -61,16 +61,16 @@ WORKDIR /app
 # bin/cairn 是启动脚本，它按相对路径找 target/classes 与 cp.txt。
 # 保持同样的目录结构，脚本就不用改。
 COPY --from=build /build/bin/cairn /app/bin/cairn
-COPY --from=build /build/cairn-runtime/target/classes /app/cairn-runtime/target/classes
-COPY --from=build /build/cairn-spec/target/classes /app/cairn-spec/target/classes
-COPY --from=build /build/cairn-exec/target/classes /app/cairn-exec/target/classes
-COPY --from=build /build/cairn-ontology/target/classes /app/cairn-ontology/target/classes
+COPY --from=build /build/cairn-app-web/target/classes /app/cairn-app-web/target/classes
+COPY --from=build /build/cairn-common-spec/target/classes /app/cairn-common-spec/target/classes
+COPY --from=build /build/cairn-common-exec/target/classes /app/cairn-common-exec/target/classes
+COPY --from=build /build/cairn-common-ontology/target/classes /app/cairn-common-ontology/target/classes
 
 # 依赖 jar 全部在 /app/libs。classpath 用通配符 —— Java 支持 `dir/*`，
 # 它会把目录下所有 jar 都加进去，省得逐条列举（新增依赖时不会漏）。
 COPY --from=build /build/libs /app/libs
-RUN printf '/app/libs/*' > /app/cairn-runtime/target/cp.txt \
- && printf '/app/libs/*' > /app/cairn-spec/target/cp.txt
+RUN printf '/app/libs/*' > /app/cairn-app-web/target/cp.txt \
+ && printf '/app/libs/*' > /app/cairn-common-spec/target/cp.txt
 COPY --from=build /build/examples /app/examples
 
 # 镜像里不跑 mvn：脚本发现 classes 与 cp.txt 都在就会直接 exec java。

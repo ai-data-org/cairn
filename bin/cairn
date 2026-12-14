@@ -16,39 +16,39 @@ else
   MVN_JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$JAVA" 2>/dev/null || echo "$JAVA")")")"
 fi
 
-CP_FILE="cairn-spec/target/cp.txt"
-CLASSES="cairn-spec/target/classes"
+CP_FILE="cairn-common-spec/target/cp.txt"
+CLASSES="cairn-common-spec/target/classes"
 
 if [[ ! -f "$CP_FILE" || ! -d "$CLASSES" ]]; then
   echo "首次运行,编译中…" >&2
-  JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-spec -am compile dependency:build-classpath \
+  JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-common-spec -am compile dependency:build-classpath \
     -Dmdep.outputFile=target/cp.txt >&2
 fi
 
 # serve 走 runtime 模块（需要 HttpServer 与 Jackson）
 if [[ "${1:-}" == "serve" ]]; then
-  RT_CP_FILE="cairn-runtime/target/cp.txt"
-  RT_CLASSES="cairn-runtime/target/classes"
+  RT_CP_FILE="cairn-app-web/target/cp.txt"
+  RT_CLASSES="cairn-app-web/target/classes"
   if [[ ! -f "$RT_CP_FILE" || ! -d "$RT_CLASSES" ]]; then
     echo "首次运行 serve,编译中…" >&2
-    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime -am install -DskipTests >&2
-    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-runtime \
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-app-web -am install -DskipTests >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-app-web \
       dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
   fi
   # exec 模块的类也要在 classpath 上 —— /query 用它
-  EXEC_CLASSES="cairn-exec/target/classes"
+  EXEC_CLASSES="cairn-common-exec/target/classes"
   exec "$JAVA" -cp "$RT_CLASSES:$EXEC_CLASSES:$CLASSES:$(cat "$RT_CP_FILE")" \
     com.cairn.runtime.Main "$@"
 fi
 
 # mcp 走 MCP 模块（stdio 协议）。stdout 是协议通道 —— 这里的提示全部走 stderr。
 if [[ "${1:-}" == "mcp" ]]; then
-  MCP_CP_FILE="cairn-mcp/target/cp.txt"
-  MCP_CLASSES="cairn-mcp/target/classes"
+  MCP_CP_FILE="cairn-app-mcp/target/cp.txt"
+  MCP_CLASSES="cairn-app-mcp/target/classes"
   if [[ ! -f "$MCP_CP_FILE" || ! -d "$MCP_CLASSES" ]]; then
     echo "首次运行 mcp,编译中…" >&2
-    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-mcp -am install -DskipTests >&2
-    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-mcp \
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-app-mcp -am install -DskipTests >&2
+    JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-app-mcp \
       dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
   fi
   # 剥掉 "mcp" 子命令，剩下的 --model/--store/--open 交给 Main

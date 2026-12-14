@@ -94,9 +94,9 @@ jobs:
               "CompositeKeyTest",
               "SelfJoinTest",
           ]
-          reports = glob.glob("cairn-exec/target/surefire-reports/TEST-*.xml")
+          reports = glob.glob("cairn-common-exec/target/surefire-reports/TEST-*.xml")
           if not reports:
-              print("::error::cairn-exec 没有测试报告，测试可能根本没跑")
+              print("::error::cairn-common-exec 没有测试报告，测试可能根本没跑")
               sys.exit(1)
 
           seen, bad = set(), []

@@ -2,7 +2,7 @@
 
 ## 差分测试需要真库
 
-`cairn-exec` 的差分测试跑真实数据库，不用 H2 —— 原因见
+`cairn-common-exec` 的差分测试跑真实数据库，不用 H2 —— 原因见
 [ADR-0005](decisions/0005-differential-testing-on-real-mysql.md)。
 
 ### MySQL
@@ -51,7 +51,7 @@ docker run -d --name cairn-pg -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgre
 ### 跳过行为
 
 连不上的库会**整组跳过**并打印原因，不会假装通过。两个库都没起时
-`cairn-exec` 一个测试都不跑，但会明确告诉你为什么。
+`cairn-common-exec` 一个测试都不跑，但会明确告诉你为什么。
 
 ## CI
 
@@ -69,5 +69,5 @@ Doris 不进 CI：集群要 `--privileged` 改内核参数、跑 8–15 分钟�
 
 ```bash
 ./bin/doris-up.sh
-mvn -pl cairn-exec test
+mvn -pl cairn-common-exec test
 ```

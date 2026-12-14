@@ -103,11 +103,11 @@ customers ──◄ orders ──◄ order_items
 └───────────────┬───────────────────┬───────────────────────┘
                 │                   │
 ┌───────────────▼───────────────────▼───────────────────────┐
-│  cairn-runtime    接口 / 权限 / 审计 / 缓存                  │
+│  cairn-app-web    接口 / 权限 / 审计 / 缓存                  │
 └───────────────────────────┬───────────────────────────────┘
                             │  MetricQuery
 ┌───────────────────────────▼───────────────────────────────┐
-│  cairn-spec        编译器（纯库，无框架）                     │
+│  cairn-common-spec        编译器（纯库，无框架）                     │
 │                                                           │
 │   Ossie 文档 ──► 校验 ──► 语义图 ──► 查询 IR ──► 物理计划     │
 │                                        │                  │
@@ -116,13 +116,13 @@ customers ──◄ orders ──◄ order_items
 └───────────────────────────┬───────────────────────────────┘
                             │ 语义图 + 约束
 ┌───────────────────────────▼───────────────────────────────┐
-│  cairn-ontology    子类型闭包 / 约束求值 / 派生关系           │
+│  cairn-common-ontology    子类型闭包 / 约束求值 / 派生关系           │
 └───────────────────────────────────────────────────────────┘
 ```
 
 ### 1.1 分层原则
 
-`cairn-spec` **不依赖 Spring**。它是一个纯函数库：
+`cairn-common-spec` **不依赖 Spring**。它是一个纯函数库：
 
 ```java
 SemanticModel model = OssieLoader.load(Path.of("sales.ossie.yaml"));
@@ -469,7 +469,7 @@ record QueryPlan(List<DatasetAccess> datasets, List<JoinEdge> joins, boolean agg
 ### 7.1 三层测试
 
 **① 单元测试**：join 基数乘法、闭包计算、表达式解析。
-覆盖目标是 `cairn-spec` 的行覆盖 80%+。
+覆盖目标是 `cairn-common-spec` 的行覆盖 80%+。
 
 **② 差分测试（differential test）** —— 核心手段：
 对每个测试模型，手写一份**正确的** SQL，让 Cairn 编译同一个查询，比较结果集。
@@ -550,7 +550,7 @@ Cairn 从零星经验里学习，但**不复用代码**：
 
 | 来源项目 | 学到的教训 | Cairn 如何体现 |
 |---|---|---|
-| chatdata-agent（自研问数） | DSL 作为权限检查点是对的；别名由语义层统一分配保证 SQL 可复现 | 保留这两个设计，写进 cairn-spec |
+| chatdata-agent（自研问数） | DSL 作为权限检查点是对的；别名由语义层统一分配保证 SQL 可复现 | 保留这两个设计，写进 cairn-common-spec |
 | chatdata-agent | `joins_json` 只有 join 类型、没有基数，BFS 最短路径 → fan trap 温床 | **这是 Cairn 要修的头号问题** |
 | guarddata-agent（数据质量） | 指标点的时间戳是业务时间不是采集时间 | 影响 `TimeRange` 的语义定义 |
 | guarddata-agent | 「判定」与「观测」要分离 | 影响 `constraintsOf` 与数据质量的分界 |

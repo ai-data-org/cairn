@@ -23,7 +23,7 @@ mysql -uroot -p < 02-seed.sql
 ./bin/cairn load examples/c-store/04-model.yaml
 
 # 端到端校验（需要 MySQL 驱动在 classpath 上）
-CP="cairn-spec/target/classes:$(cat cairn-runtime/target/cp.txt)"
+CP="cairn-common-spec/target/classes:$(cat cairn-app-web/target/cp.txt)"
 javac -cp "$CP" -d /tmp/cstore examples/c-store/VerifyModel.java
 java  -cp "$CP:/tmp/cstore" VerifyModel examples/c-store/04-model.yaml
 ```

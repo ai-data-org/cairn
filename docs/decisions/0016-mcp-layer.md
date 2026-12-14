@@ -5,7 +5,7 @@
 
 ## 背景
 
-设计文档第 5 节早就写了 MCP server 的工具集，`cairn-mcp` 的 pom 从 M0
+设计文档第 5 节早就写了 MCP server 的工具集，`cairn-app-mcp` 的 pom 从 M0
 就存在，但一直是空模块。现在实现它。
 
 实现时有三个地方的选择不显然，一旦选错，表现都是「看起来能用、实际在骗人」。
@@ -103,7 +103,7 @@ stdio 传输下 stdout 是 JSON-RPC 协议通道。**一行普通输出混进去
 MCP 有初始化握手、能力协商、会话管理、错误码约定。手写这些没有价值，
 而写错的表现是「客户端连上了但看不到工具」—— 没有协议层可观测性时极难排查。
 
-代价是引入 reactor 依赖（SDK 是响应式的），但只在 cairn-mcp 模块，
+代价是引入 reactor 依赖（SDK 是响应式的），但只在 cairn-app-mcp 模块，
 不影响 spec/runtime 的「无框架」定位。
 
 ### B. 在 stdout 里输出一行 "server started" 之类

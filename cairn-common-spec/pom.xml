@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>com.cairn</groupId>
+    <artifactId>cairn-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>cairn-common-spec</artifactId>
+  <name>Cairn :: Common :: Spec</name>
+  <description>Ossie 模型装载、语义图、查询编译、方言 SQL 生成。纯库，不依赖 Web 框架。</description>
+
+  <properties>
+    <!-- 覆盖率门禁，见根 pom 的 jacoco check 与 ADR-0001。按模块设定，理由见根 pom。 -->
+    <jacoco.line.coverage>0.70</jacoco.line.coverage>
+  </properties>
+
+  <dependencies>
+    <!--
+      只加 slf4j-api，不加实现。
+
+      这是一个库 —— 绑定 logback 会让嵌入方没得选。
+      它自己用 logback、用 log4j2、用 JUL 都该能正常工作，
+      只要运行时有一个 slf4j 绑定。
+    -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.dataformat</groupId>
+      <artifactId>jackson-dataformat-yaml</artifactId>
+    </dependency>
+    <!-- JSON Schema 校验：Ossie 自带 ossie-schema.json，用它比手写校验可靠 -->
+    <dependency>
+      <groupId>com.networknt</groupId>
+      <artifactId>json-schema-validator</artifactId>
+      <version>1.5.4</version>
+    </dependency>
+  </dependencies>
+</project>

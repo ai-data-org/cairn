@@ -8,7 +8,7 @@
 Ossie 的本体层有四个构造：`extends`（子类型）、`identify_by`（标识）、
 `requires`（约束）、`derived_by`（派生，含递归）。
 
-`cairn-ontology` 从 M0 起就是空模块 —— 只有 pom 和一个依赖声明。
+`cairn-common-ontology` 从 M0 起就是空模块 —— 只有 pom 和一个依赖声明。
 现在要真正实现它。
 
 ## 决策
@@ -56,7 +56,7 @@ Ossie 的本体层有四个构造：`extends`（子类型）、`identify_by`（�
 ## 实现范围
 
 ```
-cairn-ontology
+cairn-common-ontology
 ├── OssieOntology      解析 Ossie 本体文档（concept / extends / requires）
 ├── ConceptGraph       子类型图 + 传递闭包（含环检测）
 └── Ontology           对外接口：closureOf / constraintsOf

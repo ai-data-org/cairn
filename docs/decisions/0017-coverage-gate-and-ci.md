@@ -25,11 +25,11 @@
 
 | 模块 | 阈值 | 当前 | 理由 |
 |---|---|---|---|
-| cairn-ontology | 75% | 84% | 纯计算，图闭包，能穷举 |
-| cairn-spec | 70% | 77% | 编译内核 |
-| cairn-exec | 65% | 72% | 有 JDBC 与池化编排 |
-| cairn-runtime | 60% | 65% | 入口代码多（main、启动、HTTP 装配） |
-| cairn-mcp | 60% | 67% | 同上，且协议层一部分只能靠子进程测 |
+| cairn-common-ontology | 75% | 84% | 纯计算，图闭包，能穷举 |
+| cairn-common-spec | 70% | 77% | 编译内核 |
+| cairn-common-exec | 65% | 72% | 有 JDBC 与池化编排 |
+| cairn-app-web | 60% | 65% | 入口代码多（main、启动、HTTP 装配） |
+| cairn-app-mcp | 60% | 67% | 同上，且协议层一部分只能靠子进程测 |
 
 **为什么不是统一 80%：**
 

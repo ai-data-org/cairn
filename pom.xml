@@ -4,6 +4,25 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
+  <!--
+    Spring Boot parent 统一管理依赖版本与插件。
+
+    为什么挂 parent 而不是只 import BOM：
+    parent 还带了 spring-boot-maven-plugin 的默认配置（可执行 jar、
+    分层打包、main class 探测），以及 surefire/jacoco 的版本对齐。
+    只 import BOM 的话，这些都要自己再配一遍，而且容易与 Boot 期望的
+    插件版本对不上 —— 表现是「本地能跑、打包出来的 jar 起不来」。
+
+    版本与 chatdata-agent 保持一致（4.1.0 / Java 21），便于两边共用
+    运维经验与部署脚本。
+  -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.1.0</version>
+    <relativePath/>
+  </parent>
+
   <groupId>com.cairn</groupId>
   <artifactId>cairn-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
@@ -21,18 +40,31 @@
   </licenses>
 
   <modules>
-    <module>cairn-spec</module>
-    <module>cairn-exec</module>
-    <module>cairn-ontology</module>
-    <module>cairn-runtime</module>
-    <module>cairn-mcp</module>
+    <module>cairn-common-spec</module>
+    <module>cairn-common-exec</module>
+    <module>cairn-common-ontology</module>
+    <module>cairn-app-web</module>
+    <module>cairn-app-mcp</module>
   </modules>
 
   <properties>
     <java.version>21</java.version>
+    <spring-boot.version>4.1.0</spring-boot.version>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <jackson.version>2.18.2</jackson.version>
+    <!--
+      Jackson 2 的版本**由 Spring Boot 的 parent 管理**，这里不要写死。
+
+      Boot 4 同时带 Jackson 3（tools.jackson，给 Boot 自己的 web 层用）
+      与 Jackson 2（com.fasterxml.jackson，给还在用 2 的库用）。
+      两边对注解包的要求不同：Jackson 3.1.4 要 jackson-annotations >= 2.21，
+      而写死 2.18.2 会让它在启动时抛 NoClassDefFoundError: JsonSerializeAs ——
+      错误指向一个「不存在的类」，而真实原因是注解包版本太低。
+
+      Cairn 自己的代码用 Jackson 2（ObjectMapper / JsonNode），
+      所以这里只声明版本跟随 Boot，不指定具体值。
+    -->
+    <jackson.version>2.21.4</jackson.version>
     <slf4j.version>2.0.17</slf4j.version>
     <logback.version>1.5.34</logback.version>
     <junit.version>5.11.4</junit.version>
@@ -65,22 +97,27 @@
       </dependency>
       <dependency>
         <groupId>com.cairn</groupId>
-        <artifactId>cairn-spec</artifactId>
+        <artifactId>cairn-common-spec</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
         <groupId>com.cairn</groupId>
-        <artifactId>cairn-ontology</artifactId>
+        <artifactId>cairn-common-ontology</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
         <groupId>com.cairn</groupId>
-        <artifactId>cairn-runtime</artifactId>
+        <artifactId>cairn-app-web</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
         <groupId>com.cairn</groupId>
-        <artifactId>cairn-exec</artifactId>
+        <artifactId>cairn-common-exec</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.cairn</groupId>
+        <artifactId>cairn-app-mcp</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

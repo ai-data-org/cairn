@@ -66,10 +66,10 @@ mvn -q clean install -DskipTests
 # 配置台前端（只有改了前端才需要重跑）
 cd cairn-console && npm install && npm run build
 # 产物是 index-<hash>.js，不清空会累积旧文件并被打进 jar
-rm -rf ../cairn-runtime/src/main/resources/console
-mkdir -p ../cairn-runtime/src/main/resources/console
-cp -r dist/* ../cairn-runtime/src/main/resources/console/
-cd .. && mvn -q -pl cairn-runtime clean install -DskipTests
+rm -rf ../cairn-app-web/src/main/resources/console
+mkdir -p ../cairn-app-web/src/main/resources/console
+cp -r dist/* ../cairn-app-web/src/main/resources/console/
+cd .. && mvn -q -pl cairn-app-web clean install -DskipTests
 ```
 
 ---

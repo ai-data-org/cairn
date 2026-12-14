@@ -7,7 +7,7 @@
 ```bash
 mvn verify               # 全部测试 + 覆盖率门禁（提交前跑这个）
 mvn test                 # 只跑测试，不查覆盖率
-mvn -pl cairn-spec test  # 只测编译内核
+mvn -pl cairn-common-spec test  # 只测编译内核
 ```
 
 **`mvn test` 不会查覆盖率。** 门禁绑在 `verify` 阶段（ADR-0017），
@@ -18,7 +18,7 @@ mvn -pl cairn-spec test  # 只测编译内核
 
 ## 差分测试需要真库
 
-`cairn-exec` 的差分测试跑真库，本地没起库时会跳过（打印原因）。
+`cairn-common-exec` 的差分测试跑真库，本地没起库时会跳过（打印原因）。
 CI 里起 MySQL 与 PostgreSQL 的 service container，并且**检查它们没被跳过** ——
 「绿着什么都没验」是这里要防的事。详见 [docs/local-dev.md](docs/local-dev.md)。
 
@@ -28,7 +28,7 @@ CI 里起 MySQL 与 PostgreSQL 的 service container，并且**检查它们没�
 
 ADR-0001 承诺「证明不了就不给数字」。这个承诺只靠测试守护 ——
 一旦某次重构让一个拒绝悄悄变成「返回数字」，CI 必须立刻红。
-参考 `cairn-spec/src/test/java/com/cairn/spec/plan/PathCardinalityTest.java`。
+参考 `cairn-common-spec/src/test/java/com/cairn/spec/plan/PathCardinalityTest.java`。
 
 ## 代码风格
 

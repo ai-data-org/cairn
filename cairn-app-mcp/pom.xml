@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.cairn</groupId>
+    <artifactId>cairn-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>cairn-app-mcp</artifactId>
+  <name>Cairn :: App :: MCP</name>
+  <description>MCP server：list_metrics / describe_metric / get_dimensions / query_metrics / explain_rejection。</description>
+  <properties>
+    <!-- 覆盖率门禁，见根 pom 的 jacoco check 与 ADR-0001。按模块设定，理由见根 pom。 -->
+    <jacoco.line.coverage>0.60</jacoco.line.coverage>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.cairn</groupId>
+      <artifactId>cairn-app-web</artifactId>
+    </dependency>
+    <!--
+      官方 Java MCP SDK。
+
+      为什么用官方 SDK 而不是手写 JSON-RPC：协议有初始化握手、能力协商、
+      会话管理、错误码约定。手写这些没有价值，而写错的表现是
+      「Claude 连上了但看不到工具」—— 没有协议层的可观测性时极难排查。
+    -->
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp</artifactId>
+      <version>${mcp.sdk.version}</version>
+    </dependency>
+    <!--
+      Jackson 版的 JSON 映射与 schema 校验。SDK 把 JSON 实现做成了可插拔，
+      默认没有绑定任何实现 —— 不显式引入的话运行时报
+      "No McpJsonMapper found"，而那个错误发生在启动阶段，看不出是缺依赖。
+    -->
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp-json-jackson2</artifactId>
+      <version>${mcp.sdk.version}</version>
+    </dependency>
+    <!-- 日志实现。slf4j-api 由 cairn-app-web 传递过来 -->
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+    </dependency>
+  </dependencies>
+</project>

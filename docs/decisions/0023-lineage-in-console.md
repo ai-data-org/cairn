@@ -5,7 +5,7 @@
 
 ## 背景
 
-L3.1 把血缘做进了 `cairn-spec`（`Lineage`），但只从 MCP 暴露。
+L3.1 把血缘做进了 `cairn-common-spec`（`Lineage`），但只从 MCP 暴露。
 Web 配置台没有任何入口 —— 而在配置台里改模型的人，恰恰是最需要
 回答「改这一列会影响谁」的人。
 

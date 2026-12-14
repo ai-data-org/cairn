@@ -110,13 +110,33 @@ Cairn **这一版只做能证明对的那部分**（ADR-0013）：
 
 ```
 cairn/
-├── cairn-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
-│                      （纯库，无 Spring，可嵌入任何 JVM 服务）
-├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
-├── cairn-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
-└── cairn-mcp/         MCP server（stdio）：8 个工具，含 lineage / field_impact /
-                       join_paths；query_metrics 带回证据包
+├── cairn-common-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
+│                             （纯库，无 Spring，可嵌入任何 JVM 服务）
+├── cairn-common-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
+├── cairn-common-exec/        SQL 执行、连接池、差分测试。内核不依赖数据库驱动，
+│                             驱动只在这个模块里
+├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源
+└── cairn-app-mcp/            MCP server（stdio）：8 个工具，含 lineage / field_impact /
+                              join_paths；query_metrics 带回证据包
 ```
+
+**模块命名**：`common-*` 是可以被别的服务直接依赖的库，`app-*` 是应用入口。
+这条边界是硬的 —— `common-*` 不引 Spring Web，所以嵌进别人的 Spring 应用时
+不会带进第二个内嵌容器。
+
+**技术栈**（与 `chatdata-agent` 对齐）：
+
+| 组件 | 版本 |
+|------|------|
+| Java | 21 |
+| Spring Boot | 4.1.0（`spring-boot-starter-web`，MVC） |
+| Jackson | 2.21.4（跟随 Boot 管理） |
+| 测试 | JUnit 5 + AssertJ + JaCoCo |
+
+> 注意：Spring Boot 4 的 web 层用 Jackson 3（`tools.jackson`），而 Cairn 的
+> 代码用 Jackson 2。控制器因此返回**已序列化的字符串**而不是 `JsonNode` ——
+> 把 Jackson 2 的节点交给 Jackson 3 序列化，得到的是节点的类型元数据
+> （`{"containerNode":true,...}`），一个 200 响应而 body 完全不对。
 
 第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
 runtime、配置台与 MCP 已可用，本体只做子类型闭包。
@@ -377,9 +397,9 @@ export CAIRN_JDBC_DIALECT=mysql
 # 前端产物用内容哈希命名（index-abc123.js）。不清空就再拷贝，
 # 旧文件会一起留在 resources 里、被打进 jar —— 每次构建多一份。
 cd cairn-console && npm run build
-rm -rf ../cairn-runtime/src/main/resources/console
-mkdir -p ../cairn-runtime/src/main/resources/console
-cp -r dist/* ../cairn-runtime/src/main/resources/console/
+rm -rf ../cairn-app-web/src/main/resources/console
+mkdir -p ../cairn-app-web/src/main/resources/console
+cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
 ./bin/cairn serve --store --port 8080 --console-port 8081
 # 配置台 http://127.0.0.1:8081/console/models
