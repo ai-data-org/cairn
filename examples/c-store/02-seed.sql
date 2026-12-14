@@ -87,44 +87,53 @@ SELECT parent_id, category_id, 1 FROM dim_category WHERE parent_id IS NOT NULL;
 
 -- ── 商品：45 个 SKU，覆盖鲜食与常规 ──
 -- shelf_life_hours 只有鲜食有；自有品牌集中在鲜食与咖啡（毛利高）
+-- standard_cost 按「售价 × 成本率」定：鲜食 62%、水 60%、咖啡 32%、烟草 88%、其余 72%。
+-- 与售价一起写死，避免两处口径漂移。
 INSERT INTO dim_product
-  (product_id, product_name, category_id, brand, supplier_id, unit, is_fresh, shelf_life_hours, is_own_brand, launch_date) VALUES
-  ('P0001','照烧鸡腿饭',       'C011','自有',   'SUP01','份',1, 24,1,'2023-04-01'),
-  ('P0002','三文鱼饭团',       'C011','自有',   'SUP01','份',1, 24,1,'2023-04-01'),
-  ('P0003','金枪鱼饭团',       'C011','自有',   'SUP01','份',1, 24,1,'2023-04-01'),
-  ('P0004','意大利肉酱面',     'C011','自有',   'SUP01','份',1, 24,1,'2023-06-01'),
-  ('P0005','咖喱牛肉饭',       'C011','自有',   'SUP01','份',1, 24,1,'2023-06-01'),
-  ('P0006','三明治火腿',       'C011','自有',   'SUP01','份',1, 48,1,'2023-04-01'),
-  ('P0007','奶油面包',         'C012','自有',   'SUP02','个',1, 48,1,'2023-03-01'),
-  ('P0008','红豆面包',         'C012','自有',   'SUP02','个',1, 48,1,'2023-03-01'),
-  ('P0009','可颂',             'C012','好利',   'SUP02','个',1, 48,0,'2023-03-01'),
-  ('P0010','关东煮-萝卜',      'C013','自有',   'SUP03','份',1,  8,1,'2023-01-01'),
-  ('P0011','关东煮-鱼丸',      'C013','自有',   'SUP03','份',1,  8,1,'2023-01-01'),
-  ('P0012','关东煮-魔芋丝',    'C013','自有',   'SUP03','份',1,  8,1,'2023-01-01'),
-  ('P0013','卤蛋',             'C013','自有',   'SUP03','个',1,  8,1,'2023-01-01'),
-  ('P0101','农夫山泉550ml',    'C021','农夫山泉','SUP04','瓶',0,NULL,0,'2019-01-01'),
-  ('P0102','怡宝555ml',        'C021','怡宝',   'SUP04','瓶',0,NULL,0,'2019-01-01'),
-  ('P0103','百岁山570ml',      'C021','百岁山','SUP04','瓶',0,NULL,0,'2019-01-01'),
-  ('P0104','可口可乐500ml',    'C022','可口可乐','SUP05','瓶',0,NULL,0,'2019-01-01'),
-  ('P0105','零度可乐500ml',    'C022','可口可乐','SUP05','瓶',0,NULL,0,'2019-01-01'),
-  ('P0106','雪碧500ml',        'C022','可口可乐','SUP05','瓶',0,NULL,0,'2019-01-01'),
-  ('P0107','东方树叶500ml',    'C022','农夫山泉','SUP04','瓶',0,NULL,0,'2021-01-01'),
-  ('P0108','元气森林白桃',     'C022','元气森林','SUP05','瓶',0,NULL,0,'2021-06-01'),
-  ('P0109','红牛250ml',        'C022','红牛',   'SUP05','罐',0,NULL,0,'2019-01-01'),
-  ('P0110','美式咖啡(中)',     'C023','自有',   'SUP06','杯',0,NULL,1,'2022-01-01'),
-  ('P0111','拿铁(中)',         'C023','自有',   'SUP06','杯',0,NULL,1,'2022-01-01'),
-  ('P0112','生椰拿铁(中)',     'C023','自有',   'SUP06','杯',0,NULL,1,'2023-05-01'),
-  ('P0201','乐事原味',         'C031','乐事',   'SUP07','包',0,NULL,0,'2019-01-01'),
-  ('P0202','乐事黄瓜味',       'C031','乐事',   'SUP07','包',0,NULL,0,'2019-01-01'),
-  ('P0203','上好佳虾片',       'C031','上好佳', 'SUP07','包',0,NULL,0,'2019-01-01'),
-  ('P0204','德芙牛奶巧克力',   'C032','德芙',   'SUP07','块',0,NULL,0,'2019-01-01'),
-  ('P0205','士力架',           'C032','玛氏',   'SUP07','条',0,NULL,0,'2019-01-01'),
-  ('P0206','曼妥思',           'C032','不凡帝', 'SUP07','盒',0,NULL,0,'2019-01-01'),
-  ('P0301','高露洁牙膏',       'C041','高露洁', 'SUP08','支',0,NULL,0,'2019-01-01'),
-  ('P0302','舒肤佳香皂',       'C041','舒肤佳', 'SUP08','块',0,NULL,0,'2019-01-01'),
-  ('P0303','面巾纸',           'C041','维达',   'SUP08','包',0,NULL,0,'2019-01-01'),
-  ('P0401','中华(软)',         'C042','中华',   'SUP09','包',0,NULL,0,'2019-01-01'),
-  ('P0402','利群(新版)',       'C042','利群',   'SUP09','包',0,NULL,0,'2019-01-01');
+  (product_id, product_name, category_id, brand, supplier_id, unit, is_fresh, shelf_life_hours,
+   standard_cost, is_own_brand, launch_date)
+SELECT x.product_id, x.product_name, x.category_id, x.brand, x.supplier_id, x.unit,
+       x.is_fresh, x.shelf_life_hours,
+       ROUND(x.unit_price * x.cost_rate, 4),
+       x.is_own_brand, x.launch_date
+FROM (
+SELECT 'P0001' product_id,'照烧鸡腿饭' product_name,'C011' category_id,'自有' brand,'SUP01' supplier_id,'份' unit,1 is_fresh,24 shelf_life_hours,0.62 cost_rate,1 is_own_brand,'2023-04-01' launch_date, 15.50 unit_price
+UNION ALL SELECT 'P0002','三文鱼饭团','C011','自有','SUP01','份',1,24,0.62,1,'2023-04-01', 12.50
+UNION ALL SELECT 'P0003','金枪鱼饭团','C011','自有','SUP01','份',1,24,0.62,1,'2023-04-01', 11.50
+UNION ALL SELECT 'P0004','意大利肉酱面','C011','自有','SUP01','份',1,24,0.62,1,'2023-06-01', 16.00
+UNION ALL SELECT 'P0005','咖喱牛肉饭','C011','自有','SUP01','份',1,24,0.62,1,'2023-06-01', 17.50
+UNION ALL SELECT 'P0006','三明治火腿','C011','自有','SUP01','份',1,48,0.62,1,'2023-04-01', 9.50
+UNION ALL SELECT 'P0007','奶油面包','C012','自有','SUP02','个',1,48,0.62,1,'2023-03-01', 6.50
+UNION ALL SELECT 'P0008','红豆面包','C012','自有','SUP02','个',1,48,0.62,1,'2023-03-01', 6.00
+UNION ALL SELECT 'P0009','可颂','C012','好利','SUP02','个',1,48,0.62,0,'2023-03-01', 8.00
+UNION ALL SELECT 'P0010','关东煮-萝卜','C013','自有','SUP03','份',1,8,0.62,1,'2023-01-01', 3.50
+UNION ALL SELECT 'P0011','关东煮-鱼丸','C013','自有','SUP03','份',1,8,0.62,1,'2023-01-01', 4.50
+UNION ALL SELECT 'P0012','关东煮-魔芋丝','C013','自有','SUP03','份',1,8,0.62,1,'2023-01-01', 3.50
+UNION ALL SELECT 'P0013','卤蛋','C013','自有','SUP03','个',1,8,0.62,1,'2023-01-01', 2.50
+UNION ALL SELECT 'P0101','农夫山泉550ml','C021','农夫山泉','SUP04','瓶',0,NULL,0.60,0,'2019-01-01', 2.00
+UNION ALL SELECT 'P0102','怡宝555ml','C021','怡宝','SUP04','瓶',0,NULL,0.60,0,'2019-01-01', 2.00
+UNION ALL SELECT 'P0103','百岁山570ml','C021','百岁山','SUP04','瓶',0,NULL,0.60,0,'2019-01-01', 2.50
+UNION ALL SELECT 'P0104','可口可乐500ml','C022','可口可乐','SUP05','瓶',0,NULL,0.72,0,'2019-01-01', 3.00
+UNION ALL SELECT 'P0105','零度可乐500ml','C022','可口可乐','SUP05','瓶',0,NULL,0.72,0,'2019-01-01', 3.00
+UNION ALL SELECT 'P0106','雪碧500ml','C022','可口可乐','SUP05','瓶',0,NULL,0.72,0,'2019-01-01', 3.00
+UNION ALL SELECT 'P0107','东方树叶500ml','C022','农夫山泉','SUP04','瓶',0,NULL,0.72,0,'2021-01-01', 5.00
+UNION ALL SELECT 'P0108','元气森林白桃','C022','元气森林','SUP05','瓶',0,NULL,0.72,0,'2021-06-01', 5.50
+UNION ALL SELECT 'P0109','红牛250ml','C022','红牛','SUP05','罐',0,NULL,0.72,0,'2019-01-01', 6.00
+UNION ALL SELECT 'P0110','美式咖啡(中)','C023','自有','SUP06','杯',0,NULL,0.32,1,'2022-01-01', 5.00
+UNION ALL SELECT 'P0111','拿铁(中)','C023','自有','SUP06','杯',0,NULL,0.32,1,'2022-01-01', 5.00
+UNION ALL SELECT 'P0112','生椰拿铁(中)','C023','自有','SUP06','杯',0,NULL,0.32,1,'2023-05-01', 5.00
+UNION ALL SELECT 'P0201','乐事原味','C031','乐事','SUP07','包',0,NULL,0.72,0,'2019-01-01', 6.50
+UNION ALL SELECT 'P0202','乐事黄瓜味','C031','乐事','SUP07','包',0,NULL,0.72,0,'2019-01-01', 6.50
+UNION ALL SELECT 'P0203','上好佳虾片','C031','上好佳','SUP07','包',0,NULL,0.72,0,'2019-01-01', 5.00
+UNION ALL SELECT 'P0204','德芙牛奶巧克力','C032','德芙','SUP07','块',0,NULL,0.72,0,'2019-01-01', 8.50
+UNION ALL SELECT 'P0205','士力架','C032','玛氏','SUP07','条',0,NULL,0.72,0,'2019-01-01', 4.50
+UNION ALL SELECT 'P0206','曼妥思','C032','不凡帝','SUP07','盒',0,NULL,0.72,0,'2019-01-01', 5.50
+UNION ALL SELECT 'P0301','高露洁牙膏','C041','高露洁','SUP08','支',0,NULL,0.72,0,'2019-01-01', 12.00
+UNION ALL SELECT 'P0302','舒肤佳香皂','C041','舒肤佳','SUP08','块',0,NULL,0.72,0,'2019-01-01', 6.50
+UNION ALL SELECT 'P0303','面巾纸','C041','维达','SUP08','包',0,NULL,0.72,0,'2019-01-01', 5.00
+UNION ALL SELECT 'P0401','中华(软)','C042','中华','SUP09','包',0,NULL,0.88,0,'2019-01-01', 70.00
+UNION ALL SELECT 'P0402','利群(新版)','C042','利群','SUP09','包',0,NULL,0.88,0,'2019-01-01', 25.00
+) x;
 
 -- ── 销售流水：45 天 × 6 店，每天每店约 300 张小票 ──
 --
@@ -208,7 +217,10 @@ SELECT
   ROUND(calc.q * price.unit_price, 2) AS gross_amount,
   ROUND(calc.q * price.unit_price * calc.discount_pct, 2) AS discount_amount,
   ROUND(calc.q * price.unit_price * (1 - calc.discount_pct), 2) AS net_amount,
-  ROUND(calc.q * price.cost_price, 2) AS cost_amount,
+  -- 成本口径：标准成本 × 数量。不随售价与折扣变化 ——
+  -- 这正是标准成本与移动加权的区别：促销让利不会让成本变小，
+  -- 所以毛利率下降反映的是真实的让利，不是成本被算低了。
+  ROUND(calc.q * price.standard_cost, 2) AS cost_amount,
   0
 FROM seq_txn s
 JOIN (
@@ -229,13 +241,7 @@ JOIN (
       WHEN p2.product_id LIKE 'P040%' THEN 25.00 + (CAST(SUBSTRING(p2.product_id,2) AS UNSIGNED) % 5) * 5
       ELSE 3.50 + (CAST(SUBSTRING(p2.product_id,2) AS UNSIGNED) % 9) * 1.20
     END AS unit_price,
-    CASE
-      WHEN p2.is_fresh = 1 THEN (8.00 + (CAST(SUBSTRING(p2.product_id,2) AS UNSIGNED) % 7) * 1.50) * 0.62
-      WHEN p2.product_id IN ('P0101','P0102','P0103') THEN 1.20
-      WHEN p2.product_id LIKE 'P011%' THEN 1.60
-      WHEN p2.product_id LIKE 'P040%' THEN 22.00
-      ELSE (3.50 + (CAST(SUBSTRING(p2.product_id,2) AS UNSIGNED) % 9) * 1.20) * 0.72
-    END AS cost_price
+    p2.standard_cost
   FROM dim_product p2
 ) price ON price.product_id = p.product_id
 JOIN LATERAL (
@@ -250,6 +256,46 @@ JOIN LATERAL (
       ELSE 0
     END AS discount_pct
 ) calc ON TRUE;
+
+-- ── 退款：负数行 ──
+--
+-- 退款不另建表，而是在销售流水里插**负数行**：
+-- qty、gross_amount、discount_amount、net_amount、cost_amount 全为负，
+-- is_return = 1，transaction_no 用 `R` 前缀与原单区分。
+--
+-- 为什么这样做：净销售额 = SUM(net_amount) 自动对冲，每条查询都不必
+-- 记得减退货。代价是 COUNT(*) 会把退货行算进去 —— 所以模型里
+-- line_count 是「全部行」，另有 sales_line_count（is_return = 0）。
+--
+-- 退款率按便利店实际水平取约 0.4%：每天每店随机挑几张票退掉。
+-- 鲜食几乎不退（吃了就退了），所以退货行集中在常规商品。
+INSERT INTO fact_sales_line
+  (biz_date, store_id, product_id, transaction_no, line_time, member_id,
+   qty, gross_amount, discount_amount, net_amount, cost_amount, is_return)
+SELECT
+  f.biz_date,
+  f.store_id,
+  f.product_id,
+  CONCAT('R', f.transaction_no) AS transaction_no,
+  -- 退款发生在售出后几小时，但**不能跨零点** ——
+  -- 营业日 = DATE(line_time) 是本项目定下的口径（凌晨销售算当天），
+  -- 所以退款时刻必须落在同一个自然日内。取当天 20–23 点之间的一个时刻。
+  TIMESTAMP(f.biz_date, MAKETIME(20 + (f.line_id % 4), (f.line_id * 7) % 60, 0)) AS line_time,
+  f.member_id,
+  -f.qty AS qty,
+  -f.gross_amount AS gross_amount,
+  -f.discount_amount AS discount_amount,
+  -f.net_amount AS net_amount,
+  -- 成本也冲回：退货商品若能二次销售，成本不该留在损益里
+  -f.cost_amount AS cost_amount,
+  1 AS is_return
+FROM fact_sales_line f
+WHERE f.is_return = 0
+  -- 约 0.4% 的销售行会被退：用确定性谓词，保证每次导入结果一致
+  AND (f.line_id * 7919) % 251 = 0
+  -- 鲜食不退（保质期太短，基本没有退货场景）
+  AND f.product_id NOT IN (
+       SELECT product_id FROM dim_product WHERE is_fresh = 1);
 
 -- ── 日库存快照 ──
 INSERT INTO fact_inventory_daily (snap_date, store_id, product_id, on_hand_qty, in_qty, waste_qty, waste_amount)

@@ -169,11 +169,19 @@ datasets:
       - name: is_fresh
         expression: {sql: is_fresh}
         datatype: Integer
-        description: 是否鲜食
+        description: >-
+          是否鲜食。口径：品类落在鲜食树（C01）下，或保质期不超过 48 小时，
+          两者取「或」。品类是主口径，保质期兜住品类标错的情况。
       - name: shelf_life_hours
         expression: {sql: shelf_life_hours}
         datatype: Integer
-        description: 保质期（小时）。只有鲜食有
+        description: 保质期（小时）。鲜食必有，常规商品为空
+      - name: standard_cost
+        expression: {sql: standard_cost}
+        datatype: Decimal
+        description: >-
+          标准成本（每单位）。成本口径已定为标准成本 —— 与售价、折扣无关，
+          所以促销让利不会让成本变小，毛利率下降反映的是真实让利。
       - name: is_own_brand
         expression: {sql: is_own_brand}
         datatype: Integer
@@ -225,7 +233,9 @@ datasets:
         expression: {sql: biz_date}
         datatype: Date
         dimension: {is_time: true}
-        description: 营业日期（不是自然日 —— 24 小时店跨零点的那部分算前一天）
+        description: >-
+          营业日 = DATE(line_time)，即**按自然日**。24 小时店凌晨 2 点的
+          销售算当天，不往前一天归 —— 否则日报表每天都会比收银机少一截。
       - name: store_id
         expression: {sql: store_id}
         datatype: String
@@ -264,11 +274,14 @@ datasets:
       - name: cost_amount
         expression: {sql: cost_amount}
         datatype: Decimal
-        description: 成本金额（移动加权）
+        description: 成本金额。口径为标准成本（按商品的标准成本单价 × 数量）
       - name: is_return
         expression: {sql: is_return}
         datatype: Integer
-        description: 是否退货行。金额为负
+        description: >-
+          是否退货行。退款记为负数行 —— qty 与全部金额字段都是负的，
+          所以 SUM(net_amount) 自动对冲，不必在每条查询里减退货。
+          但行数统计要留意：line_count 含退货行，sales_line_count 不含。
     metrics:
       - name: net_sales
         expression: {sql: SUM(net_amount)}
@@ -321,7 +334,42 @@ datasets:
       - name: line_count
         expression: {sql: COUNT(1)}
         datatype: Integer
-        description: 销售行数。不是单数 —— 一单可能多行
+        description: >-
+          全部行数，**含退货行**。想知道「卖了多少笔」用 sales_line_count。
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: sales_line_count
+        expression: {sql: COUNT(CASE WHEN is_return = 0 THEN 1 END)}
+        datatype: Integer
+        description: 销售行数（不含退货）。退货记为负数行，所以行数要单独数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: return_amount
+        expression: {sql: SUM(CASE WHEN is_return = 1 THEN net_amount ELSE 0 END)}
+        datatype: Decimal
+        description: >-
+          退款金额（负数）。退款是负数行，所以 SUM(net_amount) 里已经对冲掉了；
+          这个指标把它单独拿出来看 —— 退款率 = -return_amount / (net_sales - return_amount)
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: return_line_count
+        expression: {sql: COUNT(CASE WHEN is_return = 1 THEN 1 END)}
+        datatype: Integer
+        description: 退货行数
+        nonportable_extensions:
+          - vendor_name: cairn
+            data: {additive: true}
+
+      - name: returned_units
+        expression: {sql: ABS(SUM(CASE WHEN is_return = 1 THEN qty ELSE 0 END))}
+        datatype: Decimal
+        description: 退货件数（已取绝对值，便于人读）
         nonportable_extensions:
           - vendor_name: cairn
             data: {additive: true}
@@ -475,6 +523,17 @@ metrics:
     expression: {sql: SUM(sales.qty) / COUNT(DISTINCT sales.transaction_no)}
     datatype: Decimal
     description: 连带率（每单件数）
+    nonportable_extensions:
+      - vendor_name: cairn
+        data: {additive: false}
+
+  - name: return_rate
+    expression:
+      {sql: -SUM(CASE WHEN sales.is_return = 1 THEN sales.net_amount ELSE 0 END) / SUM(CASE WHEN sales.is_return = 0 THEN sales.net_amount ELSE 0 END)}
+    datatype: Decimal
+    description: >-
+      退款率 = 退款金额 / 退款前销售额。分母显式只取非退货行 ——
+      若写成 SUM(net_amount)，退款已在里面冲减，分母会偏小、退款率虚高。
     nonportable_extensions:
       - vendor_name: cairn
         data: {additive: false}

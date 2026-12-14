@@ -11,7 +11,7 @@
 | `02-seed.sql` | 灌演示数据（6 店 × 45 天，约 2.8 万行） |
 | `03-ontology.yaml` | 本体：组织树与品类树 |
 | `04-model.yaml` | 语义模型：20 个指标、20 条关系 |
-| `VerifyModel.java` | 端到端校验：13 项，直接连真库比对数字 |
+| `VerifyModel.java` | 端到端校验：20 项，直接连真库比对数字，含四项口径核对 |
 
 快速跑通：
 
@@ -28,7 +28,7 @@ javac -cp "$CP" -d /tmp/cstore examples/c-store/VerifyModel.java
 java  -cp "$CP:/tmp/cstore" VerifyModel examples/c-store/04-model.yaml
 ```
 
-最后一条应当输出 **13 项通过，0 项失败**。
+最后一条应当输出 **20 项通过，0 项失败**。
 
 ---
 
@@ -136,6 +136,73 @@ sales ──→ products ──→ categories ──(自关联)──→ categor
 
 ---
 
+## 一点五、已确定的口径（你选的，已落到表结构、数据与模型里）
+
+这四条不是「建议」，是这套样板当前的事实。改动它们要同步改
+`01-tables.sql`、`02-seed.sql`、`04-model.yaml` 和 `VerifyModel.java` 四处，
+否则 `VerifyModel` 会报出口径不一致。
+
+### 1. 成本用**标准成本**
+
+`dim_product.standard_cost` 存每单位的成本，销售行的
+`cost_amount = qty × standard_cost`。
+
+和移动加权的区别在这里：**促销让利不会让成本变小**。所以「毛利率下降」
+反映的是真实的让利，而不是成本被算低了 —— 用移动加权时，
+打折会让分母（销售额）降、成本也跟着降，毛利率的下降会被稀释。
+
+验证：`VerifyModel` 第 ⑦ 项，用
+`SUM(cost_amount)` 对比 `SUM(qty × standard_cost)`。
+
+### 2. 退款记**负数行**
+
+退款不另建表，而是在 `fact_sales_line` 里插负数行（`is_return = 1`，
+qty 与全部金额字段为负，小票号加 `R` 前缀）。
+
+好处：`SUM(net_amount)` 自动对冲，每条查询不必记得减退货。
+代价：**行数统计会把退货行算进去** —— 所以模型里给了两组指标：
+
+| 含退货 | 不含退货 |
+|--------|----------|
+| `line_count`（全部行） | `sales_line_count` |
+| — | `return_line_count` / `returned_units` |
+| `net_sales`（自动对冲） | `return_amount`（单独的退款额） |
+
+退款率的分母显式只取非退货行，否则分母偏小、退款率虚高：
+
+```
+return_rate = -SUM(退款行 net_amount) / SUM(非退款行 net_amount)
+```
+
+### 3. 跨零点算**当天**
+
+`biz_date = DATE(line_time)`。24 小时店凌晨 2 点的销售算当天。
+
+这条决定了「日销」能不能跟财务对账 —— 归前一天的话，
+日报表每天都会比收银机少一截（跨零点那部分）。
+
+验证：`VerifyModel` 第 ⑨ 项，扫全表确认
+`biz_date = DATE(line_time)` 无例外。这一项第一次跑是**失败的**（5 行
+退款行因加了几小时跨了零点），改掉生成逻辑后才通过 —— 这正是把口径
+写进校验的价值。
+
+### 4. 鲜食按**品类 ∪ 保质期**
+
+判定条件：品类落在鲜食树（`C01`）下，**或**保质期不超过 48 小时。
+
+取「或」而不是二选一，是因为两种漏判都真实存在：
+
+- 只看品类：漏掉「面包房现烤」（品类可能挂在零食）
+- 只看保质期：漏掉「冷藏盒饭」（保质期 24h 但品类挂在熟食）
+
+验证：`VerifyModel` 第 ⑩ 项，用闭包表展开 `C01` 再对保质期取并集，
+与 `is_fresh` 标记比对（当前 13 个 SKU 一致）。
+
+这四种口径也解释了为什么「同一份数据、两个分析师算出不同毛利率」——
+不是谁算错了，是口径没对齐。语义层把口径写进模型，就是让这件事只发生一次。
+
+---
+
 ## 二、模型里刻意留下的三个「坑」
 
 这三处不是 bug，是便利店经营里真实存在、且最容易算错的地方。
@@ -161,19 +228,23 @@ sales ──→ products ──→ categories ──(自关联)──→ categor
 
 ## 三、指标清单（20 个）
 
-### 销售（`sales`，15 个指标中的 9 个）
+### 销售（`sales`，14 个指标）
 
-| 指标 | 表达式 | 可加 |
-|------|--------|------|
-| `net_sales` | `SUM(net_amount)` | ✓ |
-| `gross_sales` | `SUM(gross_amount)` | ✓ |
-| `discount_total` | `SUM(discount_amount)` | ✓ |
-| `cogs` | `SUM(cost_amount)` | ✓ |
-| `gross_profit` | `SUM(net_amount - cost_amount)` | ✓ |
-| `units_sold` | `SUM(qty)` | ✓ |
-| `line_count` | `COUNT(1)` | ✓ |
-| `basket_count` | `COUNT(DISTINCT transaction_no)` | **✗** |
-| `member_units` | `SUM(qty)` | ✓ |
+| 指标 | 表达式 | 可加 | 备注 |
+|------|--------|------|------|
+| `net_sales` | `SUM(net_amount)` | ✓ | 含退货负数行，自动对冲 |
+| `gross_sales` | `SUM(gross_amount)` | ✓ | 原价，含退货行 |
+| `discount_total` | `SUM(discount_amount)` | ✓ | |
+| `cogs` | `SUM(cost_amount)` | ✓ | 标准成本口径 |
+| `gross_profit` | `SUM(net_amount - cost_amount)` | ✓ | |
+| `units_sold` | `SUM(qty)` | ✓ | 负数量即退货 |
+| `line_count` | `COUNT(1)` | ✓ | **含**退货行 |
+| `sales_line_count` | `COUNT(CASE WHEN is_return=0 …)` | ✓ | 不含退货 |
+| `return_line_count` | `COUNT(CASE WHEN is_return=1 …)` | ✓ | |
+| `return_amount` | `SUM(CASE WHEN is_return=1 …)` | ✓ | 负数 |
+| `returned_units` | `ABS(SUM(CASE WHEN is_return=1 …))` | ✓ | 取绝对值便于阅读 |
+| `basket_count` | `COUNT(DISTINCT transaction_no)` | **✗** | 不可跨组相加 |
+| `member_units` | `SUM(qty)` | ✓ | |
 
 ### 库存（`inventory`，4 个）
 
@@ -183,15 +254,18 @@ sales ──→ products ──→ categories ──(自关联)──→ categor
 
 `order_units`、`received_units`
 
-### 模型级（5 个，跨表或需要两个数一起算）
+### 模型级（6 个，跨表或需要两个数一起算）
 
 | 指标 | 说明 | 可加 |
 |------|------|------|
 | `avg_ticket` | 客单价 | ✗ |
 | `units_per_ticket` | 连带率 | ✗ |
-| `gross_margin_rate` | 毛利率 | ✗ |
+| `gross_margin_rate` | 毛利率（标准成本口径） | ✗ |
 | `discount_rate` | 折扣率 | ✗ |
+| `return_rate` | 退款率（分母只取非退货行） | ✗ |
 | `waste_rate` | 报废率（分母含报废成本） | ✗ |
+
+合计 25 个指标。
 
 ---
 
@@ -277,13 +351,8 @@ SELECT * FROM t;
 | 会员标识 | 建议 | 会员占比、会员复购 |
 | 是否退货 | 建议 | |
 
-**这里最容易出问题的三件事**：
-
-1. **成本口径**：是移动加权、先进先出还是标准成本？同一个指标用不同口径
-   算出来会差几个点。选定一种，写进字段描述。
-2. **退款怎么记**：是负数量行，还是单独一张退货表？两种都要能处理。
-3. **跨零点**：24 小时店夜里 2 点的销售算前一天还是当天？这决定了
-   「日销」这个指标能不能跟财务对得上。
+**这里最容易出问题的三件事**（本项目已定，见下一节）：
+成本口径、退款怎么记、跨零点怎么归属。
 
 **D. 商品与品类表**
 

@@ -61,8 +61,14 @@ CREATE TABLE dim_product (
   brand         VARCHAR(64)  NULL,
   supplier_id   VARCHAR(16)  NULL,
   unit          VARCHAR(8)   NOT NULL COMMENT '个 / 瓶 / 份 / 包',
-  is_fresh      TINYINT      NOT NULL DEFAULT 0 COMMENT '是否鲜食（盒饭、饭团、关东煮、面包）',
-  shelf_life_hours INT       NULL     COMMENT '保质期（小时）。鲜食才有',
+  -- 鲜食判定采用**双条件**：落在鲜食品类树（C01）下，或保质期不超过 48 小时。
+  -- 两个条件取「或」—— 品类是主口径，保质期兜住品类标错的情况。
+  -- 为什么不是二选一：按品类删选会把「面包房现烤」漏掉（品类可能挂零食），
+  -- 按保质期删选会把「冷藏盒饭」漏掉（保质期 24h 但品类挂在熟食）。
+  -- 两者都判、交叉核对，不一致的 SKU 在 VerifyModel 里会被点名。
+  is_fresh      TINYINT      NOT NULL DEFAULT 0 COMMENT '是否鲜食。口径：品类在鲜食树下（C01）或保质期 <= 48h',
+  shelf_life_hours INT       NULL     COMMENT '保质期（小时）。鲜食必有，常规商品为空',
+  standard_cost DECIMAL(12,4) NOT NULL COMMENT '标准成本（每单位）。成本口径已定为标准成本',
   is_own_brand  TINYINT      NOT NULL DEFAULT 0 COMMENT '是否自有品牌。毛利与复购的关键变量',
   launch_date   DATE         NULL,
   KEY idx_category (category_id)
@@ -74,7 +80,7 @@ CREATE TABLE dim_category (
   category_name VARCHAR(64) NOT NULL,
   parent_id     VARCHAR(16) NULL,
   level         INT         NOT NULL COMMENT '1 大类 / 2 中类 / 3 小类',
-  is_fresh      TINYINT     NOT NULL DEFAULT 0 COMMENT '这一支下面是否鲜食',
+  is_fresh      TINYINT     NOT NULL DEFAULT 0 COMMENT '这一支下面是否鲜食。C01 及其子类为 1',
   KEY idx_parent (parent_id)
 ) COMMENT '品类树';
 
@@ -92,7 +98,11 @@ CREATE TABLE dim_category_closure (
 -- 「客单价」要靠交易号 + 时段反推。模型里要用不可加指标表达，不能 SUM。
 CREATE TABLE fact_sales_line (
   line_id       BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  biz_date      DATE        NOT NULL,
+  -- 营业日按**自然日**，即 biz_date = DATE(line_time)。
+  -- 24 小时店凌晨 2 点的销售算当天，不往前一天归。
+  -- 这条口径决定了「日销」能不能跟财务对账 —— 归前一天的话，
+  -- 日报表每天都会比收银机少一截（跨零点那部分）。
+  biz_date      DATE        NOT NULL COMMENT '营业日 = DATE(line_time)。凌晨销售算当天',
   store_id      VARCHAR(16) NOT NULL,
   product_id    VARCHAR(16) NOT NULL,
   transaction_no VARCHAR(32) NOT NULL COMMENT '小票号。同一张小票可能有多行',
@@ -102,8 +112,12 @@ CREATE TABLE fact_sales_line (
   gross_amount  DECIMAL(12,2) NOT NULL COMMENT '含税销售额（原价，未扣折扣）',
   discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
   net_amount    DECIMAL(12,2) NOT NULL COMMENT '实收。gross - discount',
-  cost_amount   DECIMAL(12,2) NOT NULL COMMENT '成本（移动加权）。毛利 = net - cost',
-  is_return     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否退货行。金额为负',
+  cost_amount   DECIMAL(12,2) NOT NULL COMMENT '成本。口径为标准成本 = qty * dim_product.standard_cost',
+  -- 退款记为**负数行**，不是单独一张表、也不是正数打标记。
+  -- 好处：净销售额 = SUM(net_amount) 自动对冲，不用在每条查询里记得减退货。
+  -- 代价：行数统计（line_count）会把退货行也算进去，所以模型里另给了
+  -- sales_line_count（排除退货）与 return_amount 两个指标。
+  is_return     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否退货行。qty 与金额均为负',
   KEY idx_date_store (biz_date, store_id),
   KEY idx_product (product_id),
   KEY idx_time (line_time)

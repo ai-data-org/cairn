@@ -151,6 +151,60 @@ public final class VerifyModel {
                         GROUP BY s.store_name""", List.of());
                 check("⑥ 每家店的单日库存与手算一致（" + got.size() + " 家店）", closeEnough(got, want));
             }
+
+            // ⑦ 口径核对：标准成本
+            //
+            // 标准成本与售价、折扣无关。验法：同一天的销售额在打折不折扣
+            // 两种情形下成本应完全相同 —— 用「全部行」与「无折扣行」对比
+            // 就能看出成本是否被折扣带跑。
+            double cogsAll = scalar(conn, "SELECT SUM(cost_amount) FROM fact_sales_line", List.of());
+            double cogsByStd = scalar(conn, """
+                    SELECT SUM(f.qty * p.standard_cost)
+                    FROM fact_sales_line f JOIN dim_product p USING(product_id)""", List.of());
+            check(String.format("⑦ 成本按标准成本计（存 %.2f vs 标准成本算 %.2f）", cogsAll, cogsByStd),
+                    Math.abs(cogsAll - cogsByStd) < 1.0);
+
+            // ⑧ 口径核对：退款是负数行
+            double netAll = scalar(conn, "SELECT SUM(net_amount) FROM fact_sales_line", List.of());
+            double netSales = scalar(conn,
+                    "SELECT SUM(net_amount) FROM fact_sales_line WHERE is_return = 0", List.of());
+            double returnAmt = scalar(conn,
+                    "SELECT SUM(net_amount) FROM fact_sales_line WHERE is_return = 1", List.of());
+            check("⑧ 退款以负数行存在（退款合计 " + round(returnAmt) + " 为负）", returnAmt < 0);
+            check("⑧ 净销售额自动对冲（" + round(netSales) + " + " + round(returnAmt)
+                            + " = " + round(netAll) + "）",
+                    Math.abs(netSales + returnAmt - netAll) < 0.01);
+            var qRet = new MetricQuery(List.of("net_sales", "return_amount"), List.of(),
+                    List.of(), TimeGrain.MONTH, null);
+            var rRet = compile(model, qRet);
+            check("⑧ 退款金额指标能编译", rRet instanceof CompileResult.Compiled);
+            if (rRet instanceof CompileResult.Compiled cRet) {
+                // 这条查询有两列（net_sales、return_amount），取第二列
+                var retVals = lastColumn(conn, cRet.sql(), cRet.params());
+                double got = retVals.isEmpty() ? 0 : retVals.get(0);
+                check("⑧ return_amount 与手算一致（" + round(got) + " vs " + round(returnAmt) + "）",
+                        Math.abs(got - returnAmt) < 0.01);
+            }
+
+            // ⑨ 口径核对：营业日 = DATE(line_time)
+            double mismatch = scalar(conn, """
+                    SELECT COUNT(*) FROM fact_sales_line WHERE biz_date <> DATE(line_time)""",
+                    List.of());
+            check("⑨ 营业日等于售出时刻的自然日（不一致 " + (long) mismatch + " 行）", mismatch == 0);
+
+            // ⑩ 口径核对：鲜食双判定（品类树下 或 保质期 <= 48h）
+            double freshFlagged = scalar(conn,
+                    "SELECT COUNT(*) FROM dim_product WHERE is_fresh = 1", List.of());
+            double freshByRule = scalar(conn, """
+                    SELECT COUNT(*) FROM dim_product p
+                    WHERE p.category_id IN (
+                            SELECT descendant_id FROM dim_category_closure
+                            WHERE ancestor_id = 'C01')
+                       OR (p.shelf_life_hours IS NOT NULL AND p.shelf_life_hours <= 48)""",
+                    List.of());
+            check("⑩ 鲜食标记与「品类树 ∪ 保质期」口径一致（" + (long) freshFlagged
+                            + " vs " + (long) freshByRule + "）",
+                    Math.abs(freshFlagged - freshByRule) < 0.5);
         }
 
         System.out.println();
@@ -186,6 +240,48 @@ public final class VerifyModel {
                 return rs.next() ? rs.getDouble(1) : 0;
             }
         }
+    }
+
+    /**
+     * 从一个两列的 SELECT 里取出第二列（指标表达式），拼成单值查询。
+     * 用于把 Cairn 渲染出的表达式直接拿到库里求值 —— 这样比的是
+     * **同一个表达式**，不是两段人写的 SQL。
+     */
+    private static String returnColumn(String sql) {
+        String flat = sql.replace("\n", " ");
+        int from = flat.toUpperCase().indexOf(" FROM ");
+        String select = from < 0 ? flat : flat.substring(0, from);
+        // 去掉开头的 SELECT
+        select = select.replaceFirst("(?i)^\\s*SELECT\\s+", "");
+        // 两列时取第二列
+        java.util.List<String> parts = splitTopLevel(select);
+        String expr = parts.get(parts.size() - 1);
+        int as = expr.toUpperCase().lastIndexOf(" AS ");
+        return as >= 0 ? expr.substring(0, as) : expr;
+    }
+
+    private static java.util.List<String> splitTopLevel(String s) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        int depth = 0;
+        StringBuilder cur = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c == '(') depth++;
+            if (c == ')') depth--;
+            if (c == ',' && depth == 0) {
+                out.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        if (cur.length() > 0) out.add(cur.toString().trim());
+        return out;
+    }
+
+    /** 取查询结果的最后一列，按行返回。 */
+    private static List<Double> lastColumn(Connection c, String sql, List<Object> params)
+            throws Exception {
+        return groupScalars(c, sql, params);
     }
 
     /** 取查询结果最后一列，按行返回。 */

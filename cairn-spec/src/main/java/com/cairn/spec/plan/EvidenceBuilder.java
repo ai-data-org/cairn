@@ -188,8 +188,9 @@ public final class EvidenceBuilder {
                 String.join("；", parts)
                         + "。它们不能跨粒度先聚合再合并（多事实表时会被拒绝："
                         + "NON_ADDITIVE_MEASURE）；单表内按维度分组则会执行，"
-                        + "但那时的值不能跨组相加 —— 例如按品类分组后的单数，"
-                        + "各组相加会重复计同一张小票",
+                        + "但那时的值不能跨组相加或求平均 —— 比率类指标（毛利率、"
+                        + "退款率）相加没有意义，去重计数类（交易单数）相加会重复"
+                        + "计同一张小票。要看合计，请去掉分组重新查",
                 Evidence.Check.Kind.CORRECTNESS);
     }
 

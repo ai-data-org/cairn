@@ -213,6 +213,29 @@ class EvidenceTest {
             assertThat(additive.ok()).isFalse();
             assertThat(additive.detail()).contains("revenue");
         }
+
+        @Test
+        @DisplayName("不可加的说明必须点明「不能跨组相加或求平均」")
+        void nonAdditiveExplainsCrossGroupLimit() {
+            // 这句话曾经写成「单表查询不受影响」，而那是错的：
+            // COUNT(DISTINCT tx_no) 按品类分组后各组相加，比真实票数高一截
+            // （同一张小票被多个品类各计一次）。比率类指标相加更没有意义。
+            //
+            // 用户看到数字的同时必须知道它不能怎么用 —— 这条断言守的就是这个。
+            String nonAdditive = STAR.replace(
+                    "name: revenue\n        expression: {sql: SUM(amount)}\n        datatype: Decimal",
+                    "name: revenue\n        expression: {sql: SUM(amount)}\n        datatype: Decimal\n"
+                            + "        nonportable_extensions:\n"
+                            + "          - vendor_name: cairn\n"
+                            + "            data: {additive: false}");
+
+            var e = evidence(nonAdditive, simple("revenue"));
+
+            assertThat(check(e, "additive").detail())
+                    .contains("不能跨组相加")
+                    .contains("比率")
+                    .doesNotContain("单表查询不受影响");
+        }
     }
 
     @Nested
