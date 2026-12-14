@@ -288,6 +288,47 @@ class AccessPolicyTest {
             assertThat(sql).contains("customer_id");
             assertThat(sql).contains("region");
         }
+
+        @Test
+        @DisplayName("调用方写了与策略完全相同的条件时，只出现一次")
+        void identicalCallerFilterIsNotAppliedTwice() {
+            // 策略给的是 customers.region = 华东。调用方也写了一条一模一样的，
+            // 语义上没有任何变化，但合并时若不去重，WHERE 里会出现两次
+            // `region = ?` —— 结果不变，SQL 与审计记录却让人以为
+            // 有两个独立判断在生效，其中一个可能是错的。
+            var q = new MetricQuery(List.of("revenue"), List.of("customers.region"),
+                    List.of(new Filter("customers.region", Filter.Operator.EQ,
+                            Filter.Value.text("华东"))),
+                    com.cairn.spec.ir.TimeGrain.DAY, null);
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    regionalPolicy(), eastUser());
+
+            var compiled = (CompileResult.Compiled) r;
+            assertThat(compiled.sql().split("\"region\" = ?", -1).length - 1)
+                    .as("同一个条件只该出现一次:" + compiled.sql())
+                    .isEqualTo(1);
+            assertThat(compiled.params().stream().filter("华东"::equals).count())
+                    .as("参数也不该绑两次:" + compiled.params())
+                    .isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("调用方的条件与策略不同时，两条都保留")
+        void differentCallerFilterIsKept() {
+            var q = new MetricQuery(List.of("revenue"), List.of("customers.region"),
+                    List.of(new Filter("customers.region", Filter.Operator.EQ,
+                            Filter.Value.text("华北"))),
+                    com.cairn.spec.ir.TimeGrain.DAY, null);
+
+            var r = Cairn.compile(model(), q, SqlDialect.POSTGRESQL,
+                    regionalPolicy(), eastUser());
+
+            var compiled = (CompileResult.Compiled) r;
+            assertThat(compiled.sql().split("\"region\" = ?", -1).length - 1)
+                    .as("调用方的华北与策略的华东是两条不同的条件:" + compiled.sql())
+                    .isEqualTo(2);
+        }
     }
 
     @Nested

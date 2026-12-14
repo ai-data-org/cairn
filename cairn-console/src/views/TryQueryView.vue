@@ -162,7 +162,6 @@ function parseFilterLine(line: string): Record<string, unknown> | null {
 
 async function run(): Promise<void> {
   error.value = ''
-  result.value = null
   if (!model.value) {
     error.value = '先选一个模型。'
     return
@@ -207,6 +206,10 @@ async function run(): Promise<void> {
     query.filters = list
   }
 
+  // 到这里输入才算合法。清空上一次的结果要放在这之后 ——
+  // 校验没通过就把右边清成占位文案，用户的观感是「刚才那个结果被弄丢了」，
+  // 而真正的原因（某一行筛选写错）挤在左侧表单底下，很容易看漏。
+  result.value = null
   running.value = true
   try {
     result.value = await api.tryQuery({

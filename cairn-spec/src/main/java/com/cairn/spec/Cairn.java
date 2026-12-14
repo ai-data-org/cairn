@@ -601,6 +601,15 @@ public final class Cairn {
                             List.of(ds, f.field())));
                     continue;
                 }
+                // 用户自己已经写了同一个条件时不再追加。
+                //
+                // 重复的 AND 不改变结果，但渲染出的 SQL 里会出现
+                // `dept_id = ? AND dept_id = ?` 两个一样的条件 —— 用户会怀疑
+                // 是不是有一个判断写错了。策略的作用是**收窄**，条件已经窄在
+                // 这里时就没有第二次可施加的。
+                if (merged.contains(f)) {
+                    continue;
+                }
                 merged.add(f);
             }
         }
@@ -654,6 +663,9 @@ public final class Cairn {
                             "策略在表「" + ds + "」上的过滤条件不能用本表的字段表达："
                                     + f.field(),
                             List.of(ds, f.field())));
+                    continue;
+                }
+                if (merged.contains(f)) {
                     continue;
                 }
                 merged.add(f);

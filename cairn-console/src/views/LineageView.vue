@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   api,
   type LineageReport,
@@ -46,10 +46,18 @@ async function load(): Promise<void> {
   error.value = ''
   try {
     report.value = await api.lineageVersionByName(props.name)
-    // 默认选第一个指标 —— 空着的话左栏是空的，用户以为坏了
-    if (!selectedMetric.value && report.value.metrics.length > 0) {
-      selectedMetric.value = report.value.metrics[0].name
+    // **换模型时必须先清掉上一个模型的指标选择**。
+    //
+    // 早先只在 selectedMetric 为空时才选第一个，于是「订单模型的
+    // total_amount」带到「库存模型」里 —— 那个名字在新模型里不存在，
+    // currentMetric 算出 null，面板一片空白，也不报错。
+    // 站内切换模型（组件复用）时一定会撞上，整页跳转只是掩盖了它。
+    if (!report.value.metrics.some((m) => m.name === selectedMetric.value)) {
+      selectedMetric.value = report.value.metrics[0]?.name ?? null
     }
+    // 换模型时字段搜索也重置 —— 上一个模型的关键字同样没有意义
+    fieldKeyword.value = ''
+    flashedField.value = null
   } catch (e: unknown) {
     error.value = errorMessage(e)
   } finally {
@@ -164,6 +172,13 @@ function locateField(fieldRef: string): void {
     flashedField.value = null
     flashTimer = null
   }, 2200)
+
+  // 提示语说的是「**定位**到它」，只闪一下不够 —— 窄屏或长页面上
+  // 那一行可能根本不在视口里。等高亮渲染出来再滚过去。
+  void nextTick(() => {
+    const el = document.querySelector('.trace-col-flash, .field-item-flash')
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
 }
 
 function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): string {
