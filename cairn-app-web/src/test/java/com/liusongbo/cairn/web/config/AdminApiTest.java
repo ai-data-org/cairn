@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 更接近生产 —— 而 mocks 在这里验证不了「路由对不对」。
  */
 @DisplayName("配置管理端点")
-class ModelAdminServerTest {
+class AdminApiTest {
 
     private static final String MODEL = """
             version: "0.3.0.dev0"
@@ -65,7 +65,7 @@ class ModelAdminServerTest {
 
     private Connection conn;
     private ModelStore store;
-    private com.liusongbo.cairn.web.config.AdminServer admin;
+    private com.liusongbo.cairn.web.CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
@@ -77,7 +77,9 @@ class ModelAdminServerTest {
         store = new ModelStore(conn);
         store.ensureSchema();
         // 端口 0 让系统分配，避免与其他测试冲突
-        admin = com.liusongbo.cairn.web.config.AdminServer.start(0, store, null, "mysql");
+        admin = com.liusongbo.cairn.web.CairnApplication.start(
+                com.liusongbo.cairn.web.CairnApplication.Config.ofStore(store, 0)
+                        .adminDialect("mysql"));
         base = "http://127.0.0.1:" + admin.port();
     }
 
@@ -2038,13 +2040,13 @@ class ModelAdminServerTest {
         @Test
         @DisplayName("保存时通知查询侧 —— 不通知的话运维以为改了没生效")
         void saveNotifiesListener() throws Exception {
-            var seen = new java.util.concurrent.atomic.AtomicReference<String>();
-            admin.onPolicyChanged(p -> seen.set(p.getClass().getSimpleName()
-                    + ":" + ((com.liusongbo.cairn.spec.auth.RuleBasedPolicy) p).rules().size()));
-
             save(POLICY, 0);
 
-            assertThat(seen.get()).isEqualTo("RuleBasedPolicy:2");
+            var policy = admin.queryService().policy();
+            assertThat(policy).isInstanceOf(
+                    com.liusongbo.cairn.spec.auth.RuleBasedPolicy.class);
+            assertThat(((com.liusongbo.cairn.spec.auth.RuleBasedPolicy) policy).rules().size())
+                    .isEqualTo(2);
             assertThat(admin.activePolicy()).isInstanceOf(
                     com.liusongbo.cairn.spec.auth.RuleBasedPolicy.class);
         }

@@ -6,6 +6,8 @@ import com.liusongbo.cairn.spec.ossie.OssieLoader;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +42,24 @@ public final class StoreBackedProvider implements ModelProvider {
 
     public StoreBackedProvider(ModelStore store) {
         this.store = store;
+    }
+
+    @Override
+    public List<String> publishedModelNames() {
+        if (store == null) {
+            return List.of();
+        }
+        try {
+            List<String> names = new ArrayList<>();
+            for (var summary : store.listModels()) {
+                if (store.published(summary.id()).isPresent()) {
+                    names.add(summary.name());
+                }
+            }
+            return names;
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取模型列表失败：" + e.getMessage(), e);
+        }
     }
 
     @Override

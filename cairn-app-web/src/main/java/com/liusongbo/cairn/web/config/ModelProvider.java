@@ -2,6 +2,7 @@ package com.liusongbo.cairn.web.config;
 
 import com.liusongbo.cairn.spec.model.SemanticModel;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -29,6 +30,11 @@ public interface ModelProvider {
      * @return 没有已发布版本时为空
      */
     Optional<SemanticModel> current(String modelName);
+
+    /** 当前可查询的模型名。默认空 —— 调用方可在实现里返回已发布模型。 */
+    default List<String> publishedModelNames() {
+        return List.of();
+    }
 
     /** 固定一个模型。文件加载场景用。 */
     static ModelProvider of(SemanticModel fixed) {

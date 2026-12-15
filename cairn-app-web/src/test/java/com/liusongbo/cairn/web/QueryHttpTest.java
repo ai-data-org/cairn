@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 服务层的价值就是把编译结果**稳定地**吐出去，而那只能端到端验证。
  */
 @DisplayName("HTTP 服务")
-class CairnServerTest {
+class QueryHttpTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String MODEL = """
@@ -93,14 +93,15 @@ class CairnServerTest {
     private static final String ENCODED_EAST =
             java.net.URLEncoder.encode("华东", StandardCharsets.UTF_8);
 
-    private static CairnServer server;
+    private static CairnApplication.Running server;
     private static HttpClient http;
 
     @BeforeAll
     static void start() throws Exception {
         SemanticModel model = OssieLoader.load(new ByteArrayInputStream(
                 MODEL.getBytes(StandardCharsets.UTF_8)), "<http>");
-        server = CairnServer.start(0, model, policy());
+        server = CairnApplication.start(
+                CairnApplication.Config.ofModel(model, 0, policy()));
         http = HttpClient.newHttpClient();
     }
 
@@ -280,7 +281,7 @@ class CairnServerTest {
     @DisplayName("换本体后查询立刻生效，不用重启")
     void ontologySwapTakesEffectImmediately() throws Exception {
         // 配置台里发布本体 → 查询侧必须马上用新的。
-        // 之前 CairnServer 把本体存在 final 字段里，发布后配置台自己刷新了，
+        // 查询服务不能把本体存在 final 字段里：发布后配置台自己刷新了，
         // 查询还是老的 —— 界面上「已发布」，查询里没生效，用户以为功能坏了。
         var before = JSON.readTree(post("/compile", """
                 {"metrics":["revenue"],"groupBy":["orders.amount"],

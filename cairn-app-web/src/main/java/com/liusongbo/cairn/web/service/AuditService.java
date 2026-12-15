@@ -2,6 +2,8 @@ package com.liusongbo.cairn.web.service;
 
 import com.liusongbo.cairn.web.RequestValidationException;
 import com.liusongbo.cairn.web.config.AuditQuery;
+import com.liusongbo.cairn.web.config.AuditReadConnection;
+import com.liusongbo.cairn.web.support.AdminSupport;
 import org.springframework.stereotype.Service;
 
 import java.sql.SQLException;
@@ -14,23 +16,23 @@ import java.util.Map;
 @Service
 public class AuditService {
 
-    private final AdminContext ctx;
+    private final AuditReadConnection auditConn;
 
-    public AuditService(AdminContext ctx) {
-        this.ctx = ctx;
+    public AuditService(AuditReadConnection auditConn) {
+        this.auditConn = auditConn;
     }
 
     public Map<String, Object> query(Integer daysParam, String user, String outcome,
                                      String keyword, Integer pageParam,
                                      Integer sizeParam) throws SQLException {
         Map<String, Object> out = new LinkedHashMap<>();
-        if (ctx.auditConn() == null) {
+        if (auditConn.connection() == null) {
             out.put("available", false);
             out.put("reason", "服务端没有接审计库，查不到历史记录。"
                     + "这不等于「没有人查过」—— 请联系运维开启审计。");
             return out;
         }
-        var aq = new AuditQuery(ctx.auditConn());
+        var aq = new AuditQuery(auditConn.connection());
         if (!aq.available()) {
             out.put("available", false);
             out.put("reason", "审计库已连接，但 cairn_audit 表不存在。"
@@ -60,16 +62,16 @@ public class AuditService {
             n.put("userId", e.userId());
             n.put("roles", e.roles());
             n.put("outcome", e.outcome());
-            AdminContext.putIfNotNull(n, "reason", e.reason());
+            AdminSupport.putIfNotNull(n, "reason", e.reason());
             n.put("metrics", e.metrics());
             n.put("groupBy", e.groupBy());
             n.put("filterFields", e.filterFields());
-            AdminContext.putIfNotNull(n, "grain", e.grain());
-            AdminContext.putIfNotNull(n, "rowCount", e.rowCount());
-            AdminContext.putIfNotNull(n, "truncated", e.truncated());
-            AdminContext.putIfNotNull(n, "elapsedMs", e.elapsedMs());
-            AdminContext.putIfNotNull(n, "errorMsg", e.errorMsg());
-            AdminContext.putIfNotNull(n, "sql", e.sqlText());
+            AdminSupport.putIfNotNull(n, "grain", e.grain());
+            AdminSupport.putIfNotNull(n, "rowCount", e.rowCount());
+            AdminSupport.putIfNotNull(n, "truncated", e.truncated());
+            AdminSupport.putIfNotNull(n, "elapsedMs", e.elapsedMs());
+            AdminSupport.putIfNotNull(n, "errorMsg", e.errorMsg());
+            AdminSupport.putIfNotNull(n, "sql", e.sqlText());
             entries.add(n);
         }
         out.put("entries", entries);
@@ -89,7 +91,7 @@ public class AuditService {
     private static List<Map<String, Object>> counts(List<AuditQuery.Count> cs) {
         List<Map<String, Object>> arr = new ArrayList<>();
         for (var c : cs) {
-            arr.add(AdminContext.map("key", c.key(), "count", c.count()));
+            arr.add(AdminSupport.map("key", c.key(), "count", c.count()));
         }
         return arr;
     }

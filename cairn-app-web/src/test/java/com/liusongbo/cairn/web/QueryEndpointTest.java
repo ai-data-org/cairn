@@ -102,7 +102,7 @@ class QueryEndpointTest {
                 cardinality: ManyToOne
             """;
 
-    private static CairnServer server;
+    private static CairnApplication.Running server;
     private static HttpClient http;
 
     static boolean mysqlAvailable() {
@@ -126,7 +126,8 @@ class QueryEndpointTest {
                 "fact_orders", SqlDialect.MYSQL, URL, USER, PASS, 4)));
         var runner = new QueryRunner(sources);
 
-        server = CairnServer.start(0, model, policy(), runner);
+        server = CairnApplication.start(
+                CairnApplication.Config.ofModel(model, 0, policy()).runner(runner));
         http = HttpClient.newHttpClient();
     }
 
@@ -351,7 +352,8 @@ class QueryEndpointTest {
     void noDatasourceReturns503() throws Exception {
         SemanticModel model = OssieLoader.load(new ByteArrayInputStream(
                 MODEL.getBytes(StandardCharsets.UTF_8)), "<query>");
-        var noExec = CairnServer.start(0, model, policy());
+        var noExec = CairnApplication.start(
+                CairnApplication.Config.ofModel(model, 0, policy()));
 
         try (var client = HttpClient.newHttpClient()) {
             var r = client.send(HttpRequest.newBuilder(

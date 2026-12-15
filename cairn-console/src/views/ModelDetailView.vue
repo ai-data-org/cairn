@@ -187,9 +187,11 @@ const fieldConcepts = computed<FieldConcept[]>(() => {
       fldIndent = indent
       continue
     }
-    const c = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(line)
+    // 兼容流式写法 `data: {concept: 华东大区}` 与块式 `concept: X`；
+    // 概念名可能含中文，不能只认 [A-Za-z_]。
+    const c = /concept:\s*([^\s,}]+)/.exec(line)
     if (c && fld) {
-      pendingConcept = c[1]
+      pendingConcept = c[1].replace(/^["']|["']$/g, '')
     }
   }
   flush()
@@ -198,10 +200,10 @@ const fieldConcepts = computed<FieldConcept[]>(() => {
 
 const declaredConcepts = computed(() => {
   const out = new Set<string>()
-  const re = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/
+  const re = /concept:\s*([^\s,}]+)/
   for (const line of doc.value.split('\n')) {
     const m = re.exec(line)
-    if (m) out.add(m[1])
+    if (m) out.add(m[1].replace(/^["']|["']$/g, ''))
   }
   return [...out].sort()
 })

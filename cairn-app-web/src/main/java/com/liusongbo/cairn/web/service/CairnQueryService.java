@@ -1,4 +1,4 @@
-package com.liusongbo.cairn.web.spring;
+package com.liusongbo.cairn.web.service;
 
 import com.liusongbo.cairn.web.audit.AuditRecord;
 import com.liusongbo.cairn.web.audit.AuditSink;
@@ -29,10 +29,8 @@ import java.util.Set;
  *
  * <h2>为什么从 HTTP 层抽出来</h2>
  *
- * <p>编译与执行是**业务**，HTTP 只是外壳。之前两者写在
- * {@code CairnServer} 的 handler 里，每个 handler 一半代码在处理
- * {@code HttpExchange}（读 body、写响应头、判方法），另一半才是真正
- * 的编译逻辑。想换个外壳（Spring、gRPC、MCP）就得复制那一半业务代码。
+ * <p>编译与执行是**业务**，HTTP 只是外壳。业务逻辑与 HTTP 解耦后，
+ * 换一个外壳（Spring MVC、gRPC、MCP）不必复制业务代码。
  *
  * <p>现在这里只有业务：**接收一个已经解析好的请求，返回一个结果对象**。
  * 序列化成 JSON 由控制器负责，取身份由控制器负责。
@@ -261,6 +259,11 @@ public class CairnQueryService {
     /** 当前是不是动态模型来源（配置库模式）。{@code /models} 用它决定怎么答。 */
     public boolean dynamicModels() {
         return modelProvider instanceof com.liusongbo.cairn.web.config.StoreBackedProvider;
+    }
+
+    /** 当前可查询的模型名（已发布）。文件模式下由调用方兜底。 */
+    public java.util.List<String> availableModels() {
+        return modelProvider.publishedModelNames();
     }
 
     // ────────────────────────────────────────────────────────

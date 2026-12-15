@@ -6,7 +6,7 @@
 #   · cairn_retail —— 演示用的业务库（零售数据）
 #
 # 起：  docker compose up -d
-# 看：  http://localhost:8081/console/
+# 看：  http://localhost:8080/console/
 #
 # 首次启动什么都不能查 —— 没有已发布模型（ADR-0010）。去配置台发布
 # 一个模型、配一条策略，然后才查得到。
@@ -44,8 +44,7 @@ services:
       mysql:
         condition: service_healthy
     ports:
-      - "8080:8080"   # 查询
-      - "8081:8081"   # 配置台
+      - "8080:8080"   # 查询端点与配置台（同一端口）
     environment:
       # ── 配置库 ──
       CAIRN_STORE_JDBC_URL: jdbc:mysql://mysql:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false

@@ -3,7 +3,7 @@ package com.liusongbo.cairn.web.controller;
 import com.liusongbo.cairn.web.Result;
 import com.liusongbo.cairn.web.dto.ConceptListResponse;
 import com.liusongbo.cairn.web.dto.MetaResponse;
-import com.liusongbo.cairn.web.service.AdminContext;
+import com.liusongbo.cairn.web.service.MetaService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -15,19 +15,19 @@ import java.sql.SQLException;
 @RequestMapping("/api/v1")
 public class MetaController {
 
-    private final AdminContext ctx;
+    private final MetaService service;
 
-    public MetaController(AdminContext ctx) {
-        this.ctx = ctx;
+    public MetaController(MetaService service) {
+        this.service = service;
     }
 
     @GetMapping("/meta")
     public Result<MetaResponse> meta() {
-        return Result.ok(new MetaResponse(ctx.defaultDialect()));
+        return Result.ok(new MetaResponse(service.defaultDialect()));
     }
 
     @GetMapping("/concepts")
     public Result<ConceptListResponse> concepts() throws SQLException {
-        return Result.ok(ctx.conceptList());
+        return Result.ok(service.conceptList());
     }
 }

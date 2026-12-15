@@ -34,7 +34,9 @@ import com.liusongbo.cairn.web.dto.PreviewRequest;
 import com.liusongbo.cairn.web.dto.PublishRequest;
 import com.liusongbo.cairn.web.dto.UpdateDraftRequest;
 import com.liusongbo.cairn.web.dto.VersionListResponse;
+import com.liusongbo.cairn.web.config.AuditReadConnection;
 import com.liusongbo.cairn.web.dto.VersionSummary;
+import com.liusongbo.cairn.web.support.AdminSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -57,10 +59,28 @@ public class ModelService {
 
     private static final Logger log = LoggerFactory.getLogger(ModelService.class);
 
-    private final AdminContext ctx;
+    private final ModelStore store;
+    private final OntologyRuntime ontologyRuntime;
+    private final PublishedModels publishedModels;
+    private final BusinessDataSource businessDataSource;
+    private final AuditReadConnection auditConn;
+    private final String defaultDialect;
 
-    public ModelService(AdminContext ctx) {
-        this.ctx = ctx;
+    public ModelService(ModelStore store, OntologyRuntime ontologyRuntime,
+                        PublishedModels publishedModels, BusinessDataSource businessDataSource,
+                        AuditReadConnection auditConn,
+                        @org.springframework.beans.factory.annotation.Value(
+                                "${cairn.admin-dialect:postgresql}") String defaultDialect) {
+        this.store = store;
+        this.ontologyRuntime = ontologyRuntime;
+        this.publishedModels = publishedModels;
+        this.businessDataSource = businessDataSource;
+        this.auditConn = auditConn;
+        this.defaultDialect = defaultDialect;
+    }
+
+    private String metaDefaultDialect() {
+        return defaultDialect;
     }
 
     // ────────────────────────────────────────────────────────
@@ -69,7 +89,6 @@ public class ModelService {
 
     public ModelListResponse listModels(String q, String status, Integer pageParam, Integer sizeParam)
             throws SQLException {
-        var store = ctx.store();
         var stats = store.statsByModelId();
         var all = store.listModels();
 
@@ -150,15 +169,14 @@ public class ModelService {
 
     public CreateModelResponse createModel(String name, String description, String by)
             throws SQLException {
-        AdminContext.requireText(name, "name");
-        AdminContext.requireText(description, "description");
-        var store = ctx.store();
+        AdminSupport.requireText(name, "name");
+        AdminSupport.requireText(description, "description");
         long id = store.createModel(name, description);
 
-        String actor = AdminContext.textOr(by, "anonymous");
+        String actor = AdminSupport.textOr(by, "anonymous");
         String initial = "version: \"0.3.0.dev0\"\n"
                 + "name: " + name + "\n"
-                + "description: " + AdminContext.yamlScalar(description) + "\n"
+                + "description: " + AdminSupport.yamlScalar(description) + "\n"
                 + "datasets:\n"
                 + "  - name: placeholder\n"
                 + "    source: your_schema.your_table\n"
@@ -171,7 +189,6 @@ public class ModelService {
     }
 
     public DeleteModelResponse deleteModel(String name) throws SQLException {
-        var store = ctx.store();
         var model = store.findModelByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + name));
         boolean published = store.published(model.id()).isPresent();
@@ -193,7 +210,6 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public VersionListResponse listVersions(String modelName) throws SQLException {
-        var store = ctx.store();
         var model = store.findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         List<VersionSummary> out = new ArrayList<>();
@@ -207,25 +223,24 @@ public class ModelService {
 
     public ModelVersionView createDraft(String modelName, String doc, String by)
             throws SQLException {
-        var store = ctx.store();
         var model = store.findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
-        AdminContext.requireText(doc, "doc");
-        var v = store.createDraft(model.id(), doc, AdminContext.textOr(by, "anonymous"));
+        AdminSupport.requireText(doc, "doc");
+        var v = store.createDraft(model.id(), doc, AdminSupport.textOr(by, "anonymous"));
         return versionView(v);
     }
 
     public ModelVersionView getVersion(long id) throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         return versionView(v);
     }
 
     public ModelVersionView updateDraft(long id, UpdateDraftRequest req) throws SQLException {
-        String doc = AdminContext.requireText(req.doc(), "doc");
+        String doc = AdminSupport.requireText(req.doc(), "doc");
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
-        var v = ctx.store().updateDraft(id, doc, rev,
-                AdminContext.textOr(req.by(), "anonymous"));
+        var v = store.updateDraft(id, doc, rev,
+                AdminSupport.textOr(req.by(), "anonymous"));
         return versionView(v);
     }
 
@@ -235,17 +250,16 @@ public class ModelService {
     }
 
     public Map<String, Object> publish(long id, PublishRequest req) throws SQLException {
-        var store = ctx.store();
-        String by = req == null ? "anonymous" : AdminContext.textOr(req.by(), "anonymous");
+        String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
         String note = req == null ? null : req.note();
 
         var version = store.byId(id).orElseThrow(() ->
                 new IllegalArgumentException("版本不存在：" + id));
         var model = ModelStore.validate(version.doc());
 
-        var dangling = !ctx.conceptCheckEnabled()
+        var dangling = !ontologyRuntime.conceptCheckEnabled()
                 ? List.<ConceptReferences.Reference>of()
-                : ConceptReferences.dangling(model, ctx.activeOntology().concepts());
+                : ConceptReferences.dangling(model, ontologyRuntime.active().concepts());
         if (!dangling.isEmpty()) {
             List<Map<String, Object>> fields = new ArrayList<>();
             for (var r : dangling) {
@@ -270,7 +284,7 @@ public class ModelService {
                     details);
         }
 
-        var tableCheck = ctx.checkTables(model);
+        var tableCheck = businessDataSource.checkTables(model);
         if (!tableCheck.ok()) {
             List<Map<String, Object>> missing = new ArrayList<>();
             for (var m : tableCheck.missing()) {
@@ -290,7 +304,7 @@ public class ModelService {
                     details);
         }
 
-        var closureCheck = ctx.checkClosureTables(model);
+        var closureCheck = businessDataSource.checkClosureTables(model);
         if (!closureCheck.ok()) {
             List<Map<String, Object>> problems = new ArrayList<>();
             for (var p : closureCheck.problems()) {
@@ -313,20 +327,20 @@ public class ModelService {
 
         Map<String, Object> checkNote;
         if (tableCheck.skipped()) {
-            checkNote = AdminContext.map("skipped", true, "reason", tableCheck.reason());
+            checkNote = AdminSupport.map("skipped", true, "reason", tableCheck.reason());
         } else {
-            checkNote = AdminContext.map("skipped", false,
+            checkNote = AdminSupport.map("skipped", false,
                     "checkedDatasets", model.datasets().size());
         }
 
         store.publish(id, by, note);
         var v = store.byId(id).orElseThrow();
-        Map<String, Object> resp = AdminContext.versionMap(v);
+        Map<String, Object> resp = AdminSupport.versionMap(v);
         resp.put("tableCheck", checkNote);
         if (model.relationships().stream().noneMatch(r -> r.hasClosure())) {
             resp.put("closureCheck", "none");
         } else if (closureCheck.skipped()) {
-            resp.put("closureCheck", AdminContext.map(
+            resp.put("closureCheck", AdminSupport.map(
                     "skipped", true, "reason", closureCheck.reason()));
         } else {
             Map<String, Object> cc = new LinkedHashMap<>();
@@ -347,19 +361,19 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> lint(long id) throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
         try {
             var model = ModelStore.validate(v.doc());
-            var findings = ctx.lintOf(model);
+            var findings = publishedModels.lintOf(model);
             out.put("ok", findings.isEmpty());
             List<Map<String, Object>> arr = new ArrayList<>();
             for (ModelLint.Finding f : findings) {
                 Map<String, Object> o = new LinkedHashMap<>();
                 o.put("relationship", f.relationship());
                 o.put("problem", f.problem());
-                AdminContext.putIfNotNull(o, "suggested", f.suggested());
+                AdminSupport.putIfNotNull(o, "suggested", f.suggested());
                 arr.add(o);
             }
             out.put("findings", arr);
@@ -371,11 +385,11 @@ public class ModelService {
     }
 
     public Map<String, Object> preview(long id, PreviewRequest req) throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         List<String> metrics = req.metrics() == null ? List.of() : req.metrics();
         List<String> groupBy = req.groupBy() == null ? List.of() : req.groupBy();
-        String dialect = AdminContext.textOr(req.dialect(), ctx.defaultDialect());
+        String dialect = AdminSupport.textOr(req.dialect(), metaDefaultDialect());
 
         Map<String, Object> out = new LinkedHashMap<>();
         try {
@@ -408,11 +422,11 @@ public class ModelService {
 
     public Map<String, Object> impact(long id, Integer daysParam, Integer limitParam)
             throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
 
-        Connection auditConn = ctx.auditConn();
+        Connection auditConn = this.auditConn.connection();
         if (auditConn == null) {
             out.put("available", false);
             out.put("reason", "服务端没有接审计库，看不了历史查询。"
@@ -433,12 +447,12 @@ public class ModelService {
             }
 
             var newModel = ModelStore.validate(v.doc());
-            SemanticModel oldModel = ctx.store().published(v.modelId())
+            SemanticModel oldModel = store.published(v.modelId())
                     .map(pub -> ModelStore.validate(pub.doc()))
                     .orElse(null);
 
             var report = ImpactAnalysis.analyze(
-                    oldModel, newModel, samples, SqlDialect.of(ctx.defaultDialect()));
+                    oldModel, newModel, samples, SqlDialect.of(metaDefaultDialect()));
 
             out.put("available", true);
             out.put("days", days);
@@ -482,7 +496,7 @@ public class ModelService {
 
     public Map<String, Object> lineage(long id, String oneMetric, String oneField)
             throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         SemanticModel model;
         try {
@@ -566,12 +580,12 @@ public class ModelService {
         Map<String, Object> graph = new LinkedHashMap<>();
         List<Map<String, Object>> nodes = new ArrayList<>();
         for (var n : g.nodes()) {
-            nodes.add(AdminContext.map("id", n.id(), "layer", n.layer().name(),
+            nodes.add(AdminSupport.map("id", n.id(), "layer", n.layer().name(),
                     "label", n.label()));
         }
         List<Map<String, Object>> edges = new ArrayList<>();
         for (var e : g.edges()) {
-            edges.add(AdminContext.map("from", e.from(), "to", e.to(),
+            edges.add(AdminSupport.map("from", e.from(), "to", e.to(),
                     "kind", e.kind().name()));
         }
         graph.put("nodes", nodes);
@@ -580,7 +594,7 @@ public class ModelService {
 
         if (v.status() == ModelVersion.Status.PUBLISHED) {
             try {
-                var all = ctx.publishedModels();
+                var all = publishedModels.all();
                 var report = CrossModelLineage.analyze(all);
                 List<Map<String, Object>> outside = new ArrayList<>();
                 for (var l : report.links()) {
@@ -647,7 +661,7 @@ public class ModelService {
     }
 
     public Map<String, Object> crossModelLineage() throws SQLException {
-        var models = ctx.publishedModels();
+        var models = publishedModels.all();
         var report = CrossModelLineage.analyze(models);
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -671,7 +685,7 @@ public class ModelService {
         Map<String, Object> graph = new LinkedHashMap<>();
         List<Map<String, Object>> nodes = new ArrayList<>();
         for (var n : g.nodes()) {
-            nodes.add(AdminContext.map("id", n.id(), "name", n.name(),
+            nodes.add(AdminSupport.map("id", n.id(), "name", n.name(),
                     "linkCount", n.linkCount()));
         }
         List<Map<String, Object>> edges = new ArrayList<>();
@@ -703,7 +717,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> modelStructureGet(long id) throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out;
         try {
@@ -723,7 +737,7 @@ public class ModelService {
 
     public Map<String, Object> modelStructurePost(long id, ModelStructureRequest req)
             throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         if (v.status() != ModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "not_draft",
@@ -912,7 +926,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> editConcepts(long id, EditConceptsRequest req) throws SQLException {
-        var v = ctx.store().byId(id).orElseThrow(() ->
+        var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         if (v.status() != ModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "invalid_state",
@@ -924,10 +938,10 @@ public class ModelService {
 
         List<ConceptEditor.Change> changes = new ArrayList<>();
         for (var n : req.changes()) {
-            AdminContext.requireText(n.dataset(), "dataset");
-            AdminContext.requireText(n.field(), "field");
+            AdminSupport.requireText(n.dataset(), "dataset");
+            AdminSupport.requireText(n.field(), "field");
             changes.add(new ConceptEditor.Change(n.dataset(), n.field(),
-                    AdminContext.optionalText(n.concept())));
+                    AdminSupport.optionalText(n.concept())));
         }
 
         String updated;

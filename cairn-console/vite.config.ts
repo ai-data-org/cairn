@@ -8,7 +8,7 @@ export default defineConfig({
     port: 5180,
     // 开发时把 /api/v1 代理到配置管理服务
     proxy: {
-      '/api/v1': { target: 'http://127.0.0.1:8081', changeOrigin: true },
+      '/api/v1': { target: 'http://127.0.0.1:8080', changeOrigin: true },
     },
   },
   build: {

@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.AdminServer;
 import com.liusongbo.cairn.web.config.ModelStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 阶段 1 组 A：{@code /api/v1/meta}、{@code /api/v1/concepts} 的端到端测试。
  *
  * <p>契约测试只验路由表面的（状态码, code）；这里验「新路径返回统一封套，
- * 且 data 内容与老路径一致」。业务内容本身由 {@code ModelAdminServerTest}
+ * 且 data 内容与老路径一致」。业务内容本身由 {@code AdminApiTest}
  * 覆盖，这里只抽一条有概念、有引用的路径证明搬运没有丢数据。
  */
 @DisplayName("阶段 1 组 A：/api/v1/meta 与 /api/v1/concepts")
@@ -32,7 +31,7 @@ class MetaConceptsApiTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private Connection conn;
-    private AdminServer admin;
+    private CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
@@ -43,7 +42,8 @@ class MetaConceptsApiTest {
                         + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
         var store = new ModelStore(conn);
         store.ensureSchema();
-        admin = AdminServer.start(0, store, null, "mysql");
+        admin = CairnApplication.start(CairnApplication.Config.ofStore(store, 0)
+                .adminDialect("mysql"));
         base = "http://127.0.0.1:" + admin.port();
     }
 

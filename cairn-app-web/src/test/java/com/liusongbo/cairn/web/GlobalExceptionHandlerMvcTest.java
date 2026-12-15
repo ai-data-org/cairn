@@ -32,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 这两步是框架行为，只有走一遍 MockMvc 才能证明。
  *
  * <p>用 {@code standaloneSetup} 而不是整个 Spring 上下文：这里要验的是
- * advice 与 MVC 的接线，不是上下文装配（那个由 {@code ModelAdminServerTest}
+ * advice 与 MVC 的接线，不是上下文装配（那个由 {@code AdminApiTest}
  * 真起服务覆盖）。
  */
 @DisplayName("GlobalExceptionHandler 在 MVC 链路上")

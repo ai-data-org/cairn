@@ -1,11 +1,12 @@
-package com.liusongbo.cairn.web.spring;
+package com.liusongbo.cairn.web.config;
 
 import com.liusongbo.cairn.ontology.Ontology;
 import com.liusongbo.cairn.web.audit.AuditSink;
-import com.liusongbo.cairn.web.config.ModelProvider;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.web.GlobalExceptionHandler;
+import com.liusongbo.cairn.web.controller.CairnQueryController;
+import com.liusongbo.cairn.web.service.CairnQueryService;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -14,6 +15,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.FilterType;
+import org.springframework.context.annotation.Import;
 
 /**
  * 查询服务的 Spring 配置。
@@ -35,13 +37,14 @@ import org.springframework.context.annotation.FilterType;
  */
 @Configuration(proxyBeanMethods = false)
 @EnableAutoConfiguration
-// **只扫查询端点**。配置台有自己的上下文（AdminSpringConfig）——
-// 两个都扫会让查询上下文去找 ModelAdminServer，而它不存在。
+// **只扫查询端点**与全局异常处理。配置台的控制器/服务由 AdminSpringConfig 扫描，
+// 统一应用（CairnApplication）会同时导入两者；文件模式只需要本类。
+@Import(GlobalExceptionHandler.class)
 @ComponentScan(basePackageClasses = CairnQueryController.class,
         useDefaultFilters = false,
         includeFilters = @ComponentScan.Filter(
                 type = FilterType.ASSIGNABLE_TYPE,
-                classes = {CairnQueryController.class, GlobalExceptionHandler.class}))
+                classes = {CairnQueryController.class}))
 public class CairnSpringConfig {
 
     /**

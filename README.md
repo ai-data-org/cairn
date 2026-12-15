@@ -404,8 +404,8 @@ rm -rf ../cairn-app-web/src/main/resources/console
 mkdir -p ../cairn-app-web/src/main/resources/console
 cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
-./bin/cairn serve --store --port 8080 --console-port 8081
-# 配置台 http://127.0.0.1:8081/console/models
+./bin/cairn serve --store --port 8080
+# 配置台 http://127.0.0.1:8080/console/models
 ```
 
 **关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
@@ -421,10 +421,10 @@ cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
 ```bash
 # 跑一轮体检（cron 里定时调它，把 notifications 转到你的通知渠道）
-curl -s -X POST http://127.0.0.1:8081/api/v1/health/run
+curl -s -X POST http://127.0.0.1:8080/api/v1/health/run
 
 # 当前健康度
-curl -s http://127.0.0.1:8081/api/v1/health
+curl -s http://127.0.0.1:8080/api/v1/health
 ```
 顶栏的 **⌘K / Ctrl+K** 跨模型搜指标、表、字段。
 
@@ -503,7 +503,7 @@ export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
 
 ```bash
 docker compose up -d
-# 配置台 http://localhost:8081/console/
+# 配置台 http://localhost:8080/console/
 ```
 
 compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开）加一个 Cairn。

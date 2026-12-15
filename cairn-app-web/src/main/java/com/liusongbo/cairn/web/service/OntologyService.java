@@ -5,6 +5,7 @@ import com.liusongbo.cairn.spec.ossie.ConceptReferences;
 import com.liusongbo.cairn.web.RequestValidationException;
 import com.liusongbo.cairn.web.config.ModelVersion;
 import com.liusongbo.cairn.web.config.OntologyStore;
+import com.liusongbo.cairn.web.support.AdminSupport;
 import com.liusongbo.cairn.web.dto.CreateOntologyRequest;
 import com.liusongbo.cairn.web.dto.OntologyStructureRequest;
 import com.liusongbo.cairn.web.dto.PublishRequest;
@@ -32,15 +33,20 @@ public class OntologyService {
 
     private static final Logger log = LoggerFactory.getLogger(OntologyService.class);
 
-    private final AdminContext ctx;
+    private final OntologyStore ontologies;
+    private final OntologyRuntime ontologyRuntime;
+    private final PublishedModels publishedModels;
 
-    public OntologyService(AdminContext ctx) {
-        this.ctx = ctx;
+    public OntologyService(OntologyStore ontologies, OntologyRuntime ontologyRuntime,
+                           PublishedModels publishedModels) {
+        this.ontologies = ontologies;
+        this.ontologyRuntime = ontologyRuntime;
+        this.publishedModels = publishedModels;
     }
 
     public Map<String, Object> listOntologies() throws SQLException {
-        var store = ctx.ontologies();
-        var active = ctx.conceptCheckEnabled()
+        var store = ontologies;
+        var active = ontologyRuntime.conceptCheckEnabled()
                 ? store.latestPublished().orElse(null) : null;
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -77,23 +83,23 @@ public class OntologyService {
     }
 
     public Map<String, Object> createOntology(CreateOntologyRequest req) throws SQLException {
-        String name = AdminContext.requireText(req.name(), "name");
+        String name = AdminSupport.requireText(req.name(), "name");
         String description = req.description();
-        long id = ctx.ontologies().create(name, description);
-        String by = AdminContext.textOr(req.by(), "anonymous");
+        long id = ontologies.create(name, description);
+        String by = AdminSupport.textOr(req.by(), "anonymous");
         String initial = "name: " + name + "\n"
                 + (description == null ? "" : "description: "
-                        + AdminContext.yamlScalar(description) + "\n")
+                        + AdminSupport.yamlScalar(description) + "\n")
                 + "ontology: []\n";
-        long draftId = ctx.ontologies().createDraft(id, initial, by).id();
-        return AdminContext.map("id", id, "name", name, "draftId", draftId);
+        long draftId = ontologies.createDraft(id, initial, by).id();
+        return AdminSupport.map("id", id, "name", name, "draftId", draftId);
     }
 
     public Map<String, Object> deleteOntology(String name) throws SQLException {
-        var store = ctx.ontologies();
+        var store = ontologies;
         var summary = store.findByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体不存在：" + name));
-        Long activeId = ctx.conceptCheckEnabled()
+        Long activeId = ontologyRuntime.conceptCheckEnabled()
                 ? store.latestPublished()
                     .map(OntologyStore.OntologySummary::id).orElse(null)
                 : null;
@@ -103,14 +109,14 @@ public class OntologyService {
             throw new RequestValidationException(409, "cannot_delete", e.getMessage());
         }
         log.info("本体已废弃：{}", name);
-        return AdminContext.map("status", "deleted", "name", name);
+        return AdminSupport.map("status", "deleted", "name", name);
     }
 
     public Map<String, Object> listOntologyVersions(String name) throws SQLException {
-        var o = ctx.ontologies().findByName(name).orElseThrow(() ->
+        var o = ontologies.findByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体不存在：" + name));
         List<Map<String, Object>> arr = new ArrayList<>();
-        for (var v : ctx.ontologies().versions(o.id())) {
+        for (var v : ontologies.versions(o.id())) {
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("id", v.id());
             n.put("versionNo", v.versionNo());
@@ -120,22 +126,22 @@ public class OntologyService {
             n.put("updatedBy", v.updatedBy());
             arr.add(n);
         }
-        return AdminContext.map("ontologyId", o.id(),
+        return AdminSupport.map("ontologyId", o.id(),
                 "ontologyName", o.name(), "versions", arr);
     }
 
     public Map<String, Object> createOntologyDraft(String name, String doc, String by)
             throws SQLException {
-        var o = ctx.ontologies().findByName(name).orElseThrow(() ->
+        var o = ontologies.findByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体不存在：" + name));
-        AdminContext.requireText(doc, "doc");
-        var v = ctx.ontologies().createDraft(o.id(), doc,
-                AdminContext.textOr(by, "anonymous"));
+        AdminSupport.requireText(doc, "doc");
+        var v = ontologies.createDraft(o.id(), doc,
+                AdminSupport.textOr(by, "anonymous"));
         return ontologyVersionBody(v);
     }
 
     public Map<String, Object> getOntologyVersion(long id) throws SQLException {
-        var v = ctx.ontologies().versionById(id).orElseThrow(() ->
+        var v = ontologies.versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体版本不存在"));
         return ontologyVersionBody(v);
     }
@@ -143,14 +149,14 @@ public class OntologyService {
     public Map<String, Object> updateOntologyDraft(long id, UpdateDraftRequest req)
             throws SQLException {
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
-        String doc = AdminContext.requireText(req.doc(), "doc");
-        var v = ctx.ontologies().updateDraft(id, doc, rev,
-                AdminContext.textOr(req.by(), "anonymous"));
+        String doc = AdminSupport.requireText(req.doc(), "doc");
+        var v = ontologies.updateDraft(id, doc, rev,
+                AdminSupport.textOr(req.by(), "anonymous"));
         return ontologyVersionBody(v);
     }
 
     public Map<String, Object> structureGet(long id) throws SQLException {
-        var v = ctx.ontologies().versionById(id).orElseThrow(() ->
+        var v = ontologies.versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
         try {
@@ -181,7 +187,7 @@ public class OntologyService {
 
     public Map<String, Object> structurePost(long id, OntologyStructureRequest req)
             throws SQLException {
-        var v = ctx.ontologies().versionById(id).orElseThrow(() ->
+        var v = ontologies.versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体版本不存在"));
         if (v.status() != ModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "not_draft",
@@ -201,7 +207,7 @@ public class OntologyService {
         }
         List<OntologyDocumentTree.ConceptView> concepts = new ArrayList<>();
         for (var c : req.concepts()) {
-            AdminContext.requireText(c.concept(), "concept");
+            AdminSupport.requireText(c.concept(), "concept");
             concepts.add(OntologyDocumentTree.ConceptView.of(
                     c.concept(), c.type(),
                     c.extends_() == null ? List.of() : c.extends_(),
@@ -261,11 +267,11 @@ public class OntologyService {
     }
 
     public Map<String, Object> impact(long id) throws SQLException {
-        var v = ctx.ontologies().versionById(id).orElseThrow(() ->
+        var v = ontologies.versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "本体版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("available", ctx.conceptCheckEnabled());
-        if (!ctx.conceptCheckEnabled()) {
+        out.put("available", ontologyRuntime.conceptCheckEnabled());
+        if (!ontologyRuntime.conceptCheckEnabled()) {
             out.put("reason", "本体能力还没启用（还没有已发布的本体），"
                     + "概念归属不会被校验，这次发布也不会有悬空引用。");
             return out;
@@ -273,8 +279,8 @@ public class OntologyService {
         try {
             var parsed = OntologyStore.toOntology(v.doc());
             var impact = ConceptReferences.impactOnPublish(
-                    ctx.publishedModels(), parsed.concepts());
-            out.putAll(AdminContext.impactBody(impact));
+                    publishedModels.all(), parsed.concepts());
+            out.putAll(AdminSupport.impactBody(impact));
         } catch (RuntimeException e) {
             out.put("available", false);
             out.put("reason", "本体文档无法解析，无法分析影响面：" + e.getMessage());
@@ -283,18 +289,18 @@ public class OntologyService {
     }
 
     public Map<String, Object> publish(long id, PublishRequest req) throws SQLException {
-        String by = req == null ? "anonymous" : AdminContext.textOr(req.by(), "anonymous");
-        ctx.ontologies().publish(id, by);
-        var v = ctx.ontologies().versionById(id).orElseThrow();
+        String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
+        ontologies.publish(id, by);
+        var v = ontologies.versionById(id).orElseThrow();
 
         var impact = new LinkedHashMap<String, List<ConceptReferences.Reference>>();
         try {
             var parsed = OntologyStore.toOntology(v.doc());
-            if (ctx.conceptCheckEnabled()) {
+            if (ontologyRuntime.conceptCheckEnabled()) {
                 impact.putAll(ConceptReferences.impactOnPublish(
-                        ctx.publishedModels(), parsed.concepts()));
+                        publishedModels.all(), parsed.concepts()));
             }
-            ctx.setActiveOntology(parsed, true);
+            ontologyRuntime.setActive(parsed, true);
 
             if (impact.isEmpty()) {
                 log.info("本体已生效：v{}（{} 个概念，{} 个有子类型），没有已发布模型受影响",
@@ -307,7 +313,7 @@ public class OntologyService {
                                 + "按这些概念筛选将不再展开子类型，但查询不会报错。涉及模型：{}",
                         v.versionNo(), impact.size(), fields, impact.keySet());
             }
-            ctx.notifyOntologyChanged(parsed);
+            ontologyRuntime.activatePublished(parsed);
         } catch (RuntimeException e) {
             log.error("本体发布后解析失败：{}", e.getMessage(), e);
             throw new RequestValidationException(500, "bad_ontology",
@@ -315,7 +321,7 @@ public class OntologyService {
         }
 
         Map<String, Object> out = ontologyVersionBody(v);
-        out.putAll(AdminContext.impactBody(impact));
+        out.putAll(AdminSupport.impactBody(impact));
         return out;
     }
 

@@ -92,7 +92,7 @@ public final class Main {
      * @param modelProvider 模型来源
      * @param open          是否用全放行策略
      */
-    private static CairnServer serveWith(int port,
+    private static CairnApplication.Running serveWith(int port,
                                          com.liusongbo.cairn.web.config.ModelProvider modelProvider,
                                          boolean open,
                                          com.liusongbo.cairn.ontology.Ontology ontology)
@@ -103,7 +103,7 @@ public final class Main {
     /**
      * @param storeSources 注册表里的数据源。null 时用环境变量里的通配数据源
      */
-    private static CairnServer serveWith(int port,
+    private static CairnApplication.Running serveWith(int port,
                                          com.liusongbo.cairn.web.config.ModelProvider modelProvider,
                                          boolean open,
                                          com.liusongbo.cairn.ontology.Ontology ontology,
@@ -147,10 +147,17 @@ public final class Main {
         var dialect = storeSources != null
                 ? dialectOfSources(storeSources, datasourceDialect())
                 : datasourceDialect();
-        return CairnServer.start(port, modelProvider, policy, runner,
-                audit == null ? com.liusongbo.cairn.web.audit.AuditSink.stderr() : audit,
-                allPools, ontology, dialect);
-        // 不退出主线程 —— HttpServer 的线程池需要进程存活
+        var cfg = new CairnApplication.Config();
+        cfg.port = port;
+        cfg.modelProvider = modelProvider;
+        cfg.policy = policy;
+        cfg.runner = runner;
+        cfg.audit = audit == null
+                ? com.liusongbo.cairn.web.audit.AuditSink.stderr() : audit;
+        cfg.poolToClose = allPools;
+        cfg.ontology = ontology;
+        cfg.queryDialect = dialect;
+        return CairnApplication.start(cfg);
     }
 
     /**
@@ -161,12 +168,10 @@ public final class Main {
      */
     private static void runStoreMode(String[] args) throws Exception {
         int port = 8080;
-        int consolePort = 8081;
         boolean open = false;
         for (int i = 2; i < args.length; i++) {
             switch (args[i]) {
                 case "--port" -> port = Integer.parseInt(args[++i]);
-                case "--console-port" -> consolePort = Integer.parseInt(args[++i]);
                 case "--open" -> open = true;
                 default -> {
                     log.error("未知参数：{}", args[i]);
@@ -208,72 +213,100 @@ public final class Main {
             }
         }
 
-        var admin = com.liusongbo.cairn.web.config.AdminServer.start(
-                consolePort, store, auditReadConn, datasourceDialect().name());
-        // 界面要说实话：--open 下策略存了也不生效
-        admin.setPolicyEnforced(!open);
-
         // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
         // 带 enabled 标记：它决定「模型声明概念时要不要校验」。
         // 不能只看概念集是否为空 —— 空本体与从未配置在类型上无法区分。
         var active = RuntimeConfig.activeOntology(store);
         var ontology = active.ontology();
-        admin.setActiveOntology(ontology, active.enabled());
-        Runtime.getRuntime().addShutdownHook(new Thread(admin::stop));
 
-        // 查询服务复用文件模式的那套（数据源、审计、池）
         // 数据源：注册表优先，环境变量兜底。
         //
         // 注册表里一个都没有时，回落到旧的单通配数据源 ——
         // 那是最早的部署方式，不能因为加了注册表就让老部署起不来。
         var storeSources = dataSourcesFromStore(store);
-        var queryServer = serveWith(port, provider, open, ontology, storeSources);
-        // 发布前校验要能连到**业务库**。配置库模式下业务库来自数据源注册表，
-        // 与 CAIRN_JDBC_URL 无关 —— 不接这一段的话，发布校验永远走「跳过」：
-        // 界面显示「已发布」，而表是否存在、闭包表是否完整一项都没验过。
-        if (storeSources != null && !storeSources.isEmpty()) {
-            admin.setBusinessConnections(
-                    name -> {
-                        try {
-                            return storeSources.connect(name);
-                        } catch (java.sql.SQLException e) {
-                            throw new IllegalStateException(e.getMessage(), e);
-                        }
-                    },
-                    name -> {
-                        var c = storeSources.config(name);
-                        return c == null ? datasourceDialect().name() : c.dialect().name();
-                    });
+        var sources = storeSources != null ? storeSources : dataSourcesFromEnv();
+        var runner = sources.isEmpty() ? null
+                : new com.liusongbo.cairn.exec.QueryRunner(sources);
+        if (runner == null) {
+            log.warn("未配置数据源（CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
         }
-        // 试查要转发到查询服务 —— 走真实链路，结果也进审计
-        admin.setQueryBase("http://127.0.0.1:" + port);
-        // 本体在配置台里发布后要让查询侧立刻拿到新的，否则要重启才生效
-        admin.onOntologyChanged(queryServer::swapOntology);
+        var audit = auditFromEnv();
+        if (audit == null) {
+            log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
+        }
+        java.lang.AutoCloseable pool =
+                sources instanceof com.liusongbo.cairn.exec.HikariPooledDataSources p ? p : null;
+        var auditPool = audit instanceof ClosableAudit ca ? ca : null;
+        java.lang.AutoCloseable allPools = combine(pool, auditPool);
 
-        // 权限策略同样来自库（ADR-0007 默认拒绝）。
+        // 默认方言：注册表里所有数据源方言一致时用它。
+        var storeDialect = storeSources != null
+                ? dialectOfSources(storeSources, datasourceDialect())
+                : datasourceDialect();
+
+        // 权限策略来自库（ADR-0007 默认拒绝）。
         //
-        // 顺序很重要：serveWith 先给了全拒，这里再换成库里那份。
-        // 反过来做的话，从建服务到读库之间有一个窗口是全放行 ——
-        // 那段时间进来的查询会看到全部数据。
+        // **启动前就读库里那份**，而不是先起全拒再换 —— 那会留下一个窗口。
+        // --open 时忽略库里的策略（查询侧全放行），配置台显示「未生效」。
+        com.liusongbo.cairn.spec.auth.AccessPolicy policy;
         if (open) {
-            log.warn("--open 忽略库里的权限策略。保存策略后会立即生效。");
+            policy = Policies.open();
+            log.warn("--open 使用全放行策略，忽略库里的权限策略。仅适用于本地开发。");
         } else {
-            var stored = admin.loadPolicy();
-            queryServer.swapPolicy(stored);
-            String desc = stored instanceof com.liusongbo.cairn.spec.auth.RuleBasedPolicy r
+            try {
+                policy = new com.liusongbo.cairn.web.config.AccessPolicyStore(store.connection())
+                        .load();
+            } catch (Exception e) {
+                log.error("权限策略加载失败，回退到全拒：{}", e.getMessage());
+                policy = Policies.denyAll();
+            }
+            String desc = policy instanceof com.liusongbo.cairn.spec.auth.RuleBasedPolicy r
                     ? (r.rules().isEmpty() ? "未配置（全拒）" : r.rules().size() + " 条规则")
-                    : stored.getClass().getSimpleName();
+                    : policy.getClass().getSimpleName();
             log.info("权限策略：{}", desc);
         }
-        // 配置台保存后热更新。**必须接** —— 不接的话运维改了策略，
-        // 查询侧还是旧的，而界面上显示「已保存」。
-        admin.onPolicyChanged(queryServer::swapPolicy);
+
+        // 阶段 4：查询与配置台是**同一个 Spring 应用、同一个上下文、同一个端口**。
+        var cfg = CairnApplication.Config.ofStore(store, port);
+        cfg.auditConn = auditReadConn;
+        cfg.adminDialect = dialect(storeSources).name();
+        cfg.queryDialect = storeDialect;
+        cfg.modelProvider = provider;
+        cfg.policy = policy;
+        cfg.ontology = ontology;
+        cfg.conceptCheckEnabled = active.enabled();
+        cfg.policyEnforced = !open;
+        cfg.runner = runner;
+        cfg.audit = audit == null
+                ? com.liusongbo.cairn.web.audit.AuditSink.stderr() : audit;
+        cfg.poolToClose = allPools;
+        // 发布前校验要能连到业务库（来源：数据源注册表）。
+        if (storeSources != null && !storeSources.isEmpty()) {
+            cfg.businessOpen = name -> {
+                try {
+                    return storeSources.connect(name);
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+            };
+            cfg.businessDialect = name -> {
+                var c = storeSources.config(name);
+                return c == null ? datasourceDialect().name() : c.dialect().name();
+            };
+        }
+        // 配置库模式下业务库来自数据源注册表，与 CAIRN_JDBC_URL 无关 ——
+        // 不接这一段的话，发布校验永远走「跳过」。
+        //
+        var server = CairnApplication.start(cfg);
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
     }
 
-    /** 委托给 {@link RuntimeConfig} —— 与 MCP 入口共用同一套「先库后文件」顺序。 */
-    private static com.liusongbo.cairn.ontology.Ontology loadOntology(
-            com.liusongbo.cairn.web.config.ModelStore store) {
-        return RuntimeConfig.ontology(store);
+    /** 配置台回放/预览用的方言名：与查询侧默认方言保持一致。 */
+    private static com.liusongbo.cairn.spec.emit.SqlDialect dialect(
+            com.liusongbo.cairn.exec.DataSources storeSources) {
+        return storeSources != null
+                ? dialectOfSources(storeSources, datasourceDialect())
+                : datasourceDialect();
     }
 
     /**

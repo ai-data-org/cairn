@@ -9,9 +9,11 @@ import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.ModelDocumentTree;
 import com.liusongbo.cairn.web.RequestValidationException;
-import com.liusongbo.cairn.web.config.AccessPolicyStore;
 import com.liusongbo.cairn.web.dto.PolicyCheckRequest;
+import com.liusongbo.cairn.web.config.AccessPolicyStore;
+import com.liusongbo.cairn.web.config.ModelStore;
 import com.liusongbo.cairn.web.dto.SavePolicyRequest;
+import com.liusongbo.cairn.web.support.AdminSupport;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -29,26 +31,31 @@ import java.util.stream.Collectors;
 @Service
 public class PolicyService {
 
-    private final AdminContext ctx;
+    private final ModelStore store;
+    private final AccessPolicyStore accessPolicies;
+    private final PolicyRuntime policyRuntime;
 
-    public PolicyService(AdminContext ctx) {
-        this.ctx = ctx;
+    public PolicyService(ModelStore store, AccessPolicyStore accessPolicies,
+                         PolicyRuntime policyRuntime) {
+        this.store = store;
+        this.accessPolicies = accessPolicies;
+        this.policyRuntime = policyRuntime;
     }
 
     public Map<String, Object> getPolicy() throws SQLException {
-        var doc = ctx.accessPolicies().current();
+        var doc = accessPolicies.current();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("doc", doc.doc());
         out.put("rev", doc.rev());
-        AdminContext.putIfNotNull(out, "updatedBy", doc.updatedBy());
+        AdminSupport.putIfNotNull(out, "updatedBy", doc.updatedBy());
         if (doc.updatedAt() != null) {
             out.put("updatedAt", doc.updatedAt().toString());
         }
         out.put("configured", !doc.isEmpty());
-        out.put("enforced", ctx.policyEnforced());
+        out.put("enforced", policyRuntime.enforced());
 
         if (doc.isEmpty()) {
-            out.put("note", ctx.policyEnforced()
+            out.put("note", policyRuntime.enforced()
                     ? "还没有配置策略。当前全部拒绝 —— 任何查询都会返回 FORBIDDEN。"
                     : "还没有配置策略。服务以 --open 运行，查询全放行 —— "
                             + "策略存了也不会生效。");
@@ -67,15 +74,15 @@ public class PolicyService {
     }
 
     public Map<String, Object> savePolicy(SavePolicyRequest req) throws SQLException {
-        String doc = AdminContext.requireText(req.doc(), "doc（策略文档原文）");
+        String doc = AdminSupport.requireText(req.doc(), "doc（策略文档原文）");
         int rev = req.rev() == null ? 0 : req.rev();
-        String by = AdminContext.textOr(req.by(), "unknown");
+        String by = AdminSupport.textOr(req.by(), "unknown");
 
         int next;
         RuleBasedPolicy loaded;
         try {
-            next = ctx.accessPolicies().save(doc, rev, by);
-            loaded = ctx.accessPolicies().load();
+            next = accessPolicies.save(doc, rev, by);
+            loaded = accessPolicies.load();
         } catch (AccessPolicyStore.ConflictException e) {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("expectedRev", e.expected());
@@ -84,16 +91,13 @@ public class PolicyService {
         } catch (PolicyLoader.PolicyFormatException e) {
             throw new RequestValidationException(400, "bad_policy", e.getMessage());
         }
-        ctx.setActivePolicy(loaded);
-        if (ctx.policyEnforced()) {
-            ctx.notifyPolicyChanged(loaded);
-        }
+        policyRuntime.applySaved(loaded);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rev", next);
         out.put("ruleCount", loaded.rules().size());
         out.put("status", "saved");
-        out.put("enforced", ctx.policyEnforced());
-        if (!ctx.policyEnforced()) {
+        out.put("enforced", policyRuntime.enforced());
+        if (!policyRuntime.enforced()) {
             out.put("note", "服务以 --open 运行，策略已保存但查询侧仍全放行。");
         }
         return out;
@@ -115,11 +119,11 @@ public class PolicyService {
         } catch (PolicyLoader.PolicyFormatException e) {
             throw new RequestValidationException(400, "bad_policy", e.getMessage());
         }
-        return AdminContext.map("doc", doc);
+        return AdminSupport.map("doc", doc);
     }
 
     public Map<String, Object> check(PolicyCheckRequest req) throws SQLException {
-        String user = AdminContext.textOr(req.user(), "anonymous");
+        String user = AdminSupport.textOr(req.user(), "anonymous");
         Set<String> roles = new LinkedHashSet<>();
         if (req.roles() != null) {
             roles.addAll(req.roles());
@@ -130,30 +134,28 @@ public class PolicyService {
         }
         var who = new Principal(user, roles, attrs);
 
-        String modelName = AdminContext.optionalText(req.model());
-        String metricName = AdminContext.optionalText(req.metric());
-        String datasetName = AdminContext.optionalText(req.dataset());
+        String modelName = AdminSupport.optionalText(req.model());
+        String metricName = AdminSupport.optionalText(req.metric());
+        String datasetName = AdminSupport.optionalText(req.dataset());
 
-        var policy = ctx.activePolicy();
-        if (!(policy instanceof RuleBasedPolicy rp)) {
-            return AdminContext.map("note", "当前策略不是规则驱动型，无法试算");
-        }
+        RuleBasedPolicy rp = policyRuntime.checkPolicy();
+        var policy = rp;
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("user", user);
-        out.put("enforced", ctx.policyEnforced());
+        out.put("enforced", policyRuntime.enforced());
         out.put("roles", new ArrayList<>(roles));
-        AdminContext.putIfNotNull(out, "metric", metricName);
-        AdminContext.putIfNotNull(out, "dataset", datasetName);
+        AdminSupport.putIfNotNull(out, "metric", metricName);
+        AdminSupport.putIfNotNull(out, "dataset", datasetName);
 
         SemanticModel model = null;
         if (modelName != null) {
-            var summary = ctx.store().findModelByName(modelName).orElse(null);
+            var summary = store.findModelByName(modelName).orElse(null);
             if (summary == null) {
                 throw new RequestValidationException(404, "unknown_model",
                         "模型不存在：" + modelName);
             }
-            var published = ctx.store().published(summary.id()).orElse(null);
+            var published = store.published(summary.id()).orElse(null);
             if (published == null) {
                 throw new RequestValidationException(409, "model_not_published",
                         "模型「" + modelName + "」没有已发布版本，无法试算");
@@ -244,8 +246,8 @@ public class PolicyService {
                     ro.put("effect", r.effect().name().toLowerCase());
                     ro.put("roles", r.roles().isEmpty()
                             ? "所有人" : String.join(", ", r.roles()));
-                    AdminContext.putIfNotNull(ro, "dataset", r.dataset());
-                    AdminContext.putIfNotNull(ro, "metric", r.metric());
+                    AdminSupport.putIfNotNull(ro, "dataset", r.dataset());
+                    AdminSupport.putIfNotNull(ro, "metric", r.metric());
                     matched.add(ro);
                     n++;
                 }

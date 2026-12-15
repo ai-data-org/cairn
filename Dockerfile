@@ -79,13 +79,13 @@ COPY --from=build /build/examples /app/examples
 RUN chown -R cairn:cairn /app
 USER cairn
 
-# 查询端口 / 配置台端口
-EXPOSE 8080 8081
+# 查询端点与配置台共用一个端口
+EXPOSE 8080
 
 # 健康检查打的是配置台的 /api/v1/meta —— 它不需要模型也不需要数据源，
 # 进程活着就能答。用 /query 会让「没配数据源」被误判成「服务挂了」。
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8081/api/v1/meta >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1:8080/api/v1/meta >/dev/null || exit 1
 
 # 默认用配置库模式。**不加 --open** —— 那个开关只该在本地开发时出现，
 # 而镜像的默认值会被直接搬进生产。

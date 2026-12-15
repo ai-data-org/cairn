@@ -1,6 +1,6 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：已完成（阶段 0–3、阶段 5 的端点迁移；阶段 4 单应用合并未做）
+- 状态：已完成（阶段 0–5，含阶段 4 单应用单端口合并）
 - 日期：2026-12-14（阶段 0 于 2026-12-15 完成）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
@@ -100,24 +100,26 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
   `VersionController`、`OntologyController`、`LineageController`、`CatalogController`、
   `GovernanceController`、`AuditController`、`PolicyController`、`ConsoleController`
   （静态资源 + SPA 回退）
-- 业务在 `com.liusongbo.cairn.web.service`：`AdminContext`（共享状态与依赖）、
-  `ModelService`、`OntologyService`、`GovernanceService`、`AuditService`、
-  `PolicyService`、`CatalogService`
+- 业务在 `com.liusongbo.cairn.web.service`：`ModelService`、`OntologyService`、
+  `GovernanceService`、`AuditService`、`PolicyService`、`CatalogService`、`MetaService`，
+  以及按职责拆分的运行时 bean（`OntologyRuntime`、`PolicyRuntime`、`PublishedModels`、
+  `BusinessDataSource`）；各领域存储（`OntologyStore`、`AccessPolicyStore` 等）由
+  `AdminBeans` 统一声明为 Spring bean，不再有共享状态对象
 - 请求体是强类型 record DTO（`com.liusongbo.cairn.web.dto`），响应是 `Result<T>` 或
   `Result<Map<String,Object>>`，由 Jackson 3 直接序列化；错误统一走
   `GlobalExceptionHandler`（`{code, message, details}`，无 `status`）
-- `AdminServer` 取代 `ModelAdminServer.start(...)`：只负责拉起 Spring 上下文与委托运行时
-  状态 setter；`ModelAdminServer` / `AdminRequest` / `AdminResponse` / `AdminController` /
-  `JsonResponse` 均已删除
+- `CairnApplication` 是唯一 Spring 应用与启动入口（`start(Config)` 返回运行句柄）；
+  `AdminServer` / `CairnServer` / `ModelAdminServer` / `AdminRequest` / `AdminResponse` /
+  `AdminController` / `JsonResponse` 均已删除
 - 查询端 `CairnQueryController` 直接返回 Jackson 3 `JsonNode`，不再手工 `ObjectWriter`
 - MCP 侧改用 `CairnMcpJson.mapper()`（Jackson 3，MCP SDK 0.17.2）
 - 前端 `cairn-console` 全程走 `/api/v1`，`npm run build` 通过
-- 测试：`AdminRouteContractTest`、`ModelAdminServerTest`、`MetaConceptsApiTest`、
-  `WebFoundationTest`、`GlobalExceptionHandlerMvcTest` 全部迁到新路径/封套/`AdminServer`
+- 测试：`AdminRouteContractTest`、`AdminApiTest`、`MetaConceptsApiTest`、
+  `QueryHttpTest`、`WebFoundationTest`、`GlobalExceptionHandlerMvcTest` 全部迁到新路径/封套/`CairnApplication`
 - `mvn -o verify` BUILD SUCCESS
 
-> 注：阶段 4（合并成单一 Spring 应用、单端口）尚未实施，当前查询与配置台仍是两个
-> Spring 上下文（两个端口）。
+> 阶段 4 已完成：查询端点与配置台合并为单一 Spring 应用、单一端口（默认 8080），
+> 配置台仅在有配置库（`--store`）时装配；试查直接调用 `CairnQueryService`，不再回环 HTTP。
 
 ## 四、分阶段执行
 
@@ -250,18 +252,9 @@ DTO 能解析且编译结果一致。
 
 ### 阶段 4：合并成单一应用
 
-1. 新建 `CairnApplication`（`@SpringBootApplication`），包扫描
-   `com.liusongbo.cairn.web`。
-2. `CairnServer.start(...)` 与 `ModelAdminServer.start(...)` 保留为
-   **兼容入口**，内部改为启动同一个上下文、绑定同一个端口 —— 老代码
-   （和既有测试）不用改。
-3. 两个端口继续监听**同一上下文**（一个 context 两个 connector，或用
-   反向代理），让按老端口分流的调用方无感。
-4. 下一版再收掉一个端口。
-
-**为什么不直接换**：部署环境的网关规则不是这个仓库能改的。
-「同一上下文、两个端口」让代码先合并，端口再慢慢收 —— 每一步都
-可以单独停。
+已完成：`CairnApplication` 作为唯一 Spring 应用，查询端点与配置台共用
+同一上下文与同一端口（默认 8080）；`CairnServer` 与 `AdminServer` 兼容入口
+已删除，测试直接启动 `CairnApplication`。
 
 ### 阶段 5：收尾
 

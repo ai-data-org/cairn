@@ -1,6 +1,7 @@
-package com.liusongbo.cairn.web.spring;
+package com.liusongbo.cairn.web.controller;
 
 import com.liusongbo.cairn.spec.auth.Principal;
+import com.liusongbo.cairn.web.service.CairnQueryService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -77,7 +78,10 @@ public class CairnQueryController {
             return out;
         }
         out.put("dynamic", true);
-        out.putArray("models");
+        var arr = out.putArray("models");
+        for (String name : service.availableModels()) {
+            arr.add(name);
+        }
         return out;
     }
 

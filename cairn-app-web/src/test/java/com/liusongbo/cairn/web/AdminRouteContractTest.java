@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.AdminServer;
 import com.liusongbo.cairn.web.config.ModelStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <h2>这份测试为什么存在</h2>
  *
- * <p>它**不是**在测某个端点的业务逻辑（那是 {@code ModelAdminServerTest}
+ * <p>它**不是**在测某个端点的业务逻辑（那是 {@code AdminApiTest}
  * 的事）。它测的是**路由表面的形状**：
  *
  * <ul>
@@ -61,7 +60,7 @@ class AdminRouteContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private Connection conn;
-    private AdminServer admin;
+    private CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
@@ -72,7 +71,8 @@ class AdminRouteContractTest {
                         + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
         var store = new ModelStore(conn);
         store.ensureSchema();
-        admin = AdminServer.start(0, store, null, "mysql");
+        admin = CairnApplication.start(CairnApplication.Config.ofStore(store, 0)
+                .adminDialect("mysql"));
         base = "http://127.0.0.1:" + admin.port();
     }
 
@@ -236,10 +236,10 @@ class AdminRouteContractTest {
     // ── 动作型端点 ──
 
     @Test
-    @DisplayName("/admin/try：POST 200（未接查询服务时返回 unavailable）、其余 405 method")
+    @DisplayName("/api/v1/try：POST 缺 query → 400 bad_request、其余 405 method")
     void tryEndpoint() throws Exception {
         expect("/admin/try", new String[][]{
-                st(405, "method"), st(200), st(405, "method"), st(405, "method")});
+                st(405, "method"), st(400, "bad_request"), st(405, "method"), st(405, "method")});
     }
 
     @Test
@@ -454,8 +454,8 @@ class AdminRouteContractTest {
         var r = call("GET", "/api/v1/nope", null);
         var body = JSON.readTree(r.body());
 
-        assertThat(r.statusCode()).isEqualTo(404);
-        assertThat(body.has("status")).isFalse();
+        assertThat(r.statusCode()).as("body=%s", r.body()).isEqualTo(404);
+        assertThat(body.has("status")).as("body=%s", r.body()).isFalse();
         assertThat(body.get("code").asText()).isEqualTo("not_found");
         assertThat(body.get("message").asText()).isNotBlank();
     }

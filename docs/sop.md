@@ -86,7 +86,7 @@ export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=root
 export CAIRN_AUDIT_JDBC_URL="$CAIRN_STORE_JDBC_URL"
 export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
 
-./bin/cairn serve --store --port 8080 --console-port 8081 --open
+./bin/cairn serve --store --port 8080 --open
 ```
 
 - `--open` = 全放行策略，**只能用于本地**。不加的话所有查询都返回 `FORBIDDEN`。
@@ -103,7 +103,7 @@ export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
 数据源：[*]（mysql，池 10）
 审计库已连接（池 4），脱敏字段：[]
 --open 使用全放行策略，仅适用于本地开发。
-配置管理端点监听 :8081
+Cairn 监听 :8080（查询端点与配置台共用）
 监听 :8080
 ```
 
@@ -114,7 +114,7 @@ export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
 
 ## 3. 配置台：建模型
 
-打开 <http://127.0.0.1:8081/console/models>。
+打开 <http://127.0.0.1:8080/console/models>。
 
 > **这一章不带概念归属。** 想用本体（按父概念筛自动含子概念），
 > 先做完第 4 章建本体、发布，再回来发一个带归属的新版本。
@@ -402,7 +402,7 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 - [ ] 去掉 `--open`，换成自己的 `AccessPolicy`
 - [ ] `CAIRN_JDBC_DIALECT` 显式配置（不依赖推断）
 - [ ] 审计库与业务库**分开**
-- [ ] 配置管理端点（8081）不暴露公网、或加反向代理认证
+- [ ] 服务端口（8080）不暴露公网、或加反向代理认证
 - [ ] 查询服务（8080）放在可信网关之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
 
@@ -449,13 +449,13 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 curl -s http://127.0.0.1:8080/health
 
 # 2. 有已发布模型
-curl -s http://127.0.0.1:8081/api/v1/models
+curl -s http://127.0.0.1:8080/api/v1/models
 
 # 3. 服务端方言正确
-curl -s http://127.0.0.1:8081/api/v1/meta        # data.dialect = "mysql"
+curl -s http://127.0.0.1:8080/api/v1/meta        # data.dialect = "mysql"
 
 # 4. 概念树对
-curl -s http://127.0.0.1:8081/api/v1/concepts
+curl -s http://127.0.0.1:8080/api/v1/concepts
 
 # 5. 编译能过
 curl -s -X POST http://127.0.0.1:8080/compile -H 'Content-Type: application/json' \
@@ -466,7 +466,7 @@ curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' 
   -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
 
 # 7. 审计有记录
-curl -s "http://127.0.0.1:8081/api/v1/versions/1/impact?days=7"
+curl -s "http://127.0.0.1:8080/api/v1/versions/1/impact?days=7"
 ```
 
 第 6 步最关键：**把返回的数字和直接查源表的数字对一遍**。
