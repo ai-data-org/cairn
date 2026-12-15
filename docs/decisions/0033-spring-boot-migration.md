@@ -27,7 +27,7 @@ Cairn 原先用 JDK 自带的 `com.sun.net.httpserver`，模块是 `cairn-spec` 
 |------|------|
 | Java | 21 |
 | Spring Boot | 4.1.0 |
-| Jackson 2 | 2.21.4（跟随 Boot 管理） |
+| Jackson 3 | 跟随 Spring Boot 4 管理（`tools.jackson`） |
 
 ### 二、模块改三段式命名
 
@@ -127,3 +127,15 @@ Boot 4 的 web 层用 Jackson 3（`tools.jackson`），Cairn 的代码用 Jackso
 那 4000 行里每一段注释都对应一次真实事故（fan trap 的拦截、闭包表的
 自反行、乐观锁的冲突处理……）。用「看起来更整齐」换掉「已经验证过的」，
 在正确性优先的项目里不是好交易。
+
+## 后续修订（2026-12-15）：完全 Spring MVC + Jackson 3
+
+后续把「适配器」一步走完（见 `docs/plans/endpoint-to-spring-mvc.md`）：
+
+- `ModelAdminServer`（手写分派 + 手拼 JSON）与 `AdminRequest`/`AdminResponse` 已删除；
+  所有配置台端点都是 `@RestController` + 强类型 record DTO，响应体是 `Result<T>`，
+  错误由 `GlobalExceptionHandler` 统一映射为 `{code, message, details}`（无 `status`）
+- 全栈（web、mcp、common 模块）统一使用 Spring Boot 4 的 Jackson 3（`tools.jackson`），
+  不再使用 Jackson 2 的 `ObjectMapper`；注解仍来自 `com.fasterxml.jackson.annotation`
+- MCP SDK 0.17.2 通过 `CairnMcpJson` 接入 Jackson 3（`mcp-json-jackson3` + networknt 适配器）
+- 基础包名按模块统一为 `com.liusongbo.cairn.<module>`（`spec` / `ontology` / `exec` / `web` / `mcp`）

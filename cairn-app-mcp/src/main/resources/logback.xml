@@ -35,7 +35,7 @@
 
   <property name="LOG_LEVEL" value="${CAIRN_LOG_LEVEL:-${env:CAIRN_LOG_LEVEL:-INFO}}"/>
 
-  <logger name="com.cairn" level="${LOG_LEVEL}"/>
+  <logger name="com.liusongbo.cairn" level="${LOG_LEVEL}"/>
   <logger name="io.modelcontextprotocol" level="WARN"/>
   <logger name="com.zaxxer.hikari" level="WARN"/>
   <logger name="com.mysql" level="WARN"/>

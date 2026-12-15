@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
 
   <parent>
-    <groupId>com.cairn</groupId>
+    <groupId>com.liusongbo.cairn</groupId>
     <artifactId>cairn-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
   </parent>
@@ -32,11 +32,11 @@
       <artifactId>slf4j-api</artifactId>
     </dependency>
     <dependency>
-      <groupId>com.fasterxml.jackson.core</groupId>
+      <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>
     <dependency>
-      <groupId>com.fasterxml.jackson.dataformat</groupId>
+      <groupId>tools.jackson.dataformat</groupId>
       <artifactId>jackson-dataformat-yaml</artifactId>
     </dependency>
     <!-- JSON Schema 校验：Ossie 自带 ossie-schema.json，用它比手写校验可靠 -->

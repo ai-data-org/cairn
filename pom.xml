@@ -23,7 +23,7 @@
     <relativePath/>
   </parent>
 
-  <groupId>com.cairn</groupId>
+  <groupId>com.liusongbo.cairn</groupId>
   <artifactId>cairn-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
@@ -38,7 +38,6 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
     </license>
   </licenses>
-
   <modules>
     <module>cairn-common-spec</module>
     <module>cairn-common-exec</module>
@@ -53,18 +52,11 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!--
-      Jackson 2 的版本**由 Spring Boot 的 parent 管理**，这里不要写死。
-
-      Boot 4 同时带 Jackson 3（tools.jackson，给 Boot 自己的 web 层用）
-      与 Jackson 2（com.fasterxml.jackson，给还在用 2 的库用）。
-      两边对注解包的要求不同：Jackson 3.1.4 要 jackson-annotations >= 2.21，
-      而写死 2.18.2 会让它在启动时抛 NoClassDefFoundError: JsonSerializeAs ——
-      错误指向一个「不存在的类」，而真实原因是注解包版本太低。
-
-      Cairn 自己的代码用 Jackson 2（ObjectMapper / JsonNode），
-      所以这里只声明版本跟随 Boot，不指定具体值。
+      Jackson 统一用 Spring Boot 4 管理的 Jackson 3（tools.jackson）。
+      注解包仍是 com.fasterxml.jackson.annotation（Jackson 3 继续沿用 2.x 注解）。
+      cairn-dataformat-yaml 用 tools.jackson.dataformat 的 3.1.x，与 Boot 对齐。
     -->
-    <jackson.version>2.21.4</jackson.version>
+    <jackson-dataformat-yaml.version>3.1.4</jackson-dataformat-yaml.version>
     <slf4j.version>2.0.17</slf4j.version>
     <logback.version>1.5.34</logback.version>
     <junit.version>5.11.4</junit.version>
@@ -76,13 +68,6 @@
 
   <dependencyManagement>
     <dependencies>
-      <dependency>
-        <groupId>com.fasterxml.jackson</groupId>
-        <artifactId>jackson-bom</artifactId>
-        <version>${jackson.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
       <dependency>
         <groupId>org.junit</groupId>
         <artifactId>junit-bom</artifactId>
@@ -96,27 +81,32 @@
         <version>${assertj.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
+        <groupId>tools.jackson.dataformat</groupId>
+        <artifactId>jackson-dataformat-yaml</artifactId>
+        <version>${jackson-dataformat-yaml.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.liusongbo.cairn</groupId>
         <artifactId>cairn-common-spec</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
+        <groupId>com.liusongbo.cairn</groupId>
         <artifactId>cairn-common-ontology</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
+        <groupId>com.liusongbo.cairn</groupId>
         <artifactId>cairn-app-web</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
+        <groupId>com.liusongbo.cairn</groupId>
         <artifactId>cairn-common-exec</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
+        <groupId>com.liusongbo.cairn</groupId>
         <artifactId>cairn-app-mcp</artifactId>
         <version>${project.version}</version>
       </dependency>

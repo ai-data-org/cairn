@@ -14,7 +14,7 @@ import CatalogSearch from './components/CatalogSearch.vue'
  *
  * ## 为什么没有登录
  *
- * 认证在外层（反向代理）。配置台自己不做登录 —— 见 ModelAdminServer
+ * 认证在外层（反向代理）。配置台自己不做登录 —— 见 AdminServer
  * 的类注释：它必须部署在内网或反向代理认证之后。
  */
 const route = useRoute()

@@ -38,7 +38,7 @@ if [[ "${1:-}" == "serve" ]]; then
   # exec 模块的类也要在 classpath 上 —— /query 用它
   EXEC_CLASSES="cairn-common-exec/target/classes"
   exec "$JAVA" -cp "$RT_CLASSES:$EXEC_CLASSES:$CLASSES:$(cat "$RT_CP_FILE")" \
-    com.cairn.runtime.Main "$@"
+    com.liusongbo.cairn.web.Main "$@"
 fi
 
 # mcp 走 MCP 模块（stdio 协议）。stdout 是协议通道 —— 这里的提示全部走 stderr。
@@ -53,7 +53,7 @@ if [[ "${1:-}" == "mcp" ]]; then
   fi
   # 剥掉 "mcp" 子命令，剩下的 --model/--store/--open 交给 Main
   shift
-  exec "$JAVA" -cp "$MCP_CLASSES:$(cat "$MCP_CP_FILE")" com.cairn.mcp.Main "$@"
+  exec "$JAVA" -cp "$MCP_CLASSES:$(cat "$MCP_CP_FILE")" com.liusongbo.cairn.mcp.Main "$@"
 fi
 
-exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.cairn.spec.cli.CairnCli "$@"
+exec "$JAVA" -cp "$CLASSES:$(cat "$CP_FILE")" com.liusongbo.cairn.spec.cli.CairnCli "$@"

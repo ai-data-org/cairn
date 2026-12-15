@@ -1,0 +1,303 @@
+package com.liusongbo.cairn.web.service;
+
+import com.liusongbo.cairn.spec.model.SemanticModel;
+import com.liusongbo.cairn.spec.ossie.ModelLint;
+import com.liusongbo.cairn.spec.tool.ModelHealth;
+import com.liusongbo.cairn.web.RequestValidationException;
+import com.liusongbo.cairn.web.config.CommentStore;
+import com.liusongbo.cairn.web.config.HealthWatch;
+import com.liusongbo.cairn.web.config.MetricOwnerStore;
+import com.liusongbo.cairn.web.dto.CommentCreateRequest;
+import com.liusongbo.cairn.web.dto.OwnerSaveRequest;
+import org.springframework.stereotype.Service;
+
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+
+/** 治理：健康度、指标责任人、评论。 */
+@Service
+public class GovernanceService {
+
+    private final AdminContext ctx;
+
+    public GovernanceService(AdminContext ctx) {
+        this.ctx = ctx;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 健康度
+    // ────────────────────────────────────────────────────────
+
+    public Map<String, Object> healthAll() throws SQLException {
+        var published = ctx.publishedModels();
+        var owners = ctx.metricOwners().reconcile(published);
+        Instant now = Instant.now();
+
+        List<Map<String, Object>> models = new ArrayList<>();
+        int totalScore = 0;
+        int usable = 0;
+        int unhealthy = 0;
+
+        for (var e : published.entrySet()) {
+            String name = e.getKey();
+            var findings = ctx.lintOf(e.getValue());
+            var h = ModelHealth.of(e.getValue(), findings);
+            totalScore += h.score();
+            if (h.usable()) {
+                usable++;
+            } else {
+                unhealthy++;
+            }
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("model", name);
+            healthJson(m, h);
+
+            long metricCount = e.getValue().metrics().size();
+            long covered = owners.entries().stream()
+                    .filter(o -> o.modelName().equals(name))
+                    .filter(o -> e.getValue().metric(o.metricName()).isPresent())
+                    .count();
+            m.put("metricCount", metricCount);
+            m.put("metricsWithOwner", covered);
+
+            List<Map<String, Object>> metrics = new ArrayList<>();
+            for (var metric : e.getValue().metrics().values()) {
+                Map<String, Object> mo = new LinkedHashMap<>();
+                mo.put("name", metric.name());
+                if (metric.description() != null) {
+                    mo.put("description", metric.description());
+                }
+                metrics.add(mo);
+            }
+            m.put("metrics", metrics);
+
+            long overdue = owners.entries().stream()
+                    .filter(o -> o.modelName().equals(name))
+                    .filter(o -> o.reviewOverdue(now))
+                    .count();
+            m.put("ownersOverdue", overdue);
+
+            models.add(m);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("modelCount", published.size());
+        summary.put("usable", usable);
+        summary.put("unusable", unhealthy);
+        summary.put("averageScore",
+                published.isEmpty() ? 100
+                        : Math.round(totalScore * 1.0 / published.size()));
+        summary.put("orphanOwners", owners.orphans().size());
+
+        List<Map<String, Object>> orphans = new ArrayList<>();
+        for (var o : owners.orphans()) {
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("model", o.modelName());
+            n.put("metric", o.metricName());
+            if (o.owner() != null) {
+                n.put("owner", o.owner());
+            }
+            orphans.add(n);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("models", models);
+        out.put("summary", summary);
+        out.put("orphans", orphans);
+        return out;
+    }
+
+    private static void healthJson(Map<String, Object> parent, ModelHealth.Health h) {
+        parent.put("score", h.score());
+        parent.put("usable", h.usable());
+        parent.put("blocking", h.blocking());
+        parent.put("quality", h.quality());
+        List<Map<String, Object>> checks = new ArrayList<>();
+        for (var c : h.checks()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("id", c.id());
+            o.put("title", c.title());
+            o.put("why", c.why());
+            o.put("pass", c.pass());
+            o.put("weight", c.weight());
+            o.put("severity", c.severity().name());
+            o.put("detail", c.detail());
+            checks.add(o);
+        }
+        parent.put("checks", checks);
+    }
+
+    public Map<String, Object> healthRun() throws SQLException {
+        var published = ctx.publishedModels();
+        var run = ctx.healthWatch().run(published, ctx::lintOf);
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        Map<String, Object> resultMap = new LinkedHashMap<>();
+        for (var e : run.results().entrySet()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            healthJson(m, e.getValue());
+            resultMap.put(e.getKey(), m);
+        }
+        List<Map<String, Object>> notes = new ArrayList<>();
+        for (var n : run.notifications()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("kind", n.kind().name());
+            o.put("model", n.model());
+            o.put("previous", n.previous());
+            o.put("current", n.current());
+            o.put("message", n.message());
+            o.put("addedFailing", n.addedFailing());
+            o.put("fixedFailing", n.fixedFailing());
+            notes.add(o);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("takenAt", run.takenAt().toString());
+        out.put("results", resultMap);
+        out.put("notifications", notes);
+        out.put("notified", run.notifications().size());
+        return out;
+    }
+
+    public Map<String, Object> healthHistory(String model, Integer days) throws SQLException {
+        if (model == null || model.isBlank()) {
+            throw new RequestValidationException(400, "bad_request", "缺少 ?model=");
+        }
+        int d = days == null ? 30 : days;
+        List<Map<String, Object>> points = new ArrayList<>();
+        for (var row : ctx.healthWatch().history(model, d)) {
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("at", String.valueOf(row.get("at")));
+            p.put("score", row.get("score"));
+            p.put("blocking", row.get("blocking"));
+            p.put("quality", row.get("quality"));
+            points.add(p);
+        }
+        return AdminContext.map("model", model, "points", points);
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 责任人
+    // ────────────────────────────────────────────────────────
+
+    public Map<String, Object> listOwners(boolean reconcile) throws SQLException {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (reconcile) {
+            var published = ctx.publishedModels();
+            var review = ctx.metricOwners().reconcile(published);
+            List<Map<String, Object>> arr = new ArrayList<>();
+            review.entries().forEach(o -> arr.add(ownerJson(o)));
+            List<Map<String, Object>> orphans = new ArrayList<>();
+            review.orphans().forEach(o -> orphans.add(ownerJson(o)));
+            out.put("owners", arr);
+            out.put("orphans", orphans);
+        } else {
+            List<Map<String, Object>> arr = new ArrayList<>();
+            ctx.metricOwners().list().forEach(o -> arr.add(ownerJson(o)));
+            out.put("owners", arr);
+            out.put("orphans", List.of());
+        }
+        return out;
+    }
+
+    private static Map<String, Object> ownerJson(MetricOwnerStore.Entry o) {
+        Map<String, Object> n = new LinkedHashMap<>();
+        n.put("model", o.modelName());
+        n.put("metric", o.metricName());
+        AdminContext.putIfNotNull(n, "owner", o.owner());
+        AdminContext.putIfNotNull(n, "backup", o.backup());
+        AdminContext.putIfNotNull(n, "sla", o.sla());
+        AdminContext.putIfNotNull(n, "reviewDays", o.reviewDays());
+        AdminContext.putIfNotNull(n, "description", o.description());
+        n.put("rev", o.rev());
+        AdminContext.putIfNotNull(n, "updatedBy", o.updatedBy());
+        if (o.updatedAt() != null) {
+            n.put("updatedAt", o.updatedAt().toString());
+            n.put("overdue", o.reviewOverdue(Instant.now()));
+        }
+        return n;
+    }
+
+    public Map<String, Object> saveOwner(OwnerSaveRequest req) throws SQLException {
+        String modelName = AdminContext.requireText(req.model(), "model");
+        String metricName = AdminContext.requireText(req.metric(), "metric");
+        var published = ctx.publishedModels();
+        var model = published.get(modelName);
+        if (model == null) {
+            throw new RequestValidationException(404, "not_found",
+                    "没有已发布的模型「" + modelName + "」。责任人只能挂在生效的指标上。");
+        }
+        if (model.metric(metricName).isEmpty()) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("available", new TreeSet<>(model.metrics().keySet()));
+            throw new RequestValidationException(400, "unknown_metric",
+                    "模型「" + modelName + "」里没有指标「" + metricName + "」。", details);
+        }
+        var saved = ctx.metricOwners().save(modelName, metricName,
+                AdminContext.optionalText(req.owner()),
+                AdminContext.optionalText(req.backup()),
+                AdminContext.optionalText(req.sla()),
+                req.reviewDays(), AdminContext.optionalText(req.description()),
+                req.rev(), AdminContext.textOr(req.by(), "anonymous"));
+        return ownerJson(saved);
+    }
+
+    public Map<String, Object> deleteOwner(String model, String metric) throws SQLException {
+        boolean removed = ctx.metricOwners().delete(model, metric);
+        if (!removed) {
+            throw new RequestValidationException(404, "not_found", "没有这条责任人记录");
+        }
+        return AdminContext.map("status", "ok");
+    }
+
+    // ────────────────────────────────────────────────────────
+    // 评论
+    // ────────────────────────────────────────────────────────
+
+    public Map<String, Object> listComments(String subject) throws SQLException {
+        if (subject == null || subject.isBlank()) {
+            throw new RequestValidationException(400, "bad_request",
+                    "缺少 ?subject=（model:<名> / metric:<模型>.<指标> / version:<id>）");
+        }
+        List<Map<String, Object>> arr = new ArrayList<>();
+        for (var c : ctx.comments().list(subject)) {
+            arr.add(commentJson(c));
+        }
+        return AdminContext.map("subject", subject, "comments", arr);
+    }
+
+    public Map<String, Object> addComment(CommentCreateRequest req) throws SQLException {
+        String subject = AdminContext.requireText(req.subject(), "subject");
+        String body = AdminContext.requireText(req.body(), "body");
+        var saved = ctx.comments().add(subject, body,
+                AdminContext.textOr(req.author(), "anonymous"));
+        return commentJson(saved);
+    }
+
+    public Map<String, Object> commentsForModel(String model) throws SQLException {
+        if (model == null || model.isBlank()) {
+            throw new RequestValidationException(400, "bad_request", "缺少 ?model=");
+        }
+        List<Map<String, Object>> arr = new ArrayList<>();
+        for (var c : ctx.comments().forModel(model)) {
+            arr.add(commentJson(c));
+        }
+        return AdminContext.map("model", model, "comments", arr);
+    }
+
+    private static Map<String, Object> commentJson(CommentStore.Comment c) {
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("id", c.id());
+        o.put("subject", c.subject());
+        o.put("body", c.body());
+        o.put("author", c.author());
+        o.put("at", c.at().toString());
+        return o;
+    }
+}

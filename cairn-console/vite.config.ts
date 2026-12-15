@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   build: {
-    // 产物由 ModelAdminServer 或其他 Web 服务器托管
+    // 产物由 Cairn 配置台（ConsoleController）或其他 Web 服务器托管
     outDir: 'dist',
     emptyOutDir: true,
   },

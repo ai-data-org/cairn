@@ -18,7 +18,7 @@
     </encoder>
   </appender>
 
-  <logger name="com.cairn" level="DEBUG"/>
+  <logger name="com.liusongbo.cairn" level="DEBUG"/>
   <logger name="com.zaxxer.hikari" level="WARN"/>
   <logger name="com.mysql" level="WARN"/>
   <logger name="org.postgresql" level="WARN"/>

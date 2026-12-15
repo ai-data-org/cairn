@@ -15,17 +15,17 @@
 //   6. 库存跨天求和的危险能被说清楚
 // ============================================================================
 
-import com.cairn.spec.Cairn;
-import com.cairn.spec.ir.Filter;
-import com.cairn.spec.ir.MetricQuery;
-import com.cairn.spec.ir.TimeGrain;
-import com.cairn.spec.model.SemanticModel;
-import com.cairn.spec.ossie.OssieLoader;
-import com.cairn.spec.plan.CompileResult;
-import com.cairn.spec.emit.SqlDialect;
-import com.cairn.spec.auth.AccessPolicy;
-import com.cairn.spec.auth.Policies;
-import com.cairn.spec.auth.Principal;
+import com.liusongbo.cairn.spec.Cairn;
+import com.liusongbo.cairn.spec.ir.Filter;
+import com.liusongbo.cairn.spec.ir.MetricQuery;
+import com.liusongbo.cairn.spec.ir.TimeGrain;
+import com.liusongbo.cairn.spec.model.SemanticModel;
+import com.liusongbo.cairn.spec.ossie.OssieLoader;
+import com.liusongbo.cairn.spec.plan.CompileResult;
+import com.liusongbo.cairn.spec.emit.SqlDialect;
+import com.liusongbo.cairn.spec.auth.AccessPolicy;
+import com.liusongbo.cairn.spec.auth.Policies;
+import com.liusongbo.cairn.spec.auth.Principal;
 
 import java.nio.file.Path;
 import java.sql.Connection;

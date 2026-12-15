@@ -1,6 +1,6 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：进行中（阶段 0、阶段 1 组 A 已完成）
+- 状态：已完成（阶段 0–3、阶段 5 的端点迁移；阶段 4 单应用合并未做）
 - 日期：2026-12-14（阶段 0 于 2026-12-15 完成）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
@@ -92,6 +92,33 @@ DTO 上 `@NotBlank` / `@Size` / `@Pattern`，由 `@RestControllerAdvice` 翻译�
 Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得；
 用 record + 显式构造。
 
+## 完成情况（2026-12-15，终态）
+
+所有 `/api/v1/**` 端点已迁为真正的 Spring MVC 控制器，旧手写分派已删除：
+
+- 控制器在 `com.liusongbo.cairn.web.controller`：`MetaController`、`ModelController`、
+  `VersionController`、`OntologyController`、`LineageController`、`CatalogController`、
+  `GovernanceController`、`AuditController`、`PolicyController`、`ConsoleController`
+  （静态资源 + SPA 回退）
+- 业务在 `com.liusongbo.cairn.web.service`：`AdminContext`（共享状态与依赖）、
+  `ModelService`、`OntologyService`、`GovernanceService`、`AuditService`、
+  `PolicyService`、`CatalogService`
+- 请求体是强类型 record DTO（`com.liusongbo.cairn.web.dto`），响应是 `Result<T>` 或
+  `Result<Map<String,Object>>`，由 Jackson 3 直接序列化；错误统一走
+  `GlobalExceptionHandler`（`{code, message, details}`，无 `status`）
+- `AdminServer` 取代 `ModelAdminServer.start(...)`：只负责拉起 Spring 上下文与委托运行时
+  状态 setter；`ModelAdminServer` / `AdminRequest` / `AdminResponse` / `AdminController` /
+  `JsonResponse` 均已删除
+- 查询端 `CairnQueryController` 直接返回 Jackson 3 `JsonNode`，不再手工 `ObjectWriter`
+- MCP 侧改用 `CairnMcpJson.mapper()`（Jackson 3，MCP SDK 0.17.2）
+- 前端 `cairn-console` 全程走 `/api/v1`，`npm run build` 通过
+- 测试：`AdminRouteContractTest`、`ModelAdminServerTest`、`MetaConceptsApiTest`、
+  `WebFoundationTest`、`GlobalExceptionHandlerMvcTest` 全部迁到新路径/封套/`AdminServer`
+- `mvn -o verify` BUILD SUCCESS
+
+> 注：阶段 4（合并成单一 Spring 应用、单端口）尚未实施，当前查询与配置台仍是两个
+> Spring 上下文（两个端口）。
+
 ## 四、分阶段执行
 
 每个阶段独立可发布、独立可回滚。**顺序不能乱** —— 后面依赖前面的地基。
@@ -99,7 +126,7 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 ### 阶段 0：地基（不改任何端点）
 
 1. `Result<T>` 统一响应体：`{code, message, data}`，放在 `cairn-app-web`
-   的 `com.cairn.runtime.web` 包。
+   的 `com.liusongbo.cairn.web` 包。
 2. `GlobalExceptionHandler`（`@RestControllerAdvice`），把现有五类异常
    映到封套：
    - `ModelStore.ConflictException` → 409 `conflict`（带 `expectedRev`/`actualRev`）
@@ -119,7 +146,7 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 
 **完成情况（2026-12-15）**：
 
-- `com.cairn.runtime.web` 包：`Result`（`{code,message,data|details}`）、
+- `com.liusongbo.cairn.web` 包：`Result`（`{code,message,data|details}`）、
   `RequestValidationException`、`GlobalExceptionHandler`
 - `GlobalExceptionHandler` 已接入两个 Spring 上下文（`AdminSpringConfig` /
   `CairnSpringConfig` 的扫描范围）
@@ -158,8 +185,8 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 **组 A 完成情况（2026-12-15）**：
 
 - 新路径 `GET /api/v1/meta`、`GET /api/v1/concepts` 由 `MetaController`
-  （`com.cairn.runtime.web.controller`）处理，返回统一封套
-  `{code:200, message:"success", data}`；DTO 在 `com.cairn.runtime.web.dto`
+  （`com.liusongbo.cairn.web.controller`）处理，返回统一封套
+  `{code:200, message:"success", data}`；DTO 在 `com.liusongbo.cairn.web.dto`
   （`MetaResponse`、`ConceptView`、`DanglingRef`、`ConceptListResponse`）
 - 老路径 `/admin/meta`、`/admin/concepts` 双通道保留：`route()` 里那段改成
   调用 `MetaController.metaData()` / `conceptsData()`（同一个 `ModelAdminServer.conceptList()`），
@@ -224,7 +251,7 @@ DTO 能解析且编译结果一致。
 ### 阶段 4：合并成单一应用
 
 1. 新建 `CairnApplication`（`@SpringBootApplication`），包扫描
-   `com.cairn.runtime`。
+   `com.liusongbo.cairn.web`。
 2. `CairnServer.start(...)` 与 `ModelAdminServer.start(...)` 保留为
    **兼容入口**，内部改为启动同一个上下文、绑定同一个端口 —— 老代码
    （和既有测试）不用改。

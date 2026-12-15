@@ -43,9 +43,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       (obj.details as Record<string, unknown>) ?? {},
     )
   }
-  // 阶段 1 双通道过渡：已迁移端点返回统一封套 {code:200, message:"success", data}，
-  // 还没迁移的（经 AdminController 兜底转给老分派）仍返回裸响应体。
-  // 阶段 5 删掉老分派后去掉这个分支，直接 return data as T。
+  // 所有配置台端点统一返回封套 {code:200, message:"success", data}。
   if (data && typeof data === 'object') {
     const env = data as { code?: unknown; message?: unknown; data?: T }
     if (env.code === 200 && env.message === 'success') {
