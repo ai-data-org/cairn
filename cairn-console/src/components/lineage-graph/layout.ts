@@ -290,8 +290,10 @@ export function layout(input: Input): Layout {
   let fieldH = 0
   dsList.forEach((d, i) => {
     const n = byDataset.get(d)?.length ?? 0
+    // 收起时只占一行：簇标题与「已收起」节点合并成一颗，
+    // 两行说的是同一件事，白占纵向空间
     fieldH += isCollapsed(d)
-      ? SIZE.clusterHeadH + SIZE.groupH
+      ? SIZE.groupH
       : SIZE.clusterHeadH + n * SIZE.fieldH + Math.max(0, n - 1) * SIZE.rowGap
     if (i < dsList.length - 1) {
       fieldH += SIZE.clusterGap
@@ -344,29 +346,18 @@ export function layout(input: Input): Layout {
     for (const d of dsList) {
       const arr = byDataset.get(d) ?? []
       const col_ = isCollapsed(d)
-      clusters.push({
-        dataset: d,
-        text: d,
-        meta: `${arr.length} 列`,
-        count: arr.length,
-        collapsed: col_,
-        x: c.x + 2,
-        y,
-        w: c.w,
-        h: SIZE.clusterHeadH,
-      })
-      y += SIZE.clusterHeadH
 
       if (col_) {
-        // 收起的簇：一颗汇总节点接住它所有的「字段→指标」边。
-        // 不画汇总边的话，这张表看上去就不再喂任何指标 —— 那是误读。
+        // 收起的簇：一颗节点同时当标题与汇总点，接住它所有的
+        // 「字段→指标」边。不画汇总边的话，这张表看上去就不再喂任何
+        // 指标 —— 那是误读。两行（标题 + 汇总）说的是同一件事，合并。
         boxes.push({
           id: `group:${d}`,
           layer: 'FIELD',
-          title: `${arr.length} 列已收起`,
-          sub: '展开',
+          title: d,
+          sub: `${arr.length} 列 · 展开`,
           x: c.x,
-          y: y + 2,
+          y,
           w: c.w,
           h: SIZE.groupH,
           weight: Math.max(1, input.datasetWeight.get(d) ?? 1),
@@ -376,9 +367,24 @@ export function layout(input: Input): Layout {
           group: true,
           toggleable: true,
         })
-        y += SIZE.groupH + 2
-      } else {
-        shownFields += arr.length
+        y += SIZE.groupH + SIZE.clusterGap
+        continue
+      }
+
+      clusters.push({
+        dataset: d,
+        text: d,
+        meta: `${arr.length} 列`,
+        count: arr.length,
+        collapsed: false,
+        x: c.x + 2,
+        y,
+        w: c.w,
+        h: SIZE.clusterHeadH,
+      })
+      y += SIZE.clusterHeadH
+      shownFields += arr.length
+      {
         arr.forEach((f, i) => {
           const key = fieldKey(d, f.field)
           boxes.push({

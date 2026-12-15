@@ -41,6 +41,25 @@ const selectedMetric = ref<string | null>(null)
 /** 右边：搜哪些字段。按字段名 / 列名 / 描述滤。 */
 const fieldKeyword = ref('')
 
+/**
+ * 右栏只看「有血缘的」字段。
+ *
+ * 默认开：这个模型 56 个字段里有 29 个既不被指标读、也不被 join 用，
+ * 它们在「改这个会影响谁」这个列表里每一条都只有「没被用到」一个徽章 ——
+ * 一行一个地排下来是三千像素，而它们回答不了这一栏的问题。
+ * 图里也不画它们（上面已经写明）。需要核对某列确实没人用时再关掉。
+ */
+const onlyUsed = ref(true)
+
+/**
+ * 哪些数据集的字段收起了。
+ *
+ * 图、左栏（读到哪些列）、右栏（改这个会影响谁）回答的是**同一份字段**。
+ * 收起只缩图、不缩列表的话，页面还是几千像素长 —— 用户会以为收起没生效。
+ * 所以三处共用这一份状态，由图上的开关写、由这三处读。
+ */
+const collapsedDatasets = ref<Set<string>>(new Set())
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
@@ -63,6 +82,9 @@ async function load(): Promise<void> {
     }
     // 换模型时字段搜索也重置 —— 上一个模型的关键字同样没有意义
     fieldKeyword.value = ''
+    // 收起状态同理：新模型里一个同名表还收着，而用户没做过那个动作
+    collapsedDatasets.value = new Set()
+    onlyUsed.value = true
     flashedField.value = null
   } catch (e: unknown) {
     error.value = errorMessage(e)
@@ -129,7 +151,9 @@ function onFocusChange(e: Event): void {
  * 而不记得它叫 `amount`。
  */
 const filteredFields = computed<LineageField[]>(() => {
-  const all = report.value?.datasets.flatMap((d) => d.columns) ?? []
+  const all = (report.value?.datasets.flatMap((d) => d.columns) ?? []).filter(
+    (f) => !onlyUsed.value || !f.impact.noImpact,
+  )
   const k = fieldKeyword.value.trim().toLowerCase()
   if (!k) {
     return all
@@ -157,12 +181,54 @@ const groupedFields = computed(() => {
     arr.push(f)
     byDataset.set(f.dataset, arr)
   }
-  return [...byDataset.entries()].map(([dataset, fields]) => ({
-    dataset,
+  // 按名字排，不按出现顺序 —— 收起一组会让它从列表里消失，若顺序由
+  // 出现顺序决定，剩下的组会整体上移，用户刚记住的位置就没了。
+  return [...byDataset.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dataset, fields]) => ({
+      dataset,
     fields,
-    used: fields.filter((f) => !f.impact.noImpact).length,
-  }))
+      used: fields.filter((f) => !f.impact.noImpact).length,
+      collapsed: collapsedDatasets.value.has(dataset),
+    }))
 })
+
+/** 右栏被收起而没画出来的字段数。 */
+const hiddenFieldCount = computed(() =>
+  groupedFields.value
+    .filter((g) => g.collapsed)
+    .reduce((n, g) => n + g.fields.length, 0),
+)
+
+/** 图上的收起开关 → 页面状态。左栏、右栏都跟着它缩。 */
+function onToggleCollapse(names: string[]): void {
+  collapsedDatasets.value = new Set(names)
+}
+
+/** 右栏自己的分组开关。与图上共用同一份状态，两处总是同步的。 */
+function toggleGroup(dataset: string): void {
+  const next = new Set(collapsedDatasets.value)
+  if (next.has(dataset)) {
+    next.delete(dataset)
+  } else {
+    next.add(dataset)
+  }
+  collapsedDatasets.value = next
+}
+
+/**
+ * 左栏「读到哪些列」跟着收起走。
+ *
+ * 只在这个指标真的读了被收起的那些表时才算 —— 否则用户收起的是一张
+ * 跟当前指标无关的表，左栏跟着变空就是莫名其妙。
+ */
+const visibleTraceColumns = computed(() => {
+  const cols = currentMetric.value?.trace?.columns ?? []
+  return cols.filter((c) => !collapsedDatasets.value.has(c.dataset))
+})
+const hiddenTraceCount = computed(
+  () => (currentMetric.value?.trace?.columns.length ?? 0) - visibleTraceColumns.value.length,
+)
 
 /**
  * 当前指标读的列里，哪些还被**别的指标**读。
@@ -310,9 +376,11 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
           <LineageGraph
             :report="report"
             :focus="selectedMetric"
+            :collapsed="[...collapsedDatasets]"
             @pick-field="locateField"
             @pick-metric="selectedMetric = $event"
             @clear-focus="selectedMetric = null"
+            @toggle-collapse="onToggleCollapse"
           />
 
           <p v-if="selectedMetric && currentMetric" class="graph-expr-line">
@@ -354,6 +422,12 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <span class="panel-sub">每个列的类型、含义与物理来源</span>
           </h2>
 
+          <p v-if="!currentMetric" class="note">
+            上面选一个指标，这里列出它读的每一列以及物理来源。
+            现在看的是全模型，这一栏是空的 —— 右栏问的是反方向
+            「改一列会影响谁」，它不需要先选指标。
+          </p>
+
           <template v-if="currentMetric?.trace">
             <p v-if="currentMetric.trace.physical.length > 0" class="trace-physical">
               物理表：
@@ -364,9 +438,9 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
               >{{ t }}<span v-if="i < currentMetric.trace.physical.length - 1">, </span></code>
             </p>
 
-            <ul v-if="currentMetric.trace.columns.length > 0" class="trace-cols">
+            <ul v-if="visibleTraceColumns.length > 0" class="trace-cols">
               <li
-                v-for="c in currentMetric.trace.columns"
+                v-for="c in visibleTraceColumns"
                 :key="c.dataset + '.' + c.field"
                 :class="{ 'trace-col-flash': flashedField === c.dataset + '.' + c.field }"
               >
@@ -396,6 +470,11 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
                 </li>
               </ul>
             </div>
+            <p v-if="hiddenTraceCount > 0" class="note">
+              这张表的 {{ hiddenTraceCount }} 列被收起了（所见同上方图）。
+              在图上点表名或「展开全部」放回来。
+            </p>
+
             <p v-else-if="currentMetric.trace.columns.length > 0" class="shared-none">
               这个指标读的列没有被其它指标共用 —— 改它们只影响
               <b class="mono">{{ currentMetric.name }}</b>。
@@ -414,6 +493,11 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <span class="panel-sub">按字段查它的下游</span>
           </h2>
 
+          <label class="field-filter">
+            <input v-model="onlyUsed" type="checkbox" />
+            <span>只看有血缘的字段</span>
+          </label>
+
           <input
             v-model="fieldKeyword"
             class="input lineage-search"
@@ -430,15 +514,30 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <p v-if="fieldKeyword.trim()" class="filter-note">
               匹配 {{ filteredFields.length }} 个字段。
             </p>
+            <p v-if="onlyUsed && unusedFieldCount > 0" class="filter-note">
+              <b class="mono">{{ unusedFieldCount }}</b> 个字段没被任何指标或关系用到，已略去
+              （取消上面的勾选可见）。
+            </p>
+            <p v-if="hiddenFieldCount > 0" class="filter-note">
+              另有 <b class="mono">{{ hiddenFieldCount }}</b> 个字段因收起未显示（点表名展开）。
+            </p>
 
             <div v-for="g in groupedFields" :key="g.dataset" class="field-group">
-              <h3 class="field-group-head">
-                <span class="mono">{{ g.dataset }}</span>
+              <button
+                type="button"
+                class="field-group-head"
+                :aria-expanded="!g.collapsed"
+                @click="toggleGroup(g.dataset)"
+              >
+                <span class="mono">
+                  <span class="group-caret">{{ g.collapsed ? '▸' : '▾' }}</span>
+                  {{ g.dataset }}
+                </span>
                 <span class="field-group-count">
                   {{ g.used }} / {{ g.fields.length }} 个字段被用到
                 </span>
-              </h3>
-              <ul class="field-list">
+              </button>
+              <ul v-if="!g.collapsed" class="field-list">
                 <li
                   v-for="f in g.fields"
                   :key="f.dataset + '.' + f.field"
@@ -794,11 +893,33 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
 }
 
 /* ── 按数据集分组 ── */
+.field-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.field-filter input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .field-group {
   margin-bottom: var(--space-4);
 }
 
 .field-group-head {
+  width: 100%;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -815,6 +936,21 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
   font-size: var(--text-xs);
   font-weight: 400;
   color: var(--ink-faint);
+}
+
+.field-group-head:hover {
+  border-bottom-color: var(--ink-faint);
+}
+
+.field-group-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.group-caret {
+  color: var(--ink-faint);
+  font-size: 9px;
+  margin-right: 4px;
 }
 
 .field-line {

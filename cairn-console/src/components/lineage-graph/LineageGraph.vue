@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import type { LineageReport } from '../../api/admin'
 import {
   buildInput,
@@ -37,52 +37,75 @@ const props = defineProps<{
   report: LineageReport
   /** 聚焦的指标。null = 全模型 */
   focus: string | null
+  /**
+   * 收起字段的数据集。**由父页面持有**，图是受控的。
+   *
+   * 收起会同时缩短右下两栏，一处开关动另一处就该跟着动。状态留在组件
+   * 里的话，右栏的表名开关就传不到图上 —— 用户会看到「点了表名，
+   * 列表开了，图还收着」。
+   */
+  collapsed: string[]
 }>()
 
 const emit = defineEmits<{
   (e: 'pickField', field: string): void
   (e: 'pickMetric', metric: string): void
   (e: 'clearFocus'): void
+  /**
+   * 收起状态变了。
+   *
+   * 下面两栏（读到的列 / 改这个会影响谁）跟图回答的是**同一份字段集合**，
+   * 收起却只缩短图的话，用户看到的就是「上面收起了，下面还是几千像素」。
+   * 页面用这个事件把同一份收起状态套到两栏上。
+   */
+  (e: 'toggleCollapse', collapsed: string[]): void
 }>()
 
 const hovered = ref<string | null>(null)
 
-/**
- * 收起字段的数据集。
- *
- * 放在组件里而不是父页面：这是**看图时**的动作，换模型/换聚焦应当回到
- * 全展开 —— 否则新模型里一个同名数据集还会是收起的，而用户没做过那个动作。
- */
-const collapsed = ref<Set<string>>(new Set())
-
-watch(
-  () => [props.focus, props.report],
-  () => {
-    collapsed.value = new Set()
-  },
-)
+const collapsedSet = computed(() => new Set(props.collapsed))
 
 /** 有字段的数据集（收起开关只对它们有意义）。 */
 const datasets = computed(() => lay.value.datasets)
 const allCollapsed = computed(
-  () => datasets.value.length > 0 && collapsed.value.size >= datasets.value.length,
+  () => datasets.value.length > 0 && collapsedSet.value.size >= datasets.value.length,
 )
 
+function apply(next: Set<string>): void {
+  emit('toggleCollapse', [...next])
+}
+
+/**
+ * 收起/展开一张表，并把焦点交给新的那颗节点。
+ *
+ * 收起前后**节点被换掉了**（簇标题 → 汇总节点，或反过来）。不移动焦点
+ * 的话，键盘用户按一次 Enter 焦点就落回 body，再按一次 Enter 什么也
+ * 不发生 —— 看起来像「开关只能打开不能关」。
+ */
 function toggleDataset(d: string): void {
-  const next = new Set(collapsed.value)
+  const next = new Set(collapsedSet.value)
   if (next.has(d)) {
     next.delete(d)
   } else {
     next.add(d)
   }
-  collapsed.value = next
+  const toggled = next.has(d)
+  apply(next)
+  void nextTick(() => {
+    // 收起后是汇总节点（role=button），展开后是簇标题
+    const sel = toggled ? `[data-dataset="${d}"]` : `g.cluster-head[data-dataset="${d}"]`
+    const el = document.querySelector<SVGElement>(sel)
+    el?.focus()
+  })
 }
 
 function toggleAll(): void {
-  collapsed.value = allCollapsed.value ? new Set() : new Set(datasets.value)
+  apply(allCollapsed.value ? new Set() : new Set(datasets.value))
 }
 
-const lay = computed(() => layout(buildInput(props.report, props.focus, collapsed.value)))
+const lay = computed(() =>
+  layout(buildInput(props.report, props.focus, collapsedSet.value)),
+)
 
 /** 邻接表。悬停时只亮**直接相邻**的边，而不是整条链路 —— 后者看着还是一团。 */
 const adjacency = computed(() => {
@@ -262,6 +285,8 @@ function clip(text: string, n: number): string {
       <svg
         class="graph"
         :viewBox="`0 0 ${lay.width} ${lay.height}`"
+        :width="lay.width"
+        :height="lay.height"
         :style="{ minWidth: `${lay.width}px` }"
         role="img"
         :aria-label="
@@ -306,6 +331,7 @@ function clip(text: string, n: number): string {
             v-for="cl in lay.clusters"
             :key="cl.dataset"
             class="cluster-head"
+            :data-dataset="cl.dataset"
             :class="{ 'cluster-collapsed': cl.collapsed }"
             role="button"
             tabindex="0"
@@ -370,6 +396,7 @@ function clip(text: string, n: number): string {
               },
             ]"
             :transform="`translate(${b.x} ${b.y})`"
+            :data-dataset="b.group ? b.id.replace(/^group:/, '') : undefined"
             :role="b.toggleable ? 'button' : undefined"
             :tabindex="b.toggleable ? 0 : undefined"
             @mouseenter="hovered = b.id"
@@ -436,9 +463,13 @@ function clip(text: string, n: number): string {
 }
 
 .graph {
-  width: 100%;
-  height: auto;
+  /* **按设计尺寸 1:1 渲染，不随容器放大**。
+   * 之前是 width:100%，容器比图宽时整个 SVG 会按比例放大：
+   * 11px 的字变 13.7px，1116px 的设计高度变 1370px —— 图看起来
+   * 比设计的大一圈，多出来的全是纵向空白。按 viewBox 尺寸铺开，
+   * 容器更宽时留白在右边，容器更窄时横向滚（在 .graph-canvas 上）。 */
   display: block;
+  max-width: none;
 }
 
 /* ── 列与簇标题 ── */
