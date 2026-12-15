@@ -258,7 +258,7 @@ ontology:
 
 发布后：
 
-- `/admin/concepts` 立即返回新的概念树，模型页的概念下拉能选到
+- `/api/v1/concepts` 立即返回新的概念树，模型页的概念下拉能选到
 - **查询服务也立即生效，不用重启**。日志里会看到两行：
   `本体已生效：v1（3 个概念…）` 和 `查询侧本体已更新：org（3 个概念）`
 
@@ -411,7 +411,7 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 | 想知道 | 怎么做 |
 |---|---|
 | 谁查了什么 | 查 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
-| 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /admin/versions/{id}/impact?days=7` |
+| 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /api/v1/versions/{id}/impact?days=7` |
 | 模型哪里配错了 | 配置台「体检」 |
 | 为什么查不了 | 看 422 的 `reason` 与 `diagnostics` |
 
@@ -449,13 +449,13 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 curl -s http://127.0.0.1:8080/health
 
 # 2. 有已发布模型
-curl -s http://127.0.0.1:8081/admin/models
+curl -s http://127.0.0.1:8081/api/v1/models
 
 # 3. 服务端方言正确
-curl -s http://127.0.0.1:8081/admin/meta        # {"dialect":"mysql"}
+curl -s http://127.0.0.1:8081/api/v1/meta        # data.dialect = "mysql"
 
 # 4. 概念树对
-curl -s http://127.0.0.1:8081/admin/concepts
+curl -s http://127.0.0.1:8081/api/v1/concepts
 
 # 5. 编译能过
 curl -s -X POST http://127.0.0.1:8080/compile -H 'Content-Type: application/json' \
@@ -466,7 +466,7 @@ curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' 
   -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
 
 # 7. 审计有记录
-curl -s "http://127.0.0.1:8081/admin/versions/1/impact?days=7"
+curl -s "http://127.0.0.1:8081/api/v1/versions/1/impact?days=7"
 ```
 
 第 6 步最关键：**把返回的数字和直接查源表的数字对一遍**。

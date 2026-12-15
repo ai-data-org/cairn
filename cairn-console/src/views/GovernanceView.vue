@@ -141,7 +141,7 @@ function applyAssignQuery(): void {
 /**
  * 全部已发布指标 × 责任人。
  *
- * 数据来自 `/admin/health` 的 `metrics` 字段 —— 它在健康度里一并返回，
+ * 数据来自 `/api/v1/health` 的 `metrics` 字段 —— 它在健康度里一并返回，
  * 省掉 N 次逐模型请求。
  */
 const allMetrics = computed(() => {

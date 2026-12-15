@@ -105,27 +105,37 @@ class AdminRouteContractTest {
         }
     }
 
-    /** 断言一条路径在四种方法下的（状态码, code）。code 为空表示不检查。 */
+    /**
+     * 断言一条路径在四种方法下的（状态码, code）。code 为空表示不检查。
+     *
+     * <p>同一条路径跑两遍：老前缀 {@code /admin} 与新前缀 {@code /api/v1}。
+     * 迁移期间两边必须给出同样的（状态码, code）——
+     * 已迁移的端点走新控制器，没迁移的走 {@code AdminController} 的兜底转发。
+     */
     private void expect(String path, String[][] expected) throws Exception {
         String[] methods = {"GET", "POST", "PUT", "DELETE"};
-        for (int i = 0; i < methods.length; i++) {
-            String m = methods[i];
-            int wantStatus = Integer.parseInt(expected[i][0]);
-            String wantCode = expected[i].length > 1 ? expected[i][1] : null;
+        String legacy = path.startsWith("/admin") ? path : "/admin" + path;
+        String modern = "/api/v1" + legacy.substring("/admin".length());
+        for (String p : new String[]{legacy, modern}) {
+            for (int i = 0; i < methods.length; i++) {
+                String m = methods[i];
+                int wantStatus = Integer.parseInt(expected[i][0]);
+                String wantCode = expected[i].length > 1 ? expected[i][1] : null;
 
-            var r = call(m, path, null);
-            String actual = r.statusCode() + (wantCode == null ? "" : ":" + codeOf(r));
-            String target = wantStatus + (wantCode == null ? "" : ":" + wantCode);
+                var r = call(m, p, null);
+                String actual = r.statusCode() + (wantCode == null ? "" : ":" + codeOf(r));
+                String target = wantStatus + (wantCode == null ? "" : ":" + wantCode);
 
-            assertThat(r.statusCode())
-                    .as("%s %s → 期望 %s，实际 %d，body=%s",
-                            m, path, target, r.statusCode(), r.body())
-                    .isEqualTo(wantStatus);
-            if (wantCode != null) {
-                assertThat(codeOf(r))
-                        .as("%s %s → code 期望 %s，实际 %s，body=%s",
-                                m, path, wantCode, codeOf(r), r.body())
-                        .isEqualTo(wantCode);
+                assertThat(r.statusCode())
+                        .as("%s %s → 期望 %s，实际 %d，body=%s",
+                                m, p, target, r.statusCode(), r.body())
+                        .isEqualTo(wantStatus);
+                if (wantCode != null) {
+                    assertThat(codeOf(r))
+                            .as("%s %s → code 期望 %s，实际 %s，body=%s",
+                                    m, p, wantCode, codeOf(r), r.body())
+                            .isEqualTo(wantCode);
+                }
             }
         }
     }
@@ -153,20 +163,23 @@ class AdminRouteContractTest {
         cases.put("/admin/search", new String[]{"200", ""});
 
         for (var e : cases.entrySet()) {
-            String path = e.getKey();
-            int status = Integer.parseInt(e.getValue()[0]);
-            String code = e.getValue()[1];
-            // GET：状态码（200 的 body 形状由业务测试管）
-            var r = call("GET", path, null);
-            assertThat(r.statusCode()).as("GET %s", path).isEqualTo(status);
-            if (!code.isEmpty()) {
-                assertThat(codeOf(r)).as("GET %s code", path).isEqualTo(code);
-            }
-            // 其余三种方法统一 405 method
-            for (String m : new String[]{"POST", "PUT", "DELETE"}) {
-                var x = call(m, path, null);
-                assertThat(x.statusCode()).as("%s %s", m, path).isEqualTo(405);
-                assertThat(codeOf(x)).as("%s %s code", m, path).isEqualTo("method");
+            String legacy = e.getKey();
+            String modern = "/api/v1" + legacy.substring("/admin".length());
+            for (String path : new String[]{legacy, modern}) {
+                int status = Integer.parseInt(e.getValue()[0]);
+                String code = e.getValue()[1];
+                // GET：状态码（200 的 body 形状由业务测试管）
+                var r = call("GET", path, null);
+                assertThat(r.statusCode()).as("GET %s", path).isEqualTo(status);
+                if (!code.isEmpty()) {
+                    assertThat(codeOf(r)).as("GET %s code", path).isEqualTo(code);
+                }
+                // 其余三种方法统一 405 method
+                for (String m : new String[]{"POST", "PUT", "DELETE"}) {
+                    var x = call(m, path, null);
+                    assertThat(x.statusCode()).as("%s %s", m, path).isEqualTo(405);
+                    assertThat(codeOf(x)).as("%s %s code", m, path).isEqualTo("method");
+                }
             }
         }
     }
@@ -455,5 +468,66 @@ class AdminRouteContractTest {
         var body = JSON.readTree(r.body());
         assertThat(body.get("status").asText()).isEqualTo("error");
         assertThat(body.get("code").asText()).isEqualTo("method");
+    }
+
+    // ── 新前缀 /api/v1：阶段 1 组 A ──
+
+    @Test
+    @DisplayName("GET /api/v1/meta：200 统一封套 {code:200,message:success,data}，无 status 字段")
+    void apiV1MetaEnvelope() throws Exception {
+        var r = call("GET", "/api/v1/meta", null);
+
+        assertThat(r.statusCode()).isEqualTo(200);
+        var body = JSON.readTree(r.body());
+        assertThat(body.get("code").asInt()).isEqualTo(200);
+        assertThat(body.get("message").asText()).isEqualTo("success");
+        assertThat(body.get("data").get("dialect").asText()).isEqualTo("mysql");
+        assertThat(body.has("status")).isFalse();
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/concepts：200 统一封套，data 带 ontologyName/empty/concepts/dangling")
+    void apiV1ConceptsEnvelope() throws Exception {
+        var r = call("GET", "/api/v1/concepts", null);
+
+        assertThat(r.statusCode()).isEqualTo(200);
+        var body = JSON.readTree(r.body());
+        assertThat(body.get("code").asInt()).isEqualTo(200);
+        assertThat(body.get("message").asText()).isEqualTo("success");
+        var data = body.get("data");
+        assertThat(data.has("ontologyName")).isTrue();
+        assertThat(data.get("empty").asBoolean()).isTrue();
+        assertThat(data.get("concepts").isArray()).isTrue();
+        assertThat(data.get("danglingRefCount").asInt()).isZero();
+        assertThat(data.get("dangling").isArray()).isTrue();
+        assertThat(body.has("status")).isFalse();
+    }
+
+    @Test
+    @DisplayName("/api/v1 的错误封套不带 status 字段（新封套，与老 /admin 的过渡期并存）")
+    void apiV1ErrorEnvelopeHasNoStatus() throws Exception {
+        var method = call("POST", "/api/v1/meta", null);
+        assertThat(method.statusCode()).isEqualTo(405);
+        var mb = JSON.readTree(method.body());
+        assertThat(mb.get("code").asText()).isEqualTo("method");
+        assertThat(mb.has("status")).isFalse();
+
+        var notFound = call("GET", "/api/v1/nope", null);
+        assertThat(notFound.statusCode()).isEqualTo(404);
+        var nb = JSON.readTree(notFound.body());
+        assertThat(nb.get("code").asText()).isEqualTo("not_found");
+        assertThat(nb.has("status")).isFalse();
+    }
+
+    @Test
+    @DisplayName("老路径 /admin/meta 与 /admin/concepts 仍是裸响应（双通道期间不变）")
+    void legacyMetaAndConceptsStayRaw() throws Exception {
+        var meta = call("GET", "/admin/meta", null);
+        assertThat(JSON.readTree(meta.body()).get("dialect").asText()).isEqualTo("mysql");
+        assertThat(JSON.readTree(meta.body()).has("code")).isFalse();
+
+        var concepts = call("GET", "/admin/concepts", null);
+        assertThat(JSON.readTree(concepts.body()).has("concepts")).isTrue();
+        assertThat(JSON.readTree(concepts.body()).has("code")).isFalse();
     }
 }

@@ -31,7 +31,46 @@ public class AdminController {
         this.server = server;
     }
 
-    /** 配置台 API。 */
+    /**
+     * 配置台 API 的双通道兜底：还没迁移到各自 {@code @RestController} 的
+     * 端点仍交给老分派，把 {@code /api/v1/...} 映射回老分派认识的
+     * {@code /admin/...}。
+     *
+     * <p>这里**逐组列出还没迁移的路径**而不是用一个 {@code /api/v1/**}
+     * 通配：已迁移的路径如果方法不对，要由 Spring 自己抛 405（走新封套），
+     * 通配会把它们吞掉再交给老分派输出旧封套。每个组迁移完就从这里删掉
+     * 对应条目，阶段 5 删除整个方法与老 {@code /admin/**} 入口。
+     */
+    @RequestMapping({
+            "/api/v1/models", "/api/v1/models/**",
+            "/api/v1/versions/**",
+            "/api/v1/ontologies", "/api/v1/ontologies/**",
+            "/api/v1/ontology-versions/**",
+            "/api/v1/lineage",
+            "/api/v1/try",
+            "/api/v1/search",
+            "/api/v1/datasources", "/api/v1/datasources/**",
+            "/api/v1/audit",
+            "/api/v1/health", "/api/v1/health/**",
+            "/api/v1/owners", "/api/v1/owners/**",
+            "/api/v1/comments", "/api/v1/comments/**",
+            "/api/v1/policy", "/api/v1/policy/**"
+    })
+    public void api(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        String path = request.getRequestURI();
+        String legacy = "/admin" + path.substring("/api/v1".length());
+        server.handle(AdminSpringConfig.requestOf(request, legacy),
+                AdminSpringConfig.responseOf(response));
+    }
+
+    /**
+     * 配置台 API（老路径，阶段 1 双通道保留；阶段 5 删除）。
+     *
+     * @deprecated 统一走 {@code /api/v1/**}；已迁移的端点由各自的
+     *         {@code @RestController} 处理，这里只兜住还没迁移的。
+     */
+    @Deprecated
     @RequestMapping("/admin/**")
     public void admin(HttpServletRequest request, HttpServletResponse response)
             throws IOException {

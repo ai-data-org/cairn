@@ -6,9 +6,9 @@ export default defineConfig({
   base: '/console/',
   server: {
     port: 5180,
-    // 开发时把 /admin 代理到配置管理服务
+    // 开发时把 /api/v1 代理到配置管理服务
     proxy: {
-      '/admin': { target: 'http://127.0.0.1:8081', changeOrigin: true },
+      '/api/v1': { target: 'http://127.0.0.1:8081', changeOrigin: true },
     },
   },
   build: {

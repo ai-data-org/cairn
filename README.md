@@ -215,7 +215,7 @@ export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值�
 变成「被拒」（ADR-0011）。只编译不执行 —— 关心的是「能不能查」，不是「查出什么」。
 
 ```
-POST /admin/versions/{id}/impact?days=7&limit=200
+POST /api/v1/versions/{id}/impact?days=7&limit=200
 → {"regressions":[{"shape":"revenue | customers.region","count":12,
                    "reason":"MISSING_CARDINALITY"}], "fixes":[...]}
 ```
@@ -371,7 +371,7 @@ nonportable_extensions:
 - **本体发布只报告影响面，不拦截**（ADR-0019）：响应里的
   `affectedModels` / `affectedFieldCount` 列出这次发布会破坏哪些已发布模型；
   有影响时还会打 WARN 日志
-- 已产生的悬空引用（模型发布后本体删了概念）在 `/admin/concepts` 的
+- 已产生的悬空引用（模型发布后本体删了概念）在 `/api/v1/concepts` 的
   `dangling` 里逐字段可查：哪个模型的哪个字段挂在哪个不存在的概念上
 - **多个本体并存时，最近发布的那个生效**（ADR-0020）。列表页标「生效中」
   / 「未生效」，详情页在未生效时告诉你去哪儿看。
@@ -421,10 +421,10 @@ cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
 ```bash
 # 跑一轮体检（cron 里定时调它，把 notifications 转到你的通知渠道）
-curl -s -X POST http://127.0.0.1:8081/admin/health/run
+curl -s -X POST http://127.0.0.1:8081/api/v1/health/run
 
 # 当前健康度
-curl -s http://127.0.0.1:8081/admin/health
+curl -s http://127.0.0.1:8081/api/v1/health
 ```
 顶栏的 **⌘K / Ctrl+K** 跨模型搜指标、表、字段。
 

@@ -25,7 +25,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/admin${path}`, {
+  const res = await fetch(`/api/v1${path}`, {
     method,
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -42,6 +42,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       String(obj.message ?? `请求失败（HTTP ${res.status}）`),
       (obj.details as Record<string, unknown>) ?? {},
     )
+  }
+  // 阶段 1 双通道过渡：已迁移端点返回统一封套 {code:200, message:"success", data}，
+  // 还没迁移的（经 AdminController 兜底转给老分派）仍返回裸响应体。
+  // 阶段 5 删掉老分派后去掉这个分支，直接 return data as T。
+  if (data && typeof data === 'object') {
+    const env = data as { code?: unknown; message?: unknown; data?: T }
+    if (env.code === 200 && env.message === 'success') {
+      return env.data as T
+    }
   }
   return data as T
 }

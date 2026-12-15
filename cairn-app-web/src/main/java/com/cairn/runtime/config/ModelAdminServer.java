@@ -4,6 +4,10 @@ import com.cairn.spec.model.SemanticModel;
 import com.cairn.spec.plan.Planner;
 import com.cairn.spec.plan.RejectionReason;
 import com.cairn.spec.ossie.ModelLint;
+import com.cairn.runtime.web.dto.ConceptListResponse;
+import com.cairn.runtime.web.dto.ConceptView;
+import com.cairn.runtime.web.dto.DanglingRef;
+import com.cairn.runtime.web.dto.MetaResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -419,19 +423,21 @@ public final class ModelAdminServer {
          * 引擎生成的（实际就是），贴到 MySQL 里却语法错。
          * 让前端问服务端要，只有一处真相。
          */
+        // 老路径双通道：实现已搬到新控制器 MetaController（/api/v1/meta、
+        // /api/v1/concepts）。这里仍输出旧的无封套形状，阶段 5 删除。
         if (path.equals("/admin/meta")) {
             if (!"GET".equals(method)) {
                 respond(res, 405, error("method", "只支持 GET", java.util.Map.of()));
                 return;
             }
-            respond(res, 200, java.util.Map.of("dialect", defaultDialect));
+            respond(res, 200, metaController().metaData());
             return;
         }
 
         // 概念列表：编辑器辅助用（ADR-0014）
         if (path.equals("/admin/concepts")) {
             if ("GET".equals(method)) {
-                listConcepts(req, res);
+                respond(res, 200, metaController().conceptsData());
             } else {
                 respond(res, 405, error("method", "只支持 GET", java.util.Map.of()));
             }
@@ -2152,13 +2158,22 @@ public final class ModelAdminServer {
         return out;
     }
 
+    /** 默认方言（{@code /api/v1/meta} 用）。 */
+    public String defaultDialect() {
+        return defaultDialect;
+    }
+
     /**
      * 概念列表 —— 编辑器做下拉与层级展示用。
      *
      * <p>没配本体时返回空数组而非错误：**那是合法状态**，
      * 只是概念归属功能用不了。
+     *
+     * <p>逻辑从老的 {@code listConcepts(AdminRequest, AdminResponse)} 搬来，
+     * 现在由 {@code MetaController}（{@code GET /api/v1/concepts}）与老路径
+     * {@code GET /admin/concepts} 共用。
      */
-    private void listConcepts(AdminRequest req, AdminResponse res) throws IOException, SQLException {
+    public ConceptListResponse conceptList() throws SQLException {
         // 引用计数：把当前**所有已发布模型**里声明了各概念的字段扫一遍。
         //
         // 为什么不在发布时存一张引用表：那样要维护一致性（模型回滚、
@@ -2171,7 +2186,7 @@ public final class ModelAdminServer {
         var counts = new java.util.LinkedHashMap<String, Integer>();
         var refsByConcept = new java.util.LinkedHashMap<String,
                 java.util.List<com.cairn.spec.ossie.ConceptReferences.Reference>>();
-        var dangling = new java.util.ArrayList<DanglingRow>();
+        var dangling = new java.util.ArrayList<DanglingRef>();
         for (var entry : published.entrySet()) {
             var byConcept = com.cairn.spec.ossie.ConceptReferences.byConcept(entry.getValue());
             for (var e : byConcept.entrySet()) {
@@ -2182,52 +2197,44 @@ public final class ModelAdminServer {
             if (conceptCheckEnabled) {
                 for (var r : com.cairn.spec.ossie.ConceptReferences
                         .dangling(entry.getValue(), activeOntology.concepts())) {
-                    dangling.add(new DanglingRow(entry.getKey(), r));
+                    dangling.add(new DanglingRef(entry.getKey(),
+                            r.dataset(), r.field(), r.concept()));
                 }
             }
         }
 
-        ObjectNode out = JSON.createObjectNode();
-        out.put("ontologyName", activeOntology.name());
-        out.put("empty", activeOntology.concepts().isEmpty());
-        ArrayNode arr = out.putArray("concepts");
+        java.util.List<ConceptView> views = new java.util.ArrayList<>();
         for (var c : activeOntology.conceptInfos()) {
-            ObjectNode n = arr.addObject();
-            n.put("concept", c.concept());
-            n.put("type", c.type());
-            ArrayNode parents = n.putArray("parents");
-            c.parents().forEach(parents::add);
-            ArrayNode children = n.putArray("children");
-            c.children().forEach(children::add);
-            ArrayNode requires = n.putArray("requires");
-            c.requires().forEach(requires::add);
             // 引用计数：有多少个已发布模型字段声明了「属于这个概念」
-            n.put("refCount", counts.getOrDefault(c.concept(), 0));
-            ArrayNode refs = n.putArray("refs");
-            for (var r : refsByConcept.getOrDefault(c.concept(), java.util.List.of())) {
-                refs.add(r.name());
-            }
+            var refs = refsByConcept.getOrDefault(c.concept(), java.util.List.of())
+                    .stream()
+                    .map(com.cairn.spec.ossie.ConceptReferences.Reference::name)
+                    .toList();
+            views.add(new ConceptView(
+                    c.concept(),
+                    c.type(),
+                    java.util.List.copyOf(c.parents()),
+                    java.util.List.copyOf(c.children()),
+                    java.util.List.copyOf(c.requires()),
+                    counts.getOrDefault(c.concept(), 0),
+                    refs));
         }
         // 悬空引用：已发布模型里、指向本体中**不存在**的概念的字段。
         // 正常应当是空；非空说明有模型发布时本体里还有这个概念，之后被删了。
         //
         // 给的是**逐字段明细**而不是数量：只知道「有 2 个坏了」没法修，
         // 得知道是哪两个、挂的是哪个概念。
-        out.put("danglingRefCount", dangling.size());
-        ArrayNode danglingArr = out.putArray("dangling");
-        for (var d : dangling) {
-            ObjectNode n = danglingArr.addObject();
-            n.put("model", d.model());
-            n.put("dataset", d.ref().dataset());
-            n.put("field", d.ref().field());
-            n.put("concept", d.ref().concept());
-        }
-        respond(res, 200, out);
+        return new ConceptListResponse(
+                activeOntology.name(),
+                activeOntology.concepts().isEmpty(),
+                views,
+                dangling.size(),
+                dangling);
     }
 
-    /** 一条悬空引用：哪个模型的哪个字段，挂在一个不存在的概念上。 */
-    private record DanglingRow(String model,
-                               com.cairn.spec.ossie.ConceptReferences.Reference ref) {
+    /** 取新控制器。老路径的双通道调用它，保证新老两条路径共用一份实现。 */
+    private com.cairn.runtime.web.controller.MetaController metaController() {
+        return context.getBean(com.cairn.runtime.web.controller.MetaController.class);
     }
 
     /**

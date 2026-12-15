@@ -1,6 +1,6 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：进行中（阶段 0 已完成）
+- 状态：进行中（阶段 0、阶段 1 组 A 已完成）
 - 日期：2026-12-14（阶段 0 于 2026-12-15 完成）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
@@ -150,10 +150,30 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 
 | 组 | 端点 | 难度 | 说明 |
 |----|------|------|------|
-| A | `/meta`、`/concepts` | 低 | 只读，无 body。用来验证地基 |
+| A ✅ | `/meta`、`/concepts` | 低 | 只读，无 body。用来验证地基 |
 | B | `/models` 全部 | 中 | 9 个 handler，含 `createDraft`/`publish` |
 | C | `/versions` 全部 | **高** | `preview`（2384 行起）最长，含编译与 SQL 生成 |
 | D | `/ontologies` + `/ontology-versions` | 中 | 结构与 B 同形，可照抄 |
+
+**组 A 完成情况（2026-12-15）**：
+
+- 新路径 `GET /api/v1/meta`、`GET /api/v1/concepts` 由 `MetaController`
+  （`com.cairn.runtime.web.controller`）处理，返回统一封套
+  `{code:200, message:"success", data}`；DTO 在 `com.cairn.runtime.web.dto`
+  （`MetaResponse`、`ConceptView`、`DanglingRef`、`ConceptListResponse`）
+- 老路径 `/admin/meta`、`/admin/concepts` 双通道保留：`route()` 里那段改成
+  调用 `MetaController.metaData()` / `conceptsData()`（同一个 `ModelAdminServer.conceptList()`），
+  仍输出无封套的老响应，阶段 5 删除
+- `AdminController` 新增 `@RequestMapping` 逐组列出还没迁移的 `/api/v1/**`
+  路径，定时转发回老分派（`/api/v1/models` 等先兜底）；已迁移路径的方法错误
+  由 Spring 自己抛 405（走新封套，不带 `status`）
+- 契约测试 `expect()` 改为对每条路径同时跑 `/admin` 与 `/api/v1` 两个前缀，
+  新增 4 条 `/api/v1` 封套断言；`MetaConceptsApiTest`（2）验证新封套 data
+  与老路径逐字段一致
+- 前端同提交切到 `/api/v1`：`http.ts` 改基础路径 + 过渡期解包统一封套
+  （`code===200 && message==="success"` 取 `data`）；`vite.config.ts` proxy、
+  `Dockerfile` 健康检查、`README.md`、`docs/sop.md` 同步
+- `mvn -o verify` BUILD SUCCESS（app-web 355 测试，+6）
 
 分组边界按**聚合根**切，不按文件位置 —— 一次迁移一个资源的完整 CRUD，
 迁完就能删干净对应那段 `if (path.equals(...))`。

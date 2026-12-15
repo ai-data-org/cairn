@@ -60,6 +60,14 @@ public class AdminSpringConfig {
 
     /** 把 {@code HttpServletRequest} 包成 {@link AdminRequest}。 */
     public static AdminRequest requestOf(HttpServletRequest request) {
+        return requestOf(request, request.getRequestURI());
+    }
+
+    /**
+     * 同上，但指定路径。用于 {@code /api/v1/**} 兜底时把路径映射回
+     * 老分派认识的 {@code /admin/**}。
+     */
+    public static AdminRequest requestOf(HttpServletRequest request, String path) {
         return new AdminRequest() {
             @Override
             public String method() {
@@ -68,7 +76,7 @@ public class AdminSpringConfig {
 
             @Override
             public String path() {
-                return request.getRequestURI();
+                return path;
             }
 
             @Override
