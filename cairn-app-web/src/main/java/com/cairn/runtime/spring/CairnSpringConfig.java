@@ -5,6 +5,7 @@ import com.cairn.runtime.audit.AuditSink;
 import com.cairn.runtime.config.ModelProvider;
 import com.cairn.spec.auth.AccessPolicy;
 import com.cairn.spec.auth.Policies;
+import com.cairn.runtime.web.GlobalExceptionHandler;
 import com.cairn.spec.emit.SqlDialect;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -39,7 +40,8 @@ import org.springframework.context.annotation.FilterType;
 @ComponentScan(basePackageClasses = CairnQueryController.class,
         useDefaultFilters = false,
         includeFilters = @ComponentScan.Filter(
-                type = FilterType.ASSIGNABLE_TYPE, classes = CairnQueryController.class))
+                type = FilterType.ASSIGNABLE_TYPE,
+                classes = {CairnQueryController.class, GlobalExceptionHandler.class}))
 public class CairnSpringConfig {
 
     /**

@@ -3,6 +3,7 @@ package com.cairn.runtime.spring;
 import com.cairn.runtime.config.AdminRequest;
 import com.cairn.runtime.config.AdminResponse;
 import com.cairn.runtime.config.ModelAdminServer;
+import com.cairn.runtime.web.GlobalExceptionHandler;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -42,7 +43,9 @@ import java.util.List;
  */
 @Configuration(proxyBeanMethods = false)
 @EnableAutoConfiguration
-@ComponentScan(basePackageClasses = AdminController.class)
+// 扫两个包：控制器所在的 spring 包，以及统一异常处理所在的 web 包
+// （阶段 0 的地基，见 docs/plans/endpoint-to-spring-mvc.md）
+@ComponentScan(basePackageClasses = {AdminController.class, GlobalExceptionHandler.class})
 public class AdminSpringConfig {
 
     /** 由 {@code ModelAdminServer.start()} 注册进来。 */

@@ -1,7 +1,7 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：待执行
-- 日期：2026-12-14
+- 状态：进行中（阶段 0 已完成）
+- 日期：2026-12-14（阶段 0 于 2026-12-15 完成）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
 ## 一、现状与差距
@@ -116,6 +116,33 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 
 **验收**：阶段 0 之后 `/admin/*` 行为完全不变（老分派仍在），
 但 `Result`、异常映射、契约测试已就位。
+
+**完成情况（2026-12-15）**：
+
+- `com.cairn.runtime.web` 包：`Result`（`{code,message,data|details}`）、
+  `RequestValidationException`、`GlobalExceptionHandler`
+- `GlobalExceptionHandler` 已接入两个 Spring 上下文（`AdminSpringConfig` /
+  `CairnSpringConfig` 的扫描范围）
+- `AdminRouteContractTest`：35 个用例，覆盖 41 条路径的 4 种 HTTP 方法
+  （状态码 + code 基线）
+- `WebFoundationTest`（11）+ `GlobalExceptionHandlerMvcTest`（12）：
+  验证封套形状与 MVC 链路上的异常映射
+- 补充：`MethodArgumentTypeMismatchException` → 400 `bad_request`
+  （路径参数类型不对，如 `/versions/abc`）—— 不加会落到兜底 500
+- `mvn -o verify` BUILD SUCCESS（349 个 app-web 测试，覆盖率门禁通过）
+
+**契约测试记录下的「现状怪癖」**（搬运时原样保留，不要顺手改）：
+
+- `/admin/versions/{id}` 的 PUT 先读 body 再查版本 → 不存在时是
+  `400 bad_request`（不是 404）；POST/DELETE 是 405
+- `/admin/versions/{id}/publish` 不存在时同样是 `400 bad_request`
+  （`IllegalArgumentException("版本不存在")`）
+- `/admin/versions/{id}/lint|preview|impact|structure|lineage` 任一方法
+  先查版本 → 不存在时所有方法都是 404
+- `/admin/models/ghost` 的 GET/POST/PUT 落到末尾兜底 404 `not_found`
+  （「未知路径」），只有 DELETE 进 handler
+- `/admin/datasources/{name}` 的 GET/POST 是 405 `method`（只支持 PUT/DELETE）
+- 错误封套目前仍带 `status:"error"`（阶段 1 之后统一去掉）
 
 ### 阶段 1：主干三组（模型 / 版本 / 本体）
 
