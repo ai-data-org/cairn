@@ -6,21 +6,36 @@
 #   3. 外部 application.yml（./config/、./）
 #   4. 本文件（classpath:/application.yml）
 #
-# 密码不落库、也不建议写进配置文件 —— 用环境变量注入：
-#   CAIRN_JDBC_PASSWORD / CAIRN_STORE_JDBC_PASSWORD / CAIRN_AUDIT_JDBC_PASSWORD
-# 数据源注册表（配置台）里的密码仍只从环境变量 CAIRN_DS_<NAME>_PASSWORD 读取。
+# Cairn 自有库（模型、本体、策略、数据源注册表、审计）统一用
+# spring.datasource.* 配置，由 Spring Boot 的 DataSource 自动配置（Hikari）管理。
+# 数据源密码用主密钥 AES-256-GCM 加密后存在库里：
+#   CAIRN_MASTER_KEY       Base64 编码的 32 字节主密钥
+#   CAIRN_MASTER_KEY_FILE  或：指向包含同样内容的文件
 
 spring:
   application:
     name: cairn
   main:
     banner-mode: off
+  datasource:
+    # 等价环境变量：SPRING_DATASOURCE_URL / USERNAME / PASSWORD
+    url: jdbc:mysql://127.0.0.1:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false
+    username: root
+    password: ""
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # Cairn 库连接池
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 10000
+      idle-timeout: 600000
+      max-lifetime: 1800000
 
 server:
   port: 8080
 
 cairn:
-  # ── 业务库（/query 执行用）──
+  # ── 业务库（/query 执行用，单通配数据源兜底）──
   # 等价环境变量：CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
   jdbc:
     url: ""
@@ -29,7 +44,7 @@ cairn:
     # 留空则按 JDBC URL 推断（mysql / postgresql / doris）；推断不出来时启动报错
     dialect: ""
 
-  # ── 业务库连接池 ──
+  # ── 业务库连接池默认值（数据源注册表里未单独配置的字段用它）──
   # 等价环境变量：CAIRN_POOL_SIZE / CAIRN_POOL_MIN_IDLE / CAIRN_POOL_CONNECTION_TIMEOUT_MS 等
   pool:
     size: 10
@@ -38,28 +53,26 @@ cairn:
     idle-timeout-ms: 600000
     max-lifetime-ms: 1800000
 
-  # ── 配置库（--store 模式，模型、本体、策略、数据源注册表）──
-  # 等价环境变量：CAIRN_STORE_JDBC_URL / CAIRN_STORE_JDBC_USER / CAIRN_STORE_JDBC_PASSWORD
-  store:
-    jdbc:
-      url: ""
-      user: ""
-      password: ""
-
-  # ── 审计库（不要与业务库同一个；见 ADR-0009）──
-  # 等价环境变量：CAIRN_AUDIT_JDBC_URL / CAIRN_AUDIT_JDBC_USER / CAIRN_AUDIT_JDBC_PASSWORD /
-  #               CAIRN_AUDIT_SENSITIVE_FIELDS / CAIRN_AUDIT_CONNECTION_TIMEOUT_MS
+  # ── 审计 ──
+  # 等价环境变量：CAIRN_AUDIT_SENSITIVE_FIELDS
   audit:
-    jdbc:
-      url: ""
-      user: ""
-      password: ""
     # 逗号分隔；这些字段的筛选值在审计里脱敏
     sensitive-fields: ""
-    connection-timeout-ms: 5000
-    pool-size: 4
 
-  # ── 本体文件（配置库里没有已发布本体时使用；见 ADR-0014）──
+  # ── 本体文件（库里没有已发布本体时使用；见 ADR-0014）──
   # 等价环境变量：CAIRN_ONTOLOGY_FILE
   ontology:
     file: ""
+
+  # ── 数据源密码加密主密钥（AES-256-GCM）──
+  # 等价环境变量：CAIRN_MASTER_KEY / CAIRN_MASTER_KEY_FILE
+  secret:
+    master-key: ""
+    master-key-file: ""
+
+# MyBatis-Plus：Mapper 注解在 com.liusongbo.cairn.web.mapper，SQL 由 BaseMapper/包装器生成
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false

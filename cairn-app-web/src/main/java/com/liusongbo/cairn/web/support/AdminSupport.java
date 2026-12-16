@@ -1,7 +1,7 @@
 package com.liusongbo.cairn.web.support;
 
 import com.liusongbo.cairn.spec.ossie.ConceptReferences;
-import com.liusongbo.cairn.web.config.ModelVersion;
+import com.liusongbo.cairn.web.entity.CairnModelVersion;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -84,16 +84,16 @@ public final class AdminSupport {
     }
 
     /** 一个模型版本的完整视图。 */
-    public static Map<String, Object> versionMap(ModelVersion v) {
+    public static Map<String, Object> versionMap(CairnModelVersion v) {
         Map<String, Object> o = map();
-        o.put("id", v.id());
-        o.put("modelId", v.modelId());
-        o.put("versionNo", v.versionNo());
-        o.put("status", v.status().name());
-        o.put("rev", v.rev());
-        o.put("createdBy", v.createdBy());
-        o.put("updatedBy", v.updatedBy());
-        o.put("doc", v.doc());
+        o.put("id", v.getId());
+        o.put("modelId", v.getModelId());
+        o.put("versionNo", v.getVersionNo());
+        o.put("status", v.getStatus().name());
+        o.put("rev", v.getRev());
+        o.put("createdBy", v.getCreatedBy());
+        o.put("updatedBy", v.getUpdatedBy());
+        o.put("doc", v.getDoc());
         return o;
     }
 }

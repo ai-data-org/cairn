@@ -10,15 +10,16 @@ import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.ModelDocumentTree;
 import com.liusongbo.cairn.web.RequestValidationException;
 import com.liusongbo.cairn.web.dto.PolicyCheckRequest;
-import com.liusongbo.cairn.web.config.AccessPolicyStore;
-import com.liusongbo.cairn.web.config.ModelStore;
+import com.liusongbo.cairn.web.config.CairnModelRepository;
+import com.liusongbo.cairn.web.config.CairnPolicyRepository;
+import com.liusongbo.cairn.web.config.ModelDocuments;
+import com.liusongbo.cairn.web.config.OptimisticLockConflictException;
 import com.liusongbo.cairn.web.dto.SavePolicyRequest;
 import com.liusongbo.cairn.web.support.AdminSupport;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -31,18 +32,18 @@ import java.util.stream.Collectors;
 @Service
 public class PolicyService {
 
-    private final ModelStore store;
-    private final AccessPolicyStore accessPolicies;
+    private final CairnModelRepository store;
+    private final CairnPolicyRepository accessPolicies;
     private final PolicyRuntime policyRuntime;
 
-    public PolicyService(ModelStore store, AccessPolicyStore accessPolicies,
+    public PolicyService(CairnModelRepository store, CairnPolicyRepository accessPolicies,
                          PolicyRuntime policyRuntime) {
         this.store = store;
         this.accessPolicies = accessPolicies;
         this.policyRuntime = policyRuntime;
     }
 
-    public Map<String, Object> getPolicy() throws SQLException {
+    public Map<String, Object> getPolicy() {
         var doc = accessPolicies.current();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("doc", doc.doc());
@@ -73,7 +74,7 @@ public class PolicyService {
         return out;
     }
 
-    public Map<String, Object> savePolicy(SavePolicyRequest req) throws SQLException {
+    public Map<String, Object> savePolicy(SavePolicyRequest req) {
         String doc = AdminSupport.requireText(req.doc(), "doc（策略文档原文）");
         int rev = req.rev() == null ? 0 : req.rev();
         String by = AdminSupport.textOr(req.by(), "unknown");
@@ -83,7 +84,7 @@ public class PolicyService {
         try {
             next = accessPolicies.save(doc, rev, by);
             loaded = accessPolicies.load();
-        } catch (AccessPolicyStore.ConflictException e) {
+        } catch (OptimisticLockConflictException e) {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("expectedRev", e.expected());
             details.put("actualRev", e.actual());
@@ -122,7 +123,7 @@ public class PolicyService {
         return AdminSupport.map("doc", doc);
     }
 
-    public Map<String, Object> check(PolicyCheckRequest req) throws SQLException {
+    public Map<String, Object> check(PolicyCheckRequest req) {
         String user = AdminSupport.textOr(req.user(), "anonymous");
         Set<String> roles = new LinkedHashSet<>();
         if (req.roles() != null) {
@@ -161,7 +162,7 @@ public class PolicyService {
                         "模型「" + modelName + "」没有已发布版本，无法试算");
             }
             try {
-                model = com.liusongbo.cairn.web.config.ModelStore.validate(published.doc());
+                model = ModelDocuments.validate(published.getDoc());
             } catch (IllegalArgumentException e) {
                 throw new RequestValidationException(400, "bad_doc", e.getMessage());
             }

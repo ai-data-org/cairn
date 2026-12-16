@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 import java.util.Map;
 
 /** 跨模型搜索、数据源注册、试查。 */
@@ -35,7 +34,7 @@ public class CatalogController {
     public Result<Map<String, Object>> search(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String kind,
-            @RequestParam(required = false) Integer limit) throws SQLException {
+            @RequestParam(required = false) Integer limit) {
         return Result.ok(service.search(q, kind, limit));
     }
 
@@ -47,15 +46,16 @@ public class CatalogController {
     }
 
     @GetMapping("/datasources")
-    public Result<Map<String, Object>> listDataSources() throws SQLException {
+    public Result<Map<String, Object>> listDataSources() {
         return Result.ok(service.listDataSources());
     }
 
     @PostMapping("/datasources")
     public ResponseEntity<Result<Map<String, Object>>> createDataSource(
-            @RequestBody(required = false) DataSourceCreateRequest req) throws SQLException {
+            @RequestBody(required = false) DataSourceCreateRequest req) {
         var body = req == null
-                ? new DataSourceCreateRequest(null, null, null, null, null, null) : req;
+                ? new DataSourceCreateRequest(null, null, null, null, null, null,
+                        null, null, null, null, null, null) : req;
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(Result.created(service.createDataSource(body)));
     }
@@ -63,21 +63,20 @@ public class CatalogController {
     @PutMapping("/datasources/{name}")
     public Result<Map<String, Object>> updateDataSource(
             @PathVariable String name,
-            @RequestBody(required = false) DataSourceUpdateRequest req) throws SQLException {
+            @RequestBody(required = false) DataSourceUpdateRequest req) {
         var body = req == null
-                ? new DataSourceUpdateRequest(null, null, null, null, null, null, null) : req;
+                ? new DataSourceUpdateRequest(null, null, null, null, null, null,
+                        null, null, null, null, null, null, null) : req;
         return Result.ok(service.updateDataSource(name, body));
     }
 
     @DeleteMapping("/datasources/{name}")
-    public Result<Map<String, Object>> deleteDataSource(@PathVariable String name)
-            throws SQLException {
+    public Result<Map<String, Object>> deleteDataSource(@PathVariable String name) {
         return Result.ok(service.deleteDataSource(name));
     }
 
     @PostMapping("/datasources/{name}/test")
-    public Result<Map<String, Object>> testDataSource(@PathVariable String name)
-            throws SQLException {
+    public Result<Map<String, Object>> testDataSource(@PathVariable String name) {
         return Result.ok(service.testDataSource(name));
     }
 }

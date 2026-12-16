@@ -133,12 +133,13 @@ cairn/
 | Jackson | 3.1.x（`tools.jackson`，跟随 Boot 管理；注解仍用 `com.fasterxml.jackson.annotation`） |
 | 测试 | JUnit 5 + AssertJ + JaCoCo |
 
-**单一 Spring 应用、单一端口**：`CairnApplication` 是唯一入口，查询端点
+**单一 Spring 应用、单一端口、单一 Cairn 库**：`CairnApplication` 是唯一入口，查询端点
 （`/compile`、`/query`、`/health`、`/models`）与配置台（`/api/v1/**`、`/console/**`）
-在同一个 Spring 上下文里，默认都跑在 8080。文件模式下不装配配置台；
-`--store` 模式才装配。所有 `/api/v1/**` 都是真正的 `@RestController` +
-强类型 record DTO + `Result<T>` 封套；`ModelAdminServer` / `AdminServer` /
-`CairnServer` / `AdminContext` 等旧实现已全部删除。
+在同一个 Spring 上下文里，默认都跑在 8080。模型、本体、策略、数据源注册表与审计
+都存放在同一个 Cairn 库（`spring.datasource.*`，由 `spring-boot-starter-jdbc` 自动配置
+Hikari 连接池）；不再有文件模型模式与独立审计库（ADR-0035）。所有 `/api/v1/**` 都是
+真正的 `@RestController` + 强类型 record DTO + `Result<T>` 封套；
+`ModelAdminServer` / `AdminServer` / `CairnServer` / `AdminContext` 等旧实现已全部删除。
 
 第一版覆盖全部五个模块，但**深度递进**：spec 的内核要能过正确性测试，
 web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
@@ -155,7 +156,7 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 - MCP server（stdio），8 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
-审计查询界面、数据源注册（密码不落库）、Dockerfile + compose。
+审计查询界面、数据源注册（密码加密落库、连接池可配）、Dockerfile + compose。
 
 **M7（能规模用）已完成**：跨模型搜索（⌘K，只搜已发布）、带身份与审计的
 试查入口、服务端分页与搜索、拒绝统计看板。
@@ -190,26 +191,31 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 
 HTTP 服务。`/compile` 只生成 SQL，`/query` 连库执行并返回数据。
 
-运行时配置在 `cairn-app-web/src/main/resources/application.yml` 的 `cairn.*` 下
+运行时配置在 `cairn-app-web/src/main/resources/application.yml` 里
 （也可放外部 `application.yml` 或用环境变量覆盖；环境变量优先）。
-等价环境变量用法（**密码不要进命令行，也不建议写进配置文件**）：
+Cairn 统一库用 `spring.datasource.*`；业务库兜底用 `cairn.jdbc.*`
+（**密码不要进命令行，也不建议写进配置文件**）：
 
 ```bash
-export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'   # cairn.jdbc.url
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'  # Cairn 统一库
+export SPRING_DATASOURCE_USERNAME=root
+export SPRING_DATASOURCE_PASSWORD=...
+export CAIRN_MASTER_KEY='<Base64 32 字节>'   # 或 CAIRN_MASTER_KEY_FILE
+
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'   # cairn.jdbc.url（业务库兜底）
 export CAIRN_JDBC_DIALECT=mysql      # cairn.jdbc.dialect：mysql / postgresql / doris
 export CAIRN_JDBC_USER=root          # cairn.jdbc.user
 export CAIRN_JDBC_PASSWORD=...       # cairn.jdbc.password
-./bin/cairn serve examples/minimal.yaml --port 8080 --open
+./bin/cairn serve --port 8080 --open
 ```
 
 `/query` **只接受指标 + 维度 + 筛选，不接受任意 SQL** ——
 留一个 SQL 旁路会让基数判定与行级权限同时失效（ADR-0008）。
 
-连接用 HikariCP 池化。审计可选，配了就写库：
+连接用 HikariCP 池化。审计表 `cairn_audit` 就在 Cairn 统一库里，启动时自动建表；
+脱敏字段可配：
 
 ```bash
-export CAIRN_AUDIT_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_audit'  # cairn.audit.jdbc.url；不要与业务库同一个
-export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=...
 export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # cairn.audit.sensitive-fields；这些字段的筛选值在审计里脱敏
 ```
 
@@ -230,22 +236,22 @@ POST /api/v1/versions/{id}/impact?days=7&limit=200
 export CAIRN_LOG_LEVEL=DEBUG   # 默认 INFO
 ```
 
-连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」
-（`application.yml` 里是 `cairn.pool.*` / `cairn.audit.connection-timeout-ms`，环境变量等价）：
+连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」。
+Cairn 统一库用 `spring.datasource.hikari.*`；业务库默认值用 `cairn.pool.*`，
+每个已登记数据源还可以在配置台里单独覆写：
 
 ```bash
-export CAIRN_POOL_SIZE=10                    # cairn.pool.size（业务库）
+export CAIRN_POOL_SIZE=10                    # cairn.pool.size（业务库默认）
 export CAIRN_POOL_MIN_IDLE=2                 # cairn.pool.min-idle
 export CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
 export CAIRN_POOL_IDLE_TIMEOUT_MS=600000
 export CAIRN_POOL_MAX_LIFETIME_MS=1800000
-export CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000  # cairn.audit.connection-timeout-ms（审计库，池 4）
 ```
 
 本地开发用 `--open`，生产需自己实现策略：
 
 ```bash
-./bin/cairn serve examples/minimal.yaml --port 8080 --open
+./bin/cairn serve --port 8080 --open
 
 curl -X POST localhost:8080/compile \
   -H 'Content-Type: application/json' \
@@ -395,9 +401,10 @@ nonportable_extensions:
 模型可以存在库里，用 Web 界面编辑、体检、预览、发布：
 
 ```bash
-# 配置库（模型与版本）—— 等价于 application.yml 的 cairn.store.jdbc.*
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
-export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=...
+# Cairn 统一库（模型、本体、策略、数据源注册表、审计）—— spring.datasource.*
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
+export CAIRN_MASTER_KEY='<Base64 32 字节>'   # 加密数据源密码
 # 业务库（/query 执行）—— 等价于 application.yml 的 cairn.jdbc.*
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
 export CAIRN_JDBC_DIALECT=mysql
@@ -410,7 +417,7 @@ mkdir -p ../cairn-app-web/src/main/resources/console
 cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
 # 按 JDBC URL 推断方言；MySQL / PostgreSQL / Doris 都支持
-./bin/cairn serve --store --port 8080
+./bin/cairn serve --port 8080
 # 配置台 http://127.0.0.1:8080/console/models
 # 查询端点同端口：POST http://127.0.0.1:8080/query
 ```
@@ -444,7 +451,7 @@ curl -s http://127.0.0.1:8080/api/v1/health
 | 权限策略 | 谁能查什么。默认拒绝，保存即生效，带**试算** |
 | 审计 | 谁在什么时候查了什么、结果如何 |
 | 治理 | 健康度、体检通知、指标责任人、协作评论 |
-| 数据源 | 连哪里。**密码不落库**，只从环境变量读 |
+| 数据源 | 连哪里、连接池参数、密码（主密钥加密后落库） |
 
 从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
 见 [docs/sop.md](docs/sop.md)。
@@ -486,14 +493,10 @@ rules:
 数据源可以从环境变量搬到配置库（`/console/datasources`）。每个数据源可以有
 **自己的方言**，一个部署里同时连 MySQL 与 PG 时用得上。
 
-**密码不存库。** 约定是 `CAIRN_DS_<名字大写，非字母数字换下划线>_PASSWORD`：
-
-```bash
-export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
-```
-
-理由：配置库是普通 MySQL 库，明文存业务库密码等于把「能读配置库」
-提权成「能读所有业务库」。
+**密码在配置台填写，由服务端用主密钥（`CAIRN_MASTER_KEY`）AES-256-GCM 加密后落库**
+（`cairn_datasource.password_enc`）；接口与页面永不回显明文或密文，只返回是否已设置。
+每个数据源的连接池参数（最大连接数、最小空闲、超时等）也在登记/编辑时一起配置。
+旧的 `CAIRN_DS_<NAME>_PASSWORD` 环境变量已移除。
 
 名字必须与模型里 `source` 的**前缀**一致（`source: cairn_retail.orders`
 的前缀是 `cairn_retail`，不是模型名）。对不上时查询报 `datasource_missing`，
@@ -504,8 +507,12 @@ export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
 `/console/audit` 回答「谁在什么时候查了什么」。只记意图与事实，
 不记返回数据；筛选条件的**字段名**会记，**值不记**。
 
-没接审计库时页面会明确说「查不到」，而不是显示一个空列表 ——
+审计表不可用时页面会明确说「查不到」，而不是显示一个空列表 ——
 后者在合规场景下会得出「这段时间没人查过」这种错误结论。
+
+旧版独立审计库里的 `cairn_audit` 数据：给服务端配置
+`CAIRN_LEGACY_AUDIT_JDBC_URL`（及可选 `_USER` / `_PASSWORD`）启动时会按 `trace_id`
+幂等迁移；也可用 `scripts/migrate-legacy-audit.sql` 手工迁移。确认迁完后移除这些变量。
 
 ### Docker
 
@@ -514,7 +521,7 @@ docker compose up -d
 # 配置台 http://localhost:8080/console/
 ```
 
-compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开）加一个 Cairn。
+compose 起一个 MySQL（Cairn 统一库 `cairn` + 零售演示库 `cairn_retail`）加一个 Cairn。
 首次启动**什么都不能查** —— 没有已发布模型，也没有权限策略。去配置台
 发布一个模型、配一条策略，然后才查得到。
 
@@ -523,12 +530,10 @@ compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开
 MCP server 走 stdio，Claude Desktop / Claude Code 可直接接：
 
 ```bash
-# 从文件加载模型
-./bin/cairn mcp --model examples/minimal.yaml --open
-
-# 或与配置台同一份（从配置库取「default」当前发布的版本）
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
-./bin/cairn mcp --store --open
+# 与配置台同一份（从 Cairn 统一库取「default」当前发布的版本）
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
+./bin/cairn mcp --open
 ```
 
 客户端配置（Claude Desktop 的 `claude_desktop_config.json`）：
@@ -538,8 +543,11 @@ export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
   "mcpServers": {
     "cairn": {
       "command": "/path/to/cairn/bin/cairn",
-      "args": ["mcp", "--model", "/path/to/model.yaml", "--open"],
+      "args": ["mcp", "--open"],
       "env": {
+        "SPRING_DATASOURCE_URL": "jdbc:mysql://127.0.0.1:3306/cairn",
+        "SPRING_DATASOURCE_USERNAME": "root",
+        "SPRING_DATASOURCE_PASSWORD": "...",
         "CAIRN_JDBC_URL": "jdbc:mysql://127.0.0.1:3306/mydb",
         "CAIRN_JDBC_USER": "root",
         "CAIRN_JDBC_PASSWORD": "..."

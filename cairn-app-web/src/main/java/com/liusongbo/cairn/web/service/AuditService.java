@@ -7,7 +7,6 @@ import com.liusongbo.cairn.web.dto.AuditPageResponse;
 import com.liusongbo.cairn.web.dto.AuditStatsView;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLException;
 import java.util.List;
 
 /** 审计查询。 */
@@ -22,7 +21,7 @@ public class AuditService {
 
     public AuditPageResponse query(Integer daysParam, String user, String outcome,
                                    String keyword, Integer pageParam,
-                                   Integer sizeParam) throws SQLException {
+                                   Integer sizeParam) {
         if (!auditQuery.configured()) {
             return AuditPageResponse.unavailable("服务端没有接审计库，查不到历史记录。"
                     + "这不等于「没有人查过」—— 请联系运维开启审计。");

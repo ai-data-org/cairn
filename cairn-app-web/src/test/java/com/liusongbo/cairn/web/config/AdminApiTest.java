@@ -63,30 +63,38 @@ class AdminApiTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private Connection conn;
-    private ModelStore store;
+    private javax.sql.DataSource ds;
+    private CairnModelRepository store;
     private com.liusongbo.cairn.web.CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
     @BeforeEach
     void start() throws Exception {
-        conn = DriverManager.getConnection(
-                "jdbc:h2:mem:admin" + System.nanoTime()
-                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
-        store = new ModelStore(conn);
-        store.ensureSchema();
-        // 端口 0 让系统分配，避免与其他测试冲突
+        // 测试数据源密码加密：给一个固定主密钥（通过系统属性绑定到 cairn.secret.master-key）
+        System.setProperty("cairn.secret.master-key",
+                java.util.Base64.getEncoder().encodeToString(new byte[32]));
+        var h2 = new org.h2.jdbcx.JdbcDataSource();
+        h2.setURL("jdbc:h2:mem:admin" + System.nanoTime()
+                + ";DB_CLOSE_DELAY=-1;MODE=MySQL");
+        h2.setUser("sa");
+        ds = h2;
+        // 端口 0 让系统分配，避免与其他测试冲突；schema 由启动期的 runner 建好
         admin = com.liusongbo.cairn.web.CairnApplication.start(
-                com.liusongbo.cairn.web.CairnApplication.Config.ofStore(store, 0)
+                com.liusongbo.cairn.web.CairnApplication.Config.ofDataSource(ds, 0)
                         .adminDialect("mysql"));
+        store = TestRepositories.models(ds);
         base = "http://127.0.0.1:" + admin.port();
     }
 
     @AfterEach
     void stop() throws Exception {
         admin.stop();
-        conn.close();
+    }
+
+    /** 直接查/改 Cairn 库（绕过 API 造测试数据）。 */
+    private Connection conn() throws Exception {
+        return ds.getConnection();
     }
 
     // ── HTTP 辅助 ──
@@ -378,7 +386,7 @@ class AdminApiTest {
             // 列表里没有了
             assertThat(get("/api/v1/models").body()).doesNotContain("\"gone\"");
             // 但发布记录还在 —— 这是回溯事故的唯一证据
-            try (var st = conn.prepareStatement(
+            try (var st = conn().prepareStatement(
                     "SELECT COUNT(*) FROM cairn_model_release WHERE model_id = ?")) {
                 st.setLong(1, json(created) == null ? 0 : modelIdOf("gone"));
                 // 模型已被软删，findModelByName 找不到它 —— 直接查原始表
@@ -391,7 +399,7 @@ class AdminApiTest {
 
         /** 软删后列表中查不到，直接读原始表拿 id 用于断言历史。 */
         private long modelIdOf(String name) throws Exception {
-            try (var ps = conn.prepareStatement(
+            try (var ps = conn().prepareStatement(
                     "SELECT id FROM cairn_model WHERE name = ?")) {
                 ps.setString(1, name);
                 try (var rs = ps.executeQuery()) {
@@ -1822,10 +1830,10 @@ class AdminApiTest {
             assertThat(created.statusCode()).isEqualTo(201);
             long modelId = json(created).get("id").asLong();
             var v = store.createDraft(modelId, MODEL, "t");
-            conn.createStatement().executeUpdate(
-                    "UPDATE cairn_model_version SET doc = 'datasets: nope' WHERE id = " + v.id());
+            conn().createStatement().executeUpdate(
+                    "UPDATE cairn_model_version SET doc = 'datasets: nope' WHERE id = " + v.getId());
 
-            var res = get("/api/v1/versions/" + v.id() + "/lineage");
+            var res = get("/api/v1/versions/" + v.getId() + "/lineage");
 
             assertThat(res.statusCode()).isEqualTo(400);
             assertThat(json(res).get("code").asText()).isEqualTo("bad_doc");
@@ -2080,7 +2088,7 @@ class AdminApiTest {
         @DisplayName("库里策略坏了 → GET 照样返回原文 + parseError（要能看着原文修）")
         void brokenStoredPolicyStillReadable() throws Exception {
             save(POLICY, 0);
-            conn.createStatement().executeUpdate(
+            conn().createStatement().executeUpdate(
                     "UPDATE cairn_access_policy SET doc = 'rules: notanarray' WHERE id = 1");
 
             var body = json(get("/api/v1/policy"));
@@ -2341,22 +2349,35 @@ class AdminApiTest {
         void createAndList() throws Exception {
             var r = create("""
                     {"name":"dw","jdbcUrl":"jdbc:mysql://h:3306/x","username":"ro",
-                     "dialect":"mysql","description":"数仓"}
+                     "dialect":"mysql","description":"数仓","password":"s3cret",
+                     "poolMaxSize":7,"poolMinIdle":1}
                     """);
 
-            assertThat(r.statusCode()).isEqualTo(201);
+            assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
             var created = json(r);
-            // 密码环境变量名按约定算出来，不是用户填的
-            assertThat(created.get("passwordEnv").asText()).isEqualTo("CAIRN_DS_DW_PASSWORD");
-            assertThat(created.get("passwordPresent").asBoolean()).isFalse();
+            assertThat(created.get("passwordSet").asBoolean()).isTrue();
+            assertThat(created.get("pool").get("maxSize").asInt()).isEqualTo(7);
+            assertThat(created.get("pool").get("minIdle").asInt()).isEqualTo(1);
 
             var list = json(get("/api/v1/datasources"));
             var ds = list.get("datasources").get(0);
             assertThat(ds.get("name").asText()).isEqualTo("dw");
             assertThat(ds.get("dialect").asText()).isEqualTo("mysql");
-            // **响应里不能有密码字段** —— 这个 record 会被序列化
+            // **响应里不能有密码字段（明文或密文）**
             assertThat(ds.has("password")).isFalse();
-            assertThat(ds.has("passwordEnv")).isTrue();
+            assertThat(ds.has("passwordEnc")).isFalse();
+            assertThat(ds.has("passwordEnv")).isFalse();
+            assertThat(ds.get("passwordSet").asBoolean()).isTrue();
+            assertThat(ds.get("pool").get("maxSize").asInt()).isEqualTo(7);
+            assertThat(ds.get("pool").get("connectionTimeoutMs").asLong()).isEqualTo(10_000L);
+            // 库里存的必须是密文，不能是明文
+            try (var c = conn();
+                 var st = c.prepareStatement("SELECT password_enc FROM cairn_datasource WHERE name='dw'");
+                 var rs = st.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                String enc = rs.getString(1);
+                assertThat(enc).isNotNull().startsWith("v1:local:").doesNotContain("s3cret");
+            }
         }
 
         @Test
@@ -2382,9 +2403,11 @@ class AdminApiTest {
         }
 
         @Test
-        @DisplayName("改名会连带换掉密码环境变量名 —— 必须提示")
-        void renameChangesEnv() throws Exception {
-            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h/x\"}");
+        @DisplayName("改名不影响已保存的密码与池参数")
+        void renameKeepsPassword() throws Exception {
+            create("""
+                    {"name":"dw","jdbcUrl":"jdbc:mysql://h/x","password":"pw","poolMaxSize":5}
+                    """);
 
             var r = put("/api/v1/datasources/dw", """
                     {"name":"warehouse","rev":1}
@@ -2392,19 +2415,50 @@ class AdminApiTest {
 
             assertThat(r.statusCode()).isEqualTo(200);
             var body = json(r);
-            assertThat(body.get("passwordEnv").asText()).isEqualTo("CAIRN_DS_WAREHOUSE_PASSWORD");
-            assertThat(body.get("note").asText()).contains("CAIRN_DS_WAREHOUSE_PASSWORD");
+            assertThat(body.get("name").asText()).isEqualTo("warehouse");
+            assertThat(body.get("passwordSet").asBoolean()).isTrue();
+            assertThat(body.get("pool").get("maxSize").asInt()).isEqualTo(5);
+            // 不传 password 就保持原密码
+            assertThat(body.has("note")).isFalse();
         }
 
         @Test
-        @DisplayName("试连：密码环境变量没设置 → 明确说缺哪个变量，不是「连接失败」")
+        @DisplayName("不传 password 保持原密码；传空串清除密码")
+        void clearPassword() throws Exception {
+            create("""
+                    {"name":"dw","jdbcUrl":"jdbc:mysql://h/x","password":"pw"}
+                    """);
+            put("/api/v1/datasources/dw", """
+                    {"username":"newuser","rev":1}
+                    """);
+            var list = json(get("/api/v1/datasources"));
+            assertThat(list.get("datasources").get(0).get("passwordSet").asBoolean()).isTrue();
+
+            var r = put("/api/v1/datasources/dw", """
+                    {"password":"","rev":2}
+                    """);
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("passwordSet").asBoolean()).isFalse();
+        }
+
+        @Test
+        @DisplayName("非法池参数 → 400")
+        void badPool() throws Exception {
+            var r = create("""
+                    {"name":"dw","jdbcUrl":"jdbc:mysql://h/x","poolMaxSize":0}
+                    """);
+            assertThat(r.statusCode()).isEqualTo(400);
+        }
+
+        @Test
+        @DisplayName("试连：没有保存密码 → 明确说缺密码，不是「连接失败」")
         void testWithoutPassword() throws Exception {
             create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://127.0.0.1:1/x\"}");
 
             var body = json(post("/api/v1/datasources/dw/test", null));
 
             assertThat(body.get("ok").asBoolean()).isFalse();
-            assertThat(body.get("message").asText()).contains("CAIRN_DS_DW_PASSWORD");
+            assertThat(body.get("message").asText()).contains("没有保存密码");
         }
 
         @Test

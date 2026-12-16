@@ -6,7 +6,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 import java.util.Map;
 
 /** 跨模型血缘。 */
@@ -21,7 +20,7 @@ public class LineageController {
     }
 
     @GetMapping("/lineage")
-    public Result<Map<String, Object>> lineage() throws SQLException {
+    public Result<Map<String, Object>> lineage() {
         return Result.ok(service.crossModelLineage());
     }
 }

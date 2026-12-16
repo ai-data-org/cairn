@@ -1,14 +1,12 @@
 package com.liusongbo.cairn.web.service;
 
 import com.liusongbo.cairn.spec.ossie.ConceptReferences;
-import com.liusongbo.cairn.web.config.ModelStore;
 import com.liusongbo.cairn.web.dto.ConceptListResponse;
 import com.liusongbo.cairn.web.dto.ConceptView;
 import com.liusongbo.cairn.web.dto.DanglingRef;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,7 +31,7 @@ public class MetaService {
         return defaultDialect;
     }
 
-    public ConceptListResponse conceptList() throws SQLException {
+    public ConceptListResponse conceptList() {
         var published = publishedModels.all();
         var active = ontologyRuntime.active();
         boolean checkEnabled = ontologyRuntime.conceptCheckEnabled();

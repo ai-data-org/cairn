@@ -1,8 +1,7 @@
 # Cairn 的可运行部署：一个 MySQL + 一个 Cairn。
 #
-# 三个库分开建，与 ADR-0009 一致：
-#   · cairn_store —— 配置（模型、本体、策略、数据源）
-#   · cairn_audit —— 审计。**故意与配置分库**
+# 合库后只有两处数据（ADR-0035）：
+#   · cairn        —— Cairn 统一库（模型、本体、策略、数据源注册表、审计）
 #   · cairn_retail —— 演示用的业务库（零售数据）
 #
 # 起：  docker compose up -d
@@ -18,8 +17,8 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
-      # 三个库一次建好。业务库预置零售演示数据。
-      MYSQL_DATABASE: cairn_store
+      # Cairn 统一库；业务库由 20-retail.sql 建
+      MYSQL_DATABASE: cairn
     ports:
       # 只绑回环：这台 MySQL 不该从局域网可达
       - "127.0.0.1:3306:3306"
@@ -46,17 +45,17 @@ services:
     ports:
       - "8080:8080"   # 查询端点与配置台（同一端口）
     environment:
-      # ── 配置库 ──
-      CAIRN_STORE_JDBC_URL: jdbc:mysql://mysql:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false
-      CAIRN_STORE_JDBC_USER: root
-      CAIRN_STORE_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+      # ── Cairn 统一库（模型、本体、策略、数据源注册表、审计）──
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
 
-      # ── 审计库。**与配置库分库** —— 见 ADR-0009 ──
-      CAIRN_AUDIT_JDBC_URL: jdbc:mysql://mysql:3306/cairn_audit?allowPublicKeyRetrieval=true&useSSL=false
-      CAIRN_AUDIT_JDBC_USER: root
-      CAIRN_AUDIT_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
+      # ── 主密钥：加密/解密数据源注册表里的密码（AES-256-GCM）──
+      # 生产环境请换成随机生成的 32 字节 Base64 值，或用 CAIRN_MASTER_KEY_FILE。
+      # 演示环境给一个固定值：  openssl rand -base64 32
+      CAIRN_MASTER_KEY: ${CAIRN_MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
 
-      # ── 业务库 ──
+      # ── 业务库（兜底）──
       #
       # 这组是**兜底**：数据源注册表里有记录时它会被忽略。
       # 但注册表为空时（全新部署）它让演示数据立刻能查，
@@ -65,11 +64,6 @@ services:
       CAIRN_JDBC_USER: root
       CAIRN_JDBC_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
       CAIRN_JDBC_DIALECT: mysql
-
-      # ── 数据源密码（注册表模式下用） ──
-      # 名字规则见 DataSourceStore.passwordEnvName()：
-      # CAIRN_DS_<名字大写，非字母数字换下划线>_PASSWORD
-      CAIRN_DS_CAIRN_RETAIL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cairn}
 
       CAIRN_LOG_LEVEL: ${CAIRN_LOG_LEVEL:-INFO}
 

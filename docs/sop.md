@@ -31,18 +31,18 @@ Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它�
 
 - JDK 21
 - Maven 3.9+
-- MySQL 8（配置库和业务库可以用同一个实例、不同的库）
+- MySQL 8（Cairn 统一库和业务库可以用同一个实例、不同的库）
 - Node 20+（只在要重新构建配置台前端时需要）
 
 ### 1.2 建两个库
 
 ```sql
-CREATE DATABASE cairn_store DEFAULT CHARSET utf8mb4;  -- 模型/版本/本体/审计
-CREATE DATABASE cairn_demo  DEFAULT CHARSET utf8mb4;  -- 业务数据（演示用）
+CREATE DATABASE cairn      DEFAULT CHARSET utf8mb4;  -- Cairn 统一库：模型/本体/策略/数据源注册表/审计
+CREATE DATABASE cairn_demo DEFAULT CHARSET utf8mb4;  -- 业务数据（演示用）
 ```
 
-> 审计表建议**与业务库分开**。一个误操作能同时改业务数据和审计痕迹，
-> 是真实存在的风险（ADR-0009）。这里为了演示方便先放同一个实例。
+> 表结构由服务启动时按 `cairn-schema.sql` 幂等创建（含审计表 `cairn_audit`），
+> 不需要手工建表。合库后审计表与配置表同库同账号 —— 风险与补偿措施见 ADR-0035。
 
 ### 1.3 造一张演示表
 
@@ -77,34 +77,32 @@ cd .. && mvn -q -pl cairn-app-web clean install -DskipTests
 ## 2. 启动
 
 ```bash
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false'
-export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=root
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=root
+# 主密钥：加密数据源注册表里的密码（32 字节 Base64），例如 openssl rand -base64 32
+export CAIRN_MASTER_KEY='<Base64 32 字节>'
 
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_demo?allowPublicKeyRetrieval=true&useSSL=false'
 export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=root
 
-export CAIRN_AUDIT_JDBC_URL="$CAIRN_STORE_JDBC_URL"
-export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
-
-./bin/cairn serve --store --port 8080 --open
+./bin/cairn serve --port 8080 --open
 ```
 
 - `--open` = 全放行策略，**只能用于本地**。不加的话所有查询都返回 `FORBIDDEN`。
 - 业务库方言**不用配**：按 JDBC URL 自动推断（`jdbc:mysql:` → mysql）。
   推断不出来时会报错退出，不会猜一个默认值。
 - 以上配置也可以写进 `cairn-app-web/src/main/resources/application.yml`（或外部
-  `application.yml`）的 `cairn.*`（如 `cairn.store.jdbc.url`、`cairn.jdbc.url`、
-  `cairn.audit.jdbc.url`）；环境变量优先级更高。密码建议仍只走环境变量。
+  `application.yml`）：Cairn 统一库用 `spring.datasource.*`，业务库用 `cairn.jdbc.*`；
+  环境变量优先级更高。密码建议仍只走环境变量。
 
 **期望看到的启动日志**（关键几行；顺序与措辞以实际输出为准）：
 
 ```
-配置库模式。模型来自 cairn_model_version。
-提醒：没有已发布版本的模型不能被查询（ADR-0010）。
-影响面分析可读审计库
+Cairn 库表结构已就绪
 本体从配置库加载：<name> v1（N 个概念）
+权限策略：未配置（全拒）           （不加 --open 时）
 数据源：[*]（mysql，池 10）
-审计库已连接（池 4），脱敏字段：[]
+审计写入 Cairn 统一库，脱敏字段：[]
 --open 使用全放行策略，忽略库里的权限策略。仅适用于本地开发。
 Cairn 监听 :8080（查询 /compile /query /health 与配置台 /api/v1/** /console/**）
 本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。
@@ -411,7 +409,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 
 - [ ] 去掉 `--open`，换成自己的 `AccessPolicy`
 - [ ] `CAIRN_JDBC_DIALECT` 显式配置（不依赖推断）
-- [ ] 审计库与业务库**分开**
+- [ ] 已配置 `CAIRN_MASTER_KEY`（或 `CAIRN_MASTER_KEY_FILE`），并妥善保管（丢了旧密文解不开）
+- [ ] 审计表与业务数据不在同一个业务库（合库后审计在 Cairn 统一库里，见 ADR-0035）
 - [ ] 服务端口（8080）不暴露公网、或加反向代理认证
 - [ ] 查询服务（8080）放在可信网关之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
@@ -420,7 +419,7 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 
 | 想知道 | 怎么做 |
 |---|---|
-| 谁查了什么 | 查 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
+| 谁查了什么 | 查 Cairn 统一库的 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
 | 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /api/v1/versions/{id}/impact?days=7` |
 | 模型哪里配错了 | 配置台「体检」 |
 | 为什么查不了 | 看 422 的 `reason` 与 `diagnostics` |
@@ -447,10 +446,9 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
   后者靠体检（健康度 / lint）。另外 `join_safe` 只覆盖事实表到维度那一段，
   不是全图分析。
 - **MCP server 只做了 stdio 传输**，没有 HTTP/SSE 传输。要接远程客户端需要自己在前面放一层。
-- **多数据源**：可以在「数据源」页登记多个（各自 JDBC URL、用户名、方言），
-  按模型里 `source` 的**前缀**匹配；密码全部来自 `CAIRN_DS_<NAME>_PASSWORD`
-  环境变量，不落库。没有登记记录时回落到环境变量里的单通配数据源
-  `CAIRN_JDBC_URL`。
+- **多数据源**：可以在「数据源」页登记多个（各自 JDBC URL、用户名、方言、连接池参数、
+  加密保存的密码），按模型里 `source` 的**前缀**匹配。没有登记记录时回落到环境变量里的
+  单通配数据源 `CAIRN_JDBC_URL`。
 - **审计清理/回放没有 CLI**，需要自己写 SQL。
 
 ---

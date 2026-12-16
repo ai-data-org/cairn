@@ -73,11 +73,30 @@ class CairnMcpProtocolTest {
     Path tmp;
 
     private Path modelFile;
+    private String dbUrl;
 
     @BeforeEach
     void writeModel() throws Exception {
         modelFile = tmp.resolve("model.yaml");
         Files.writeString(modelFile, MODEL, StandardCharsets.UTF_8);
+        // 合库后 MCP 从 Cairn 库读已发布模型：造一个 H2 库并发布 default 模型。
+        // 必须是文件库：子进程是另一个 JVM，内存库不共享。
+        dbUrl = "jdbc:h2:file:" + tmp.resolve("cairn").toAbsolutePath()
+                + ";MODE=MySQL";
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL(dbUrl);
+        ds.setUser("sa");
+        var session = new org.mybatis.spring.SqlSessionTemplate(
+                com.liusongbo.cairn.web.config.CairnDatabase.sessionFactory(ds));
+        com.liusongbo.cairn.web.config.SchemaInitializer.ensureSchema(ds);
+        var store = new com.liusongbo.cairn.web.config.CairnModelRepository(
+                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelMapper.class),
+                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelVersionMapper.class),
+                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper.class));
+        store.ensureDefaultModel();
+        var def = store.findModelByName("default").orElseThrow();
+        var draft = store.createDraft(def.id(), MODEL, "test");
+        store.publish(draft.getId(), "test", "test");
     }
 
     /**
@@ -90,8 +109,10 @@ class CairnMcpProtocolTest {
         var params = ServerParameters.builder(java)
                 .args("-cp", System.getProperty("java.class.path"),
                         "com.liusongbo.cairn.mcp.Main",
-                        "--model", modelFile.toString(),
                         "--open")
+                .addEnvVar("SPRING_DATASOURCE_URL", dbUrl)
+                .addEnvVar("SPRING_DATASOURCE_USERNAME", "sa")
+                .addEnvVar("SPRING_DATASOURCE_PASSWORD", "")
                 .build();
         var transport = new StdioClientTransport(params, CairnMcpJson.mapper());
         McpSyncClient client = McpClient.sync(transport)
@@ -213,12 +234,15 @@ class CairnMcpProtocolTest {
         // `|-INFO in ch.qos.logback...`，那发生在任何 app 代码之前，
         // appender 指向 stderr 也拦不住 —— 只能在配置里关掉状态输出。
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var proc = new ProcessBuilder(
+        var pb = new ProcessBuilder(
                 java, "-cp", System.getProperty("java.class.path"),
                 "com.liusongbo.cairn.mcp.Main",
-                "--model", modelFile.toString(), "--open")
-                .redirectErrorStream(false)
-                .start();
+                "--open")
+                .redirectErrorStream(false);
+        pb.environment().put("SPRING_DATASOURCE_URL", dbUrl);
+        pb.environment().put("SPRING_DATASOURCE_USERNAME", "sa");
+        pb.environment().put("SPRING_DATASOURCE_PASSWORD", "");
+        var proc = pb.start();
         try {
             try (var out = proc.getOutputStream()) {
                 out.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","

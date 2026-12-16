@@ -5,7 +5,6 @@ import com.liusongbo.cairn.spec.model.Field;
 import com.liusongbo.cairn.spec.model.Metric;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -36,10 +35,10 @@ import java.util.Locale;
  */
 public final class CatalogSearch {
 
-    private final ModelStore store;
+    private final CairnModelRepository repository;
 
-    public CatalogSearch(ModelStore store) {
-        this.store = store;
+    public CatalogSearch(CairnModelRepository repository) {
+        this.repository = repository;
     }
 
     /**
@@ -79,24 +78,24 @@ public final class CatalogSearch {
      * @param kind    限定类型。null / 空 = 全部
      * @param limit   上限
      */
-    public Result search(String keyword, String kind, int limit) throws SQLException {
+    public Result search(String keyword, String kind, int limit) {
         String q = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
         if (q.isEmpty()) {
-            return new Result(List.of(), 0, store.listModels().size());
+            return new Result(List.of(), 0, repository.listModels().size());
         }
         String wantKind = kind == null || kind.isBlank()
                 ? null : kind.trim().toUpperCase(Locale.ROOT);
 
         List<Hit> hits = new ArrayList<>();
         int scanned = 0;
-        for (var summary : store.listModels()) {
-            var published = store.published(summary.id()).orElse(null);
+        for (var summary : repository.listModels()) {
+            var published = repository.published(summary.id()).orElse(null);
             if (published == null) {
                 continue;
             }
             SemanticModel model;
             try {
-                model = ModelStore.validate(published.doc());
+                model = ModelDocuments.validate(published.getDoc());
             } catch (IllegalArgumentException e) {
                 // 已发布但加载不了 —— 那是数据问题，不该让整个搜索 500。
                 // 记一条日志就够：它会在发布页显示为「无法加载」。
@@ -108,7 +107,7 @@ public final class CatalogSearch {
                 break;
             }
         }
-        return new Result(hits, scanned, store.listModels().size());
+        return new Result(hits, scanned, repository.listModels().size());
     }
 
     private static void collect(SemanticModel model, String modelName, String q,

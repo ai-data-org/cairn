@@ -5,14 +5,13 @@ import com.liusongbo.cairn.web.RequestValidationException;
 import com.liusongbo.cairn.web.config.CatalogSearch;
 import com.liusongbo.cairn.web.dto.DataSourceCreateRequest;
 import com.liusongbo.cairn.web.dto.DataSourceUpdateRequest;
-import com.liusongbo.cairn.web.config.DataSourceStore;
-import com.liusongbo.cairn.web.config.ModelStore;
+import com.liusongbo.cairn.web.config.CairnDataSourceRepository;
+import com.liusongbo.cairn.web.config.CairnModelRepository;
 import com.liusongbo.cairn.web.dto.TryRequest;
 import com.liusongbo.cairn.web.support.AdminSupport;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,12 +24,12 @@ import java.util.TreeSet;
 @Service
 public class CatalogService {
 
-    private final ModelStore store;
-    private final DataSourceStore dataSources;
+    private final CairnModelRepository store;
+    private final CairnDataSourceRepository dataSources;
     private final PublishedModels publishedModels;
     private final CairnQueryService queryService;
 
-    public CatalogService(ModelStore store, DataSourceStore dataSources,
+    public CatalogService(CairnModelRepository store, CairnDataSourceRepository dataSources,
                           PublishedModels publishedModels, CairnQueryService queryService) {
         this.store = store;
         this.dataSources = dataSources;
@@ -41,7 +40,7 @@ public class CatalogService {
     // ── 搜索 ──
 
     public Map<String, Object> search(String keyword, String kind, Integer limitParam)
-            throws SQLException {
+            {
         if (keyword == null || keyword.isBlank()) {
             Map<String, Object> empty = new LinkedHashMap<>();
             empty.put("hits", List.of());
@@ -78,7 +77,7 @@ public class CatalogService {
 
     // ── 数据源 ──
 
-    public Map<String, Object> listDataSources() throws SQLException {
+    public Map<String, Object> listDataSources() {
         List<Map<String, Object>> arr = new ArrayList<>();
         var registered = dataSources.list();
         for (var e : registered) {
@@ -103,41 +102,62 @@ public class CatalogService {
         return out;
     }
 
-    private static Map<String, Object> dsJson(DataSourceStore.Entry e) {
+    private static Map<String, Object> dsJson(CairnDataSourceRepository.Entry e) {
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("id", e.id());
         n.put("name", e.name());
         n.put("jdbcUrl", e.jdbcUrl());
         n.put("username", e.username());
         n.put("dialect", e.dialect());
-        n.put("passwordEnv", e.passwordEnv());
         n.put("description", e.description());
         n.put("rev", e.rev());
         n.put("updatedBy", e.updatedBy());
-        n.put("passwordPresent", System.getenv(e.passwordEnv()) != null);
+        // 密码的明文与密文都永不返回，只返回状态
+        n.put("passwordSet", e.passwordSet());
+        AdminSupport.putIfNotNull(n, "passwordKeyId", e.passwordKeyId());
+        if (e.passwordUpdatedAt() != null) {
+            n.put("passwordUpdatedAt", e.passwordUpdatedAt().toString());
+        }
+        n.put("pool", poolJson(e));
         return n;
     }
 
-    public Map<String, Object> createDataSource(DataSourceCreateRequest req) throws SQLException {
+    private static Map<String, Object> poolJson(CairnDataSourceRepository.Entry e) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("maxSize", e.poolMaxSize());
+        p.put("minIdle", e.poolMinIdle());
+        p.put("connectionTimeoutMs", e.poolConnectionTimeoutMs());
+        p.put("idleTimeoutMs", e.poolIdleTimeoutMs());
+        p.put("maxLifetimeMs", e.poolMaxLifetimeMs());
+        return p;
+    }
+
+    public Map<String, Object> createDataSource(DataSourceCreateRequest req) {
         String name = AdminSupport.requireText(req.name(), "name");
         String url = AdminSupport.requireText(req.jdbcUrl(), "jdbcUrl");
         String dialect = AdminSupport.textOr(req.dialect(), "mysql");
         String user = AdminSupport.textOr(req.username(), "");
         String desc = AdminSupport.textOr(req.description(), "");
         String by = AdminSupport.textOr(req.by(), "console");
+        var pool = poolInput(req.poolMaxSize(), req.poolMinIdle(),
+                req.poolConnectionTimeoutMs(), req.poolIdleTimeoutMs(),
+                req.poolMaxLifetimeMs());
 
-        long id = dataSources.create(name, url, user, dialect, desc, by);
+        long id = dataSources.create(name, url, user, dialect, desc,
+                req.password(), pool, by);
+        var created = dataSources.byName(name);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", id);
         out.put("name", name);
-        out.put("passwordEnv", DataSourceStore.passwordEnvName(name));
-        out.put("passwordPresent", System.getenv(
-                DataSourceStore.passwordEnvName(name)) != null);
+        out.put("passwordSet", created != null && created.passwordSet());
+        if (created != null) {
+            out.put("pool", poolJson(created));
+        }
         return out;
     }
 
     public Map<String, Object> updateDataSource(String name, DataSourceUpdateRequest req)
-            throws SQLException {
+            {
         var existing = dataSources.byName(name);
         if (existing == null) {
             throw new RequestValidationException(404, "not_found", "数据源不存在：" + name);
@@ -149,22 +169,36 @@ public class CatalogService {
         String desc = req.description() == null ? existing.description() : req.description();
         int rev = req.rev() == null ? existing.rev() : req.rev();
         String by = AdminSupport.textOr(req.by(), "console");
+        var pool = poolInput(req.poolMaxSize(), req.poolMinIdle(),
+                req.poolConnectionTimeoutMs(), req.poolIdleTimeoutMs(),
+                req.poolMaxLifetimeMs());
 
         int next = dataSources.update(existing.id(), newName, url, user, dialect,
-                desc, rev, by);
+                desc, req.password(), pool, rev, by);
+        var updated = dataSources.byName(newName);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rev", next);
         out.put("name", newName);
-        out.put("passwordEnv", DataSourceStore.passwordEnvName(newName));
-        if (!newName.equals(existing.name())) {
-            out.put("note", "名字改了，密码环境变量也跟着变成 "
-                    + DataSourceStore.passwordEnvName(newName)
-                    + "。记得同步导出。");
+        out.put("passwordSet", updated != null && updated.passwordSet());
+        if (updated != null) {
+            out.put("pool", poolJson(updated));
+        }
+        if (req.password() != null) {
+            out.put("note", req.password().isBlank()
+                    ? "密码已清除。" : "密码已加密保存。");
         }
         return out;
     }
 
-    public Map<String, Object> deleteDataSource(String name) throws SQLException {
+    private static CairnDataSourceRepository.PoolInput poolInput(Integer maxSize, Integer minIdle,
+                                                       Long connectionTimeoutMs,
+                                                       Long idleTimeoutMs,
+                                                       Long maxLifetimeMs) {
+        return new CairnDataSourceRepository.PoolInput(maxSize, minIdle, connectionTimeoutMs,
+                idleTimeoutMs, maxLifetimeMs);
+    }
+
+    public Map<String, Object> deleteDataSource(String name) {
         var existing = dataSources.byName(name);
         if (existing == null) {
             throw new RequestValidationException(404, "not_found", "数据源不存在：" + name);
@@ -173,7 +207,7 @@ public class CatalogService {
         return AdminSupport.map("status", "deleted", "name", name);
     }
 
-    public Map<String, Object> testDataSource(String name) throws SQLException {
+    public Map<String, Object> testDataSource(String name) {
         var existing = dataSources.byName(name);
         if (existing == null) {
             throw new RequestValidationException(404, "not_found", "数据源不存在：" + name);
@@ -184,7 +218,7 @@ public class CatalogService {
         out.put("elapsedMs", r.elapsedMs());
         AdminSupport.putIfNotNull(out, "product", r.product());
         out.put("message", r.message());
-        out.put("passwordEnv", existing.passwordEnv());
+        out.put("passwordSet", existing.passwordSet());
         return out;
     }
 

@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.AccessPolicyStore;
-import com.liusongbo.cairn.web.config.ModelStore;
+import com.liusongbo.cairn.web.config.OptimisticLockConflictException;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,16 +43,8 @@ public class GlobalExceptionHandler {
 
     // ── 乐观锁冲突 ──
 
-    @ExceptionHandler(ModelStore.ConflictException.class)
-    public ResponseEntity<Result<?>> modelConflict(ModelStore.ConflictException e) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("expectedRev", e.expected());
-        details.put("actualRev", e.actual());
-        return json(409, Result.error("conflict", e.getMessage(), details));
-    }
-
-    @ExceptionHandler(AccessPolicyStore.ConflictException.class)
-    public ResponseEntity<Result<?>> policyConflict(AccessPolicyStore.ConflictException e) {
+    @ExceptionHandler(OptimisticLockConflictException.class)
+    public ResponseEntity<Result<?>> conflict(OptimisticLockConflictException e) {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("expectedRev", e.expected());
         details.put("actualRev", e.actual());
@@ -147,6 +138,15 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Result<?>> dbError(SQLException e) {
         log.error("数据库操作失败：{}", e.getMessage(), e);
         // 不把 SQL 错误原文给调用方 —— 它可能带表名/列名/连接串
+        return json(500, Result.error("db_error", "数据库错误"));
+    }
+
+    /**
+     * MyBatis / Spring 的数据访问异常（运行时）。同样不把 SQL 原文给调用方。
+     */
+    @ExceptionHandler(org.springframework.dao.DataAccessException.class)
+    public ResponseEntity<Result<?>> dataAccessError(org.springframework.dao.DataAccessException e) {
+        log.error("数据库操作失败：{}", e.getMessage(), e);
         return json(500, Result.error("db_error", "数据库错误"));
     }
 

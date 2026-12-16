@@ -1,14 +1,10 @@
 package com.liusongbo.cairn.web.config;
 
-import com.liusongbo.cairn.ontology.Ontology;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.Statement;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -16,13 +12,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * 本体存储的测试。见 ADR-0014。
  *
- * <p>与 {@link ModelStore} 的规则一致（版本不可变、乐观锁、发布切指针），
+ * <p>与模型存储的规则一致（版本不可变、乐观锁、发布切指针），
  * 但有它自己的校验：**本体不能有环**。
  */
 @DisplayName("本体存储")
 class OntologyStoreTest {
 
-    private OntologyStore store;
+    private CairnOntologyRepository store;
 
     private static final String VALID = """
             name: dept
@@ -34,41 +30,9 @@ class OntologyStoreTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        Connection conn = DriverManager.getConnection(
-                "jdbc:h2:mem:onto" + System.nanoTime()
-                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
-        // 建本体需要的两张表
-        try (Statement s = conn.createStatement()) {
-            s.execute("""
-                    CREATE TABLE cairn_ontology (
-                      id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                      name VARCHAR(128) NOT NULL UNIQUE,
-                      description VARCHAR(512),
-                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                      -- 软删除列。生产库由 ModelStore.ensureSchema 幂等补齐，
-                      -- 测试这里直接建出来。
-                      deleted_at TIMESTAMP NULL
-                    )
-                    """);
-            s.execute("""
-                    CREATE TABLE cairn_ontology_version (
-                      id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                      ontology_id BIGINT NOT NULL,
-                      version_no INT NOT NULL,
-                      status VARCHAR(16) NOT NULL,
-                      doc LONGTEXT NOT NULL,
-                      rev INT NOT NULL DEFAULT 1,
-                      created_by VARCHAR(128),
-                      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                      updated_by VARCHAR(128),
-                      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                      published_by VARCHAR(128),
-                      published_at TIMESTAMP,
-                      UNIQUE KEY uk_ov (ontology_id, version_no)
-                    )
-                    """);
-        }
-        store = new OntologyStore(conn);
+        var ds = TestDataSources.h2("onto");
+        TestRepositories.initSchema(ds);
+        store = TestRepositories.ontologies(ds);
     }
 
     @Nested
@@ -81,8 +45,8 @@ class OntologyStoreTest {
             long id = store.create("dept", "组织层级");
             var v = store.createDraft(id, VALID, "alice");
 
-            assertThat(v.status()).isEqualTo(ModelVersion.Status.DRAFT);
-            assertThat(v.versionNo()).isEqualTo(1);
+            assertThat(v.getStatus()).isEqualTo(com.liusongbo.cairn.web.entity.CairnModelVersion.Status.DRAFT);
+            assertThat(v.getVersionNo()).isEqualTo(1);
         }
 
         @Test
@@ -90,9 +54,9 @@ class OntologyStoreTest {
         void publishedIsImmutable() throws Exception {
             long id = store.create("dept", null);
             var v = store.createDraft(id, VALID, "alice");
-            store.publish(v.id(), "alice");
+            store.publish(v.getId(), "alice");
 
-            assertThatThrownBy(() -> store.updateDraft(v.id(), VALID, 1, "alice"))
+            assertThatThrownBy(() -> store.updateDraft(v.getId(), VALID, 1, "alice"))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("不可变");
         }
@@ -102,13 +66,13 @@ class OntologyStoreTest {
         void oldArchived() throws Exception {
             long id = store.create("dept", null);
             var v1 = store.createDraft(id, VALID, "a");
-            store.publish(v1.id(), "a");
+            store.publish(v1.getId(), "a");
             var v2 = store.createDraft(id, VALID, "b");
-            store.publish(v2.id(), "b");
+            store.publish(v2.getId(), "b");
 
-            assertThat(store.versionById(v1.id()).orElseThrow().status())
-                    .isEqualTo(ModelVersion.Status.ARCHIVED);
-            assertThat(store.published(id).orElseThrow().id()).isEqualTo(v2.id());
+            assertThat(store.versionById(v1.getId()).orElseThrow().getStatus())
+                    .isEqualTo(com.liusongbo.cairn.web.entity.CairnModelVersion.Status.ARCHIVED);
+            assertThat(store.published(id).orElseThrow().getId()).isEqualTo(v2.getId());
         }
 
         @Test
@@ -116,10 +80,10 @@ class OntologyStoreTest {
         void optimisticLock() throws Exception {
             long id = store.create("dept", null);
             var v = store.createDraft(id, VALID, "alice");
-            store.updateDraft(v.id(), VALID, v.rev(), "alice");
+            store.updateDraft(v.getId(), VALID, v.getRev(), "alice");
 
-            assertThatThrownBy(() -> store.updateDraft(v.id(), VALID, v.rev(), "bob"))
-                    .isInstanceOf(ModelStore.ConflictException.class);
+            assertThatThrownBy(() -> store.updateDraft(v.getId(), VALID, v.getRev(), "bob"))
+                    .isInstanceOf(OptimisticLockConflictException.class);
         }
     }
 
@@ -154,7 +118,7 @@ class OntologyStoreTest {
         @Test
         @DisplayName("能加载的本体可以通过校验")
         void validPasses() {
-            var o = OntologyStore.validate(VALID);
+            var o = OntologyDocuments.validate(VALID);
             assertThat(o.closureOf("Dept"))
                     .containsExactlyInAnyOrder("Dept", "TechDept", "RndDept");
         }
@@ -165,7 +129,7 @@ class OntologyStoreTest {
             // 用户照着「A extends B」的直觉写 `extends: Dept`，
             // Jackson 抛的是 `Cannot construct instance of java.util.ArrayList`。
             // 那句话里没有「数组」二字，用户不知道该怎么改。
-            assertThatThrownBy(() -> OntologyStore.validate("""
+            assertThatThrownBy(() -> OntologyDocuments.validate("""
                     name: d
                     ontology:
                       - {concept: Dept, type: EntityType}
@@ -179,7 +143,7 @@ class OntologyStoreTest {
         @Test
         @DisplayName("报错里不出现 Java 类名")
         void noJavaClassNames() {
-            assertThatThrownBy(() -> OntologyStore.validate("""
+            assertThatThrownBy(() -> OntologyDocuments.validate("""
                     name: d
                     ontology:
                       - {concept: TechDept, type: EntityType, extends: Dept}
@@ -207,7 +171,8 @@ class OntologyStoreTest {
         void duplicateName() throws Exception {
             store.create("dept", null);
             assertThatThrownBy(() -> store.create("dept", null))
-                    .isInstanceOf(java.sql.SQLIntegrityConstraintViolationException.class);
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("已存在");
         }
 
         @Test
@@ -243,7 +208,7 @@ class OntologyStoreTest {
         void publishedCountsConcepts() throws Exception {
             long id = store.create("dept", null);
             var v = store.createDraft(id, VALID, "a");
-            store.publish(v.id(), "a");
+            store.publish(v.getId(), "a");
 
             assertThat(store.statsByOntologyId().get(id).conceptCount())
                     .as("VALID 里有 Dept / TechDept / RndDept 三个概念")
@@ -271,7 +236,7 @@ class OntologyStoreTest {
         private long[] draft(String name) throws Exception {
             long id = store.create(name, null);
             var v = store.createDraft(id, VALID, "a");
-            return new long[]{id, v.id()};
+            return new long[]{id, v.getId()};
         }
 
         @Test
@@ -287,7 +252,7 @@ class OntologyStoreTest {
             store.publish(beta[1], "a");
 
             assertThat(store.latestPublished()).get()
-                    .extracting(OntologyStore.OntologySummary::name)
+                    .extracting(CairnOntologyRepository.OntologySummary::name)
                     .isEqualTo("beta");
         }
 
@@ -301,7 +266,7 @@ class OntologyStoreTest {
             store.publish(alpha[1], "a");
 
             assertThat(store.latestPublished()).get()
-                    .extracting(OntologyStore.OntologySummary::name)
+                    .extracting(CairnOntologyRepository.OntologySummary::name)
                     .isEqualTo("alpha");
         }
 

@@ -4,71 +4,63 @@ import com.liusongbo.cairn.exec.QueryRunner;
 import com.liusongbo.cairn.ontology.Ontology;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
-import com.liusongbo.cairn.spec.auth.RuleBasedPolicy;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.model.SemanticModel;
-import com.liusongbo.cairn.web.audit.AuditSink;
-import com.liusongbo.cairn.web.config.ModelProvider;
-import com.liusongbo.cairn.web.config.ModelStore;
 import com.liusongbo.cairn.web.config.AdminSpringConfig;
+import com.liusongbo.cairn.web.config.CairnAuditConfig;
 import com.liusongbo.cairn.web.config.CairnSpringConfig;
-import com.liusongbo.cairn.web.config.AuditReadConnection;
+import com.liusongbo.cairn.web.config.ModelProvider;
 import com.liusongbo.cairn.web.service.CairnQueryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.WebApplicationType;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
 
 /**
- * Cairn 的唯一 Spring 应用（阶段 4：单一应用、单一 Spring MVC、单一端口）。
+ * Cairn 的唯一 Spring 应用：单模式（配置库）、单一 Spring MVC、单一端口。
  *
  * <p>查询端点（{@code /compile}、{@code /query}、{@code /health}、{@code /models}）
- * 与配置台（{@code /api/v1/**}、{@code /console/**}）都在**同一个 Spring 上下文**里。
- * 文件模式（{@code cairn serve model.yaml}）没有配置库，不装配配置台的控制器与服务；
- * 配置库模式（{@code cairn serve --store}）同一上下文里两者都装配。
+ * 与配置台（{@code /api/v1/**}、{@code /console/**}）都在**同一个 Spring 上下文**里，
+ * 模型一律来自 Cairn 统一库（{@code CairnModelRepository#published} → {@link
+ * com.liusongbo.cairn.web.config.StoreBackedProvider}）。
  *
- * <p>启动通过 {@link #start(Config)} 完成：调用方（{@code Main}、测试）把模型来源、
- * 策略、数据源、配置库等运行时依赖放进 {@link Config}，以单例 bean 注册进同一个
- * Spring 上下文。返回的 {@link Running} 是本次应用的句柄（端口、停止、热更新）。
+ * <p>Cairn 自己的库由 {@code spring.datasource.*} 配置，Spring Boot 的
+ * {@code DataSourceAutoConfiguration} 负责建连接池。测试与嵌入方可以通过
+ * {@link Config#dataSource} 注入一个已准备的数据源。
  */
 @Configuration(proxyBeanMethods = false)
-@Import(CairnSpringConfig.class)
+@Import({CairnSpringConfig.class, AdminSpringConfig.class, CairnAuditConfig.class})
 public class CairnApplication {
 
     private static final Logger log = LoggerFactory.getLogger(CairnApplication.class);
 
-    /**
-     * 只有带配置库（{@code store != null}）的部署才装配配置台。
-     * 文件模式不加载配置台控制器/服务，避免要求一个不存在的配置库 bean。
-     */
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnProperty(name = "cairn.admin.enabled", havingValue = "true")
-    @Import(AdminSpringConfig.class)
-    static class AdminEnabled {
-    }
-
-    /**
-     * 启动 Cairn 唯一应用。
-     */
+    /** 启动 Cairn 唯一应用。 */
     public static Running start(Config cfg) {
+        if (cfg.dataSource == null) {
+            throw new IllegalStateException(
+                    "Cairn 需要配置库连接：请设置 spring.datasource.url / SPRING_DATASOURCE_URL，"
+                            + "或在 Config 里注入 DataSource。");
+        }
         ConfigurableApplicationContext spring = new SpringApplicationBuilder(CairnApplication.class)
                 .web(WebApplicationType.SERVLET)
                 .properties(
                         "server.port=" + cfg.port,
                         "spring.main.banner-mode=off",
+                        "spring.main.allow-bean-definition-overriding=true",
                         "cairn.default-dialect=" + cfg.queryDialect.name(),
                         "cairn.admin-dialect=" + cfg.adminDialect,
-                        "cairn.admin.enabled=" + (cfg.store != null),
                         "cairn.concept-check-enabled=" + cfg.conceptCheckEnabled,
                         "cairn.policy-enforced=" + cfg.policyEnforced)
                 .initializers(c -> {
@@ -78,25 +70,23 @@ public class CairnApplication {
                     startup.put("server.port", cfg.port);
                     startup.put("cairn.default-dialect", cfg.queryDialect.name());
                     startup.put("cairn.admin-dialect", cfg.adminDialect);
-                    startup.put("cairn.admin.enabled", cfg.store != null);
                     startup.put("cairn.concept-check-enabled", cfg.conceptCheckEnabled);
                     startup.put("cairn.policy-enforced", cfg.policyEnforced);
                     c.getEnvironment().getPropertySources().addFirst(
                             new org.springframework.core.env.MapPropertySource(
                                     "cairnStartupProperties", startup));
                     var bf = c.getBeanFactory();
-                    if (cfg.store != null) {
-                        bf.registerSingleton("cairnModelStore", cfg.store);
-                        bf.registerSingleton("cairnAuditReadConnection",
-                                new AuditReadConnection(cfg.auditConn));
+                    if (cfg.dataSource != null) {
+                        // 覆盖 Spring Boot 自动配置的 DataSource：DAO 都用调用方给的这个
+                        // （测试用 H2，或 Main 预读 schema 用的同一个池）。
+                        // allow-bean-definition-overriding 让单例注册覆盖自动配置的 bean。
+                        bf.registerSingleton("dataSource", cfg.dataSource);
                     }
                     bf.registerSingleton("cairnModelProvider", cfg.modelProvider);
                     bf.registerSingleton("cairnPolicy",
                             cfg.policy == null ? Policies.denyAll() : cfg.policy);
                     bf.registerSingleton("cairnOntology",
                             cfg.ontology == null ? Ontology.empty() : cfg.ontology);
-                    bf.registerSingleton("cairnAudit",
-                            cfg.audit == null ? AuditSink.noop() : cfg.audit);
                     if (cfg.runner != null) {
                         bf.registerSingleton("cairnQueryRunner", cfg.runner);
                     }
@@ -104,7 +94,7 @@ public class CairnApplication {
                 .run();
 
         Running running = new Running(spring, cfg, cfg.poolToClose);
-        if (cfg.store != null && cfg.businessOpen != null) {
+        if (cfg.businessOpen != null) {
             spring.getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
                     .setBusinessConnections(cfg.businessOpen, cfg.businessDialect);
         }
@@ -152,10 +142,8 @@ public class CairnApplication {
             var prev = this.ontology;
             this.ontology = o == null ? Ontology.empty() : o;
             spring.getBean(CairnQueryService.class).swapOntology(this.ontology);
-            if (cfg.store != null) {
-                var rt = spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class);
-                rt.setActive(this.ontology, rt.conceptCheckEnabled());
-            }
+            var rt = spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class);
+            rt.setActive(this.ontology, rt.conceptCheckEnabled());
             return prev;
         }
 
@@ -163,61 +151,52 @@ public class CairnApplication {
             var prev = this.policy;
             this.policy = p == null ? Policies.denyAll() : p;
             spring.getBean(CairnQueryService.class).swapPolicy(this.policy);
-            if (cfg.store != null) {
-                spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
-                        .swap(this.policy);
-            }
+            spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
+                    .swap(this.policy);
             return prev;
         }
 
-        // ── 配置台状态注入（测试与 Main 用）──
+        // ── 配置台状态注入（测试用）──
 
         public void setTableCheckConnection(Callable<Connection> supplier) {
-            requireStore().getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
+            spring.getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
                     .setTableCheckConnection(supplier);
         }
 
         public void setBusinessConnections(Function<String, Connection> open,
                                            Function<String, String> dialect) {
-            requireStore().getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
+            spring.getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
                     .setBusinessConnections(open, dialect);
         }
 
         public void setActiveOntology(Ontology o) {
-            requireStore().getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
+            spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
                     .setActive(o);
         }
 
         public void setActiveOntology(Ontology o, boolean published) {
-            requireStore().getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
+            spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
                     .setActive(o, published);
         }
 
         public boolean conceptCheckEnabled() {
-            return requireStore().getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
+            return spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
                     .conceptCheckEnabled();
         }
 
         public AccessPolicy activePolicy() {
-            return requireStore().getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
+            return spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
                     .checkPolicy();
         }
 
         public void setPolicyEnforced(boolean enforced) {
-            requireStore().getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
+            spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
                     .setEnforced(enforced);
         }
 
         public boolean policyEnforced() {
-            return requireStore().getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
+            return spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
                     .enforced();
-        }
-
-        private ConfigurableApplicationContext requireStore() {
-            if (cfg.store == null) {
-                throw new IllegalStateException("当前应用没有配置库，配置台不可用");
-            }
-            return spring;
         }
 
         public void stop() {
@@ -236,11 +215,19 @@ public class CairnApplication {
         }
     }
 
-    /** 启动配置。所有可选字段默认给出安全/测试友好的值。 */
+    /**
+     * 启动配置。所有可选字段默认给出安全/测试友好的值。
+     *
+     * <p>{@link #dataSource} 可以是测试准备好的数据源；生产/命令行启动时
+     * 由 {@code Main} 从 {@code spring.datasource.*} 构造池后传入（或直接由
+     * Spring Boot 自动配置）。
+     */
     public static final class Config {
         public int port = 0;
-        public ModelStore store;
-        public Connection auditConn;
+        public DataSource dataSource;
+        public String dataSourceUrl = "";
+        public String dataSourceUser = "";
+        public String dataSourcePassword = "";
         public String adminDialect = "postgresql";
         public ModelProvider modelProvider = name -> Optional.empty();
         public AccessPolicy policy = Policies.denyAll();
@@ -248,19 +235,33 @@ public class CairnApplication {
         public boolean conceptCheckEnabled;
         public boolean policyEnforced = true;
         public QueryRunner runner;
-        public AuditSink audit = AuditSink.noop();
         public AutoCloseable poolToClose;
         public SqlDialect queryDialect = SqlDialect.POSTGRESQL;
         public Function<String, Connection> businessOpen;
         public Function<String, String> businessDialect;
 
-        public static Config ofStore(ModelStore store, int port) {
+        /** 测试用：从一个已建好表的 H2 DataSource 启动完整应用。 */
+        public static Config ofDataSource(DataSource dataSource, int port) {
             Config c = new Config();
-            c.store = store;
+            c.dataSource = dataSource;
             c.port = port;
             return c;
         }
 
+        /**
+         * 仅测试用：单模型（不读库里已发布版本）。
+         *
+         * <p>合库后生产路径已经没有文件模型模式；但查询层的端到端测试
+         * 仍需要「给定一个模型 + 策略」直接起服务。它会自动建一个内存 H2
+         * 库作为 Cairn 库（空表结构），模型由内存里的 provider 提供。
+         */
+        /**
+         * 仅测试用：单模型（不读库里已发布版本）。
+         *
+         * <p>合库后生产路径只有配置库模式；查询层的端到端测试用这个直接指定
+         * 模型与策略，同时仍需通过 {@link #dataSource(DataSource)} 提供一个
+         * Cairn 库（测试用内存 H2）。
+         */
         public static Config ofModel(SemanticModel model, int port, AccessPolicy policy) {
             Config c = new Config();
             c.port = port;
@@ -269,8 +270,8 @@ public class CairnApplication {
             return c;
         }
 
-        public Config auditConn(Connection auditConn) {
-            this.auditConn = auditConn;
+        public Config dataSource(DataSource dataSource) {
+            this.dataSource = dataSource;
             return this;
         }
 
@@ -286,11 +287,6 @@ public class CairnApplication {
 
         public Config runner(QueryRunner runner) {
             this.runner = runner;
-            return this;
-        }
-
-        public Config audit(AuditSink audit) {
-            this.audit = audit;
             return this;
         }
 
@@ -324,6 +320,15 @@ public class CairnApplication {
             this.businessOpen = open;
             this.businessDialect = dialect;
             return this;
+        }
+
+        /** 供测试注册到 Spring 的数据源 Bean（Mapper / Repository 依赖它）。 */
+        public List<DataSource> dataSources() {
+            var out = new ArrayList<DataSource>();
+            if (dataSource != null) {
+                out.add(dataSource);
+            }
+            return out;
         }
     }
 }

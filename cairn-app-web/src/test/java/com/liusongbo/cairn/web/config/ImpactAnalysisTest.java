@@ -56,7 +56,7 @@ class ImpactAnalysisTest {
             "    cardinality: ManyToOne\n", "");
 
     private static SemanticModel load(String yaml) {
-        return ModelStore.validate(yaml);
+        return ModelDocuments.validate(yaml);
     }
 
     private static ImpactAnalysis.Sample s(String metrics, String by) {

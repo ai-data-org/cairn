@@ -706,8 +706,14 @@ export const api = {
     username?: string
     dialect?: string
     description?: string
+    password?: string
+    poolMaxSize?: number
+    poolMinIdle?: number
+    poolConnectionTimeoutMs?: number
+    poolIdleTimeoutMs?: number
+    poolMaxLifetimeMs?: number
     by?: string
-  }) => http.post<{ id: number; name: string; passwordEnv: string; passwordPresent: boolean }>(
+  }) => http.post<{ id: number; name: string; passwordSet: boolean; pool: DataSourcePool }>(
     '/datasources', body),
 
   updateDataSource: (name: string, body: {
@@ -716,9 +722,16 @@ export const api = {
     username?: string
     dialect?: string
     description?: string
+    /** null/省略 = 保持原密码；空串 = 清除密码；非空 = 设置新密码 */
+    password?: string
+    poolMaxSize?: number
+    poolMinIdle?: number
+    poolConnectionTimeoutMs?: number
+    poolIdleTimeoutMs?: number
+    poolMaxLifetimeMs?: number
     rev: number
     by?: string
-  }) => http.put<{ rev: number; name: string; passwordEnv: string; note?: string }>(
+  }) => http.put<{ rev: number; name: string; passwordSet: boolean; pool: DataSourcePool; note?: string }>(
     `/datasources/${encodeURIComponent(name)}`, body),
 
   deleteDataSource: (name: string) =>
@@ -737,7 +750,7 @@ export const api = {
       elapsedMs: number
       product?: string
       message: string
-      passwordEnv: string
+      passwordSet: boolean
     }>(`/datasources/${encodeURIComponent(name)}/test`),
 
   // ── 审计（ADR-0009）──
@@ -978,19 +991,29 @@ export interface AuditPage {
 
 // ── 数据源 ──
 
+export interface DataSourcePool {
+  maxSize: number
+  minIdle: number
+  connectionTimeoutMs: number
+  idleTimeoutMs: number
+  maxLifetimeMs: number
+}
+
 export interface DataSourceEntry {
   id: number
   name: string
   jdbcUrl: string
   username: string | null
   dialect: string
-  /** 密码所在的环境变量名。**不是密码本身**。 */
-  passwordEnv: string
   description: string | null
   rev: number
   updatedBy: string | null
-  /** 那个环境变量现在有没有值。`false` = 现在连不上。 */
-  passwordPresent: boolean
+  /** 是否已保存加密密码。**明文与密文都不会返回**。 */
+  passwordSet: boolean
+  passwordKeyId?: string | null
+  passwordUpdatedAt?: string
+  /** 该数据源的连接池参数。 */
+  pool: DataSourcePool
 }
 
 

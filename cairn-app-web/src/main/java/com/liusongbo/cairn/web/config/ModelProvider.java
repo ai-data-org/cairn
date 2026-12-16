@@ -11,8 +11,8 @@ import java.util.Optional;
  * <h2>两种实现</h2>
  *
  * <ul>
- *   <li>{@link Static} —— 启动时加载一个文件。现在 { @code cairn serve } 用的</li>
- *   <li>{@link StoreBacked} —— 从 {@link ModelStore} 取**当前发布的版本**，
+ *   <li>{@link Static} —— 固定一个模型（测试与嵌入场景）</li>
+ *   <li>{@link StoreBackedProvider} —— 从 Cairn 库取**当前发布的版本**，
  *       带缓存。Web 平台用这个</li>
  * </ul>
  *

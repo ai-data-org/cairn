@@ -2,7 +2,6 @@ package com.liusongbo.cairn.web.config;
 
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.OssieLoader;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -49,22 +48,16 @@ class MetricOwnerStoreTest {
                     expression: {sql: SUM(amount)}
             """;
 
-    private Connection conn;
-    private MetricOwnerStore owners;
+    private javax.sql.DataSource ds;
+    private CairnMetricOwnerRepository owners;
 
     @BeforeEach
     void setUp() throws Exception {
-        conn = DriverManager.getConnection(
-                "jdbc:h2:mem:owner" + System.nanoTime() + ";DB_CLOSE_DELAY=-1;MODE=MySQL",
-                "sa", "");
-        new ModelStore(conn).ensureSchema();
-        owners = new MetricOwnerStore(conn);
+        ds = TestDataSources.h2("owner");
+        TestRepositories.initSchema(ds);
+        owners = TestRepositories.metricOwners(ds);
     }
 
-    @AfterEach
-    void tearDown() throws Exception {
-        conn.close();
-    }
 
     private static SemanticModel model() {
         try {
@@ -85,10 +78,10 @@ class MetricOwnerStoreTest {
             var e = owners.save("retail", "revenue", "alice", "bob",
                     "每日 08:00 前", 90, null, null, "ops");
 
-            assertThat(e.rev()).isEqualTo(1);
-            assertThat(e.owner()).isEqualTo("alice");
-            assertThat(e.backup()).isEqualTo("bob");
-            assertThat(e.reviewDays()).isEqualTo(90);
+            assertThat(e.getRev()).isEqualTo(1);
+            assertThat(e.getOwner()).isEqualTo("alice");
+            assertThat(e.getBackup()).isEqualTo("bob");
+            assertThat(e.getReviewDays()).isEqualTo(90);
         }
 
         @Test
@@ -97,8 +90,8 @@ class MetricOwnerStoreTest {
             owners.save("retail", "revenue", "alice", null, null, null, null, null, "ops");
             var e = owners.save("retail", "revenue", "carol", null, null, null, null, 1, "ops2");
 
-            assertThat(e.owner()).isEqualTo("carol");
-            assertThat(e.rev()).isEqualTo(2);
+            assertThat(e.getOwner()).isEqualTo("carol");
+            assertThat(e.getRev()).isEqualTo(2);
         }
 
         @Test
@@ -110,10 +103,10 @@ class MetricOwnerStoreTest {
 
             assertThatThrownBy(() ->
                     owners.save("retail", "revenue", "eve", null, null, null, null, 1, "ops3"))
-                    .isInstanceOf(ModelStore.ConflictException.class);
+                    .isInstanceOf(OptimisticLockConflictException.class);
 
             // 冲突后库里的值仍是 bob 那版，没被覆盖
-            assertThat(owners.find("retail", "revenue").orElseThrow().owner())
+            assertThat(owners.find("retail", "revenue").orElseThrow().getOwner())
                     .isEqualTo("bob");
         }
 
@@ -137,7 +130,7 @@ class MetricOwnerStoreTest {
         @DisplayName("只填复核周期也算填了 —— 不是只有责任人算数")
         void reviewDaysAloneIsEnough() throws Exception {
             var e = owners.save("retail", "revenue", null, null, null, 30, null, null, "x");
-            assertThat(e.reviewDays()).isEqualTo(30);
+            assertThat(e.getReviewDays()).isEqualTo(30);
         }
 
         @Test
@@ -163,11 +156,11 @@ class MetricOwnerStoreTest {
             var review = owners.reconcile(Map.of("retail", model()));
 
             assertThat(review.entries())
-                    .extracting(MetricOwnerStore.Entry::metricName)
+                    .extracting(com.liusongbo.cairn.web.entity.CairnMetricOwner::getMetricName)
                     .containsExactly("revenue");
             assertThat(review.orphans())
                     .as("挂在已删指标上的责任人必须单独列出来 —— 否则会以为那个数还有人在盯")
-                    .extracting(MetricOwnerStore.Entry::metricName)
+                    .extracting(com.liusongbo.cairn.web.entity.CairnMetricOwner::getMetricName)
                     .containsExactly("gone_metric");
         }
 

@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.ModelStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -59,19 +58,19 @@ class AdminRouteContractTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private Connection conn;
+    private javax.sql.DataSource ds;
     private CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
     @BeforeEach
     void start() throws Exception {
-        conn = DriverManager.getConnection(
-                "jdbc:h2:mem:contract" + System.nanoTime()
-                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
-        var store = new ModelStore(conn);
-        store.ensureSchema();
-        admin = CairnApplication.start(CairnApplication.Config.ofStore(store, 0)
+        var h2 = new org.h2.jdbcx.JdbcDataSource();
+        h2.setURL("jdbc:h2:mem:contract" + System.nanoTime()
+                + ";DB_CLOSE_DELAY=-1;MODE=MySQL");
+        h2.setUser("sa");
+        ds = h2;
+        admin = CairnApplication.start(CairnApplication.Config.ofDataSource(ds, 0)
                 .adminDialect("mysql"));
         base = "http://127.0.0.1:" + admin.port();
     }
@@ -79,7 +78,6 @@ class AdminRouteContractTest {
     @AfterEach
     void stop() throws Exception {
         admin.stop();
-        conn.close();
     }
 
     // ── 测法 ──

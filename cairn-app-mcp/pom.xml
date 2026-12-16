@@ -65,6 +65,13 @@
         </exclusion>
       </exclusions>
     </dependency>
+    <!-- 仅测试：MCP 协议测试用 H2 内存库作为 Cairn 库 -->
+    <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
+      <version>2.4.240</version>
+      <scope>test</scope>
+    </dependency>
     <!-- 日志实现。slf4j-api 由 cairn-app-web 传递过来 -->
     <dependency>
       <groupId>ch.qos.logback</groupId>

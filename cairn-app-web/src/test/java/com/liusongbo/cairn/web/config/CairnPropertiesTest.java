@@ -26,31 +26,30 @@ class CairnPropertiesTest {
         assertThat(p.pool().size()).isEqualTo(10);
         assertThat(p.pool().minIdle()).isEqualTo(2);
         assertThat(p.pool().connectionTimeoutMs()).isEqualTo(10_000);
-        assertThat(p.audit().connectionTimeoutMs()).isEqualTo(5_000);
-        assertThat(p.audit().poolSize()).isEqualTo(4);
         assertThat(p.jdbc().configured()).isFalse();
+        assertThat(p.secret().masterKey()).isEmpty();
     }
 
     @Test
-    @DisplayName("yml 属性可绑定到 JDBC / 池 / 审计 / 本体")
+    @DisplayName("yml 属性可绑定到 JDBC / 池 / 审计脱敏字段 / 本体 / 主密钥")
     void bindsYamlKeys() {
         var p = bind(Map.of(
                 "cairn.jdbc.url", "jdbc:mysql://h:3306/db",
                 "cairn.jdbc.user", "root",
                 "cairn.jdbc.dialect", "mysql",
                 "cairn.pool.size", 7,
-                "cairn.store.jdbc.url", "jdbc:mysql://h/store",
-                "cairn.audit.jdbc.url", "jdbc:mysql://h/audit",
                 "cairn.audit.sensitive-fields", "phone,id_card",
-                "cairn.ontology.file", "/tmp/ontology.yaml"));
+                "cairn.ontology.file", "/tmp/ontology.yaml",
+                "cairn.secret.master-key", "abc",
+                "cairn.secret.master-key-file", "/tmp/key"));
         assertThat(p.jdbc().url()).isEqualTo("jdbc:mysql://h:3306/db");
         assertThat(p.jdbc().user()).isEqualTo("root");
         assertThat(p.jdbc().dialect()).isEqualTo("mysql");
         assertThat(p.pool().size()).isEqualTo(7);
-        assertThat(p.store().jdbc().url()).isEqualTo("jdbc:mysql://h/store");
-        assertThat(p.audit().jdbc().url()).isEqualTo("jdbc:mysql://h/audit");
         assertThat(p.audit().sensitiveFieldSet()).containsExactly("phone", "id_card");
         assertThat(p.ontology().file()).isEqualTo("/tmp/ontology.yaml");
+        assertThat(p.secret().masterKey()).isEqualTo("abc");
+        assertThat(p.secret().masterKeyFile()).isEqualTo("/tmp/key");
         assertThat(p.jdbcDialect().name()).isEqualTo("mysql");
     }
 

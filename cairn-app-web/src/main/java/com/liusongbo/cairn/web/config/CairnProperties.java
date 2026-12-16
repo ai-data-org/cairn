@@ -22,10 +22,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>Spring Boot 的宽松绑定把环境变量映射到同一棵属性树：
  * {@code CAIRN_JDBC_URL} → {@code cairn.jdbc.url}、
- * {@code CAIRN_POOL_SIZE} → {@code cairn.pool.size}、
- * {@code CAIRN_STORE_JDBC_URL} → {@code cairn.store.jdbc.url}、
- * {@code CAIRN_AUDIT_JDBC_URL} → {@code cairn.audit.jdbc.url}。
- * 环境变量优先级高于 {@code application.yml}，所以既有部署方式不用改。
+ * {@code CAIRN_POOL_SIZE} → {@code cairn.pool.size}。
+ * Cairn 自有库（模型、本体、策略、数据源注册表、审计）统一由
+ * {@code spring.datasource.*} / {@code SPRING_DATASOURCE_*} 管理。
+ * 环境变量优先级高于 {@code application.yml}。
  *
  * <p>密码字段没有默认值，也不建议写进配置文件 —— 用环境变量覆盖。
  *
@@ -34,19 +34,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>配置读出来之后不该被修改；嵌套 record 与 yml 的层级一一对应，
  * 比散落各处的 {@code System.getenv} 更容易一眼看全。
  *
- * @param jdbc     业务库
- * @param pool     业务库连接池
- * @param store    配置库
- * @param audit    审计库
+ * @param jdbc     业务库（单通配兜底）
+ * @param pool     业务库连接池默认值
+ * @param audit    审计脱敏字段
  * @param ontology 本体文件
+ * @param secret   密码加密主密钥
  */
 @ConfigurationProperties(prefix = "cairn")
 public record CairnProperties(
         @DefaultValue Jdbc jdbc,
         @DefaultValue Pool pool,
-        @DefaultValue Store store,
         @DefaultValue Audit audit,
-        @DefaultValue Ontology ontology) {
+        @DefaultValue Ontology ontology,
+        @DefaultValue Secret secret) {
 
     private static final Logger log = LoggerFactory.getLogger(CairnProperties.class);
 
@@ -56,9 +56,9 @@ public record CairnProperties(
     public CairnProperties {
         jdbc = jdbc == null ? Jdbc.empty() : jdbc;
         pool = pool == null ? new Pool(10, 2, 10_000, 600_000, 1_800_000) : pool;
-        store = store == null ? new Store(null) : store;
         audit = audit == null ? Audit.empty() : audit;
         ontology = ontology == null ? new Ontology(null) : ontology;
+        secret = secret == null ? Secret.empty() : secret;
     }
 
     /** 一组 JDBC 连接参数。 */
@@ -95,27 +95,18 @@ public record CairnProperties(
         }
     }
 
-    /** 配置库（{@code --store} 模式）连接参数。 */
-    public record Store(@DefaultValue Jdbc jdbc) {
-        public Store {
-            jdbc = jdbc == null ? Jdbc.empty() : jdbc;
-        }
-    }
-
-    /** 审计库参数。 */
-    public record Audit(
-            @DefaultValue Jdbc jdbc,
-            @DefaultValue("") String sensitiveFields,
-            @DefaultValue("5000") long connectionTimeoutMs,
-            @DefaultValue("4") int poolSize) {
+    /**
+     * 审计参数。审计表 {@code cairn_audit} 与配置表同库（ADR-0035），
+     * 不再有独立的审计库连接配置；这里只保留脱敏字段。
+     */
+    public record Audit(@DefaultValue("") String sensitiveFields) {
 
         public Audit {
-            jdbc = jdbc == null ? Jdbc.empty() : jdbc;
             sensitiveFields = sensitiveFields == null ? "" : sensitiveFields;
         }
 
         public static Audit empty() {
-            return new Audit(Jdbc.empty(), "", 5_000, 4);
+            return new Audit("");
         }
 
         /** 逗号分隔的脱敏字段名。 */
@@ -135,6 +126,26 @@ public record CairnProperties(
     public record Ontology(@DefaultValue("") String file) {
         public Ontology {
             file = file == null || file.isBlank() ? null : file.trim();
+        }
+    }
+
+    /**
+     * 主密钥配置。用于加密数据源密码（AES-256-GCM）。
+     *
+     * <p>环境变量 {@code CAIRN_MASTER_KEY}（Base64 的 32 字节密钥）或
+     * {@code CAIRN_MASTER_KEY_FILE}（指向密钥文件）优先。
+     */
+    public record Secret(
+            @DefaultValue("") String masterKey,
+            @DefaultValue("") String masterKeyFile) {
+
+        public Secret {
+            masterKey = masterKey == null ? "" : masterKey.trim();
+            masterKeyFile = masterKeyFile == null ? "" : masterKeyFile.trim();
+        }
+
+        public static Secret empty() {
+            return new Secret("", "");
         }
     }
 
@@ -197,7 +208,7 @@ public record CairnProperties(
     /**
      * 业务数据源。没配 {@code cairn.jdbc.url} 时返回空的 {@link DataSources}。
      *
-     * <p>用通配名 {@code "*"} —— 配置库模式下模型是动态的，启动时不知道
+     * <p>用通配名 {@code "*"} —— 模型是动态的，启动时不知道
      * 会有哪些 dataset。查询时按模型里 dataset 的 source 前缀匹配，
      * 匹配不到才回落到通配。
      */

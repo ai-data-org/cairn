@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
-import java.sql.SQLException;
 import java.util.Map;
 
 /** 权限策略：读、写、结构化、试算。 */
@@ -28,13 +27,13 @@ public class PolicyController {
     }
 
     @GetMapping
-    public Result<Map<String, Object>> get() throws SQLException {
+    public Result<Map<String, Object>> get() {
         return Result.ok(service.getPolicy());
     }
 
     @PutMapping
     public Result<Map<String, Object>> save(
-            @RequestBody(required = false) SavePolicyRequest req) throws SQLException {
+            @RequestBody(required = false) SavePolicyRequest req) {
         return Result.ok(service.savePolicy(req == null
                 ? new SavePolicyRequest(null, null, null) : req));
     }
@@ -48,7 +47,7 @@ public class PolicyController {
 
     @PostMapping("/check")
     public Result<Map<String, Object>> check(
-            @RequestBody(required = false) PolicyCheckRequest req) throws SQLException {
+            @RequestBody(required = false) PolicyCheckRequest req) {
         return Result.ok(service.check(req == null
                 ? new PolicyCheckRequest(null, null, null, null, null, null) : req));
     }

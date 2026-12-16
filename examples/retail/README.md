@@ -325,9 +325,11 @@ WHERE "customers"."region" IN (?, ?, ?)    -- 三个参数
 ## 第 5 步：用 MCP 让 AI 帮你查（可选）
 
 ```bash
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_retail'
 export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=...
-./bin/cairn mcp --store --open
+./bin/cairn mcp --open
 ```
 
 把这段接到 Claude Code 后，你可以直接问：

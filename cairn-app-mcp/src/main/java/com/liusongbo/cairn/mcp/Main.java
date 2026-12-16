@@ -3,20 +3,28 @@ package com.liusongbo.cairn.mcp;
 import com.liusongbo.cairn.exec.DataSources;
 import com.liusongbo.cairn.exec.QueryRunner;
 import com.liusongbo.cairn.web.config.CairnConfig;
+import com.liusongbo.cairn.web.config.CairnDatabase;
+import com.liusongbo.cairn.web.config.CairnModelRepository;
+import com.liusongbo.cairn.web.config.CairnOntologyRepository;
+import com.liusongbo.cairn.web.config.CairnPolicyRepository;
 import com.liusongbo.cairn.web.config.CairnProperties;
-import com.liusongbo.cairn.web.config.ModelStore;
+import com.liusongbo.cairn.web.config.SchemaInitializer;
 import com.liusongbo.cairn.web.config.StoreBackedProvider;
+import com.liusongbo.cairn.web.mapper.CairnAccessPolicyMapper;
+import com.liusongbo.cairn.web.mapper.CairnModelMapper;
+import com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper;
+import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
+import com.liusongbo.cairn.web.mapper.CairnOntologyMapper;
+import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.model.SemanticModel;
-import com.liusongbo.cairn.spec.ossie.OssieLoader;
 import io.modelcontextprotocol.json.McpJsonMapper;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -24,8 +32,7 @@ import java.util.concurrent.TimeUnit;
  * MCP server 入口。
  *
  * <pre>
- *   cairn mcp --model examples/minimal.yaml
- *   cairn mcp --store          # 模型来自配置库（与配置台同一份）
+ *   cairn mcp [--open]     # 模型来自 Cairn 库（与配置台同一份）
  * </pre>
  *
  * <h2>stdout 的纪律</h2>
@@ -50,48 +57,71 @@ public final class Main {
             org.slf4j.LoggerFactory.getLogger(Main.class);
 
     public static void main(String[] args) throws Exception {
-        Path modelFile = null;
-        boolean storeMode = false;
         boolean open = false;
         // 从 0 开始：类就是入口，没有子命令前缀。
         // `cairn mcp` 里的 "mcp" 由 bin 脚本剥掉。
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
-                case "--model" -> {
-                    if (i + 1 >= args.length) {
-                        fail("--model 缺参数");
-                    }
-                    modelFile = Path.of(args[++i]);
-                }
-                case "--store" -> storeMode = true;
                 case "--open" -> open = true;
                 default -> fail("未知参数：" + args[i]);
             }
         }
-        if (!storeMode && modelFile == null) {
-            fail("需要 --model <file> 或 --store");
-        }
 
         CairnProperties props = CairnConfig.load();
-        // ModelStore 持有连接，进程生命周期内需要它
-        ModelStore store = storeMode ? CairnConfig.openStore(props.store()) : null;
-        if (storeMode && store == null) {
-            fail("--store 模式需要配置库（cairn.store.jdbc.url / CAIRN_STORE_JDBC_URL）");
+        String dsUrl = System.getProperty("spring.datasource.url",
+                System.getenv("SPRING_DATASOURCE_URL"));
+        if (dsUrl == null || dsUrl.isBlank()) {
+            // 再试 application.yml 里的 spring.datasource.url
+            var env = CairnConfig.environment();
+            dsUrl = env.getProperty("spring.datasource.url", "");
+            if (dsUrl == null || dsUrl.isBlank()) {
+                fail("未配置 Cairn 库（spring.datasource.url / SPRING_DATASOURCE_URL）");
+            }
+            System.setProperty("spring.datasource.url", dsUrl);
+            System.setProperty("spring.datasource.username",
+                    env.getProperty("spring.datasource.username", ""));
+            System.setProperty("spring.datasource.password",
+                    env.getProperty("spring.datasource.password", ""));
+        }
+        if (System.getProperty("spring.datasource.username") == null) {
+            System.setProperty("spring.datasource.username",
+                    System.getenv("SPRING_DATASOURCE_USERNAME") == null
+                            ? "" : System.getenv("SPRING_DATASOURCE_USERNAME"));
+        }
+        if (System.getProperty("spring.datasource.password") == null) {
+            System.setProperty("spring.datasource.password",
+                    System.getenv("SPRING_DATASOURCE_PASSWORD") == null
+                            ? "" : System.getenv("SPRING_DATASOURCE_PASSWORD"));
         }
 
-        SemanticModel model;
-        if (store != null) {
-            // 配置库模式下取「default」当前发布的版本。
-            // 没有发布版本是正常状态 —— 明确报错，不静默用草稿（ADR-0010）。
-            model = new StoreBackedProvider(store).current("default")
-                    .orElseThrow(() -> new IllegalStateException(
-                            "模型「default」没有已发布的版本，无法提供 MCP 服务。"
-                                    + "请先在配置台发布一个版本。"));
-        } else {
-            model = OssieLoader.load(modelFile);
-        }
+        // 轻量数据源（MCP 不启动 Spring 上下文）。池化，进程退出前关闭。
+        var dsSettings = new com.liusongbo.cairn.exec.DataSourceConfig.PoolSettings(
+                4, 1, 10_000, 600_000, 1_800_000);
+        var cairnDs = com.liusongbo.cairn.exec.HikariPooledDataSources.pooled(
+                "cairn-mcp", dsUrl,
+                System.getProperty("spring.datasource.username", ""),
+                System.getProperty("spring.datasource.password", ""),
+                dsSettings);
+        var sessionFactory = CairnDatabase.sessionFactory(cairnDs);
+        var session = new org.mybatis.spring.SqlSessionTemplate(sessionFactory);
+        SchemaInitializer.ensureSchema(cairnDs);
+        var modelRepository = new CairnModelRepository(
+                session.getMapper(CairnModelMapper.class),
+                session.getMapper(CairnModelVersionMapper.class),
+                session.getMapper(CairnModelReleaseMapper.class));
+        modelRepository.ensureDefaultModel();
 
-        var ontology = CairnConfig.activeOntology(store, props).ontology();
+        // 取「default」当前发布的版本。没有发布版本是正常状态 ——
+        // 明确报错，不静默用草稿（ADR-0010）。
+        SemanticModel model = new StoreBackedProvider(modelRepository).current("default")
+                .orElseThrow(() -> new IllegalStateException(
+                        "模型「default」没有已发布的版本，无法提供 MCP 服务。"
+                                + "请在配置台发布一个版本。"));
+
+        var ontologyRepository = new CairnOntologyRepository(
+                session.getMapper(CairnOntologyMapper.class),
+                session.getMapper(CairnOntologyVersionMapper.class));
+        var ontology = CairnConfig.activeOntology(ontologyRepository, props).ontology();
         SqlDialect dialect = props.jdbcDialect();
 
         AccessPolicy policy;
@@ -99,10 +129,19 @@ public final class Main {
             policy = Policies.open();
             log.warn("--open 使用全放行策略，仅适用于本地开发。");
         } else {
-            // 与 serve 一致：默认全拒。MCP 是本地可信通道，但「默认放行」
-            // 会让一次误配置变成一次越权，所以仍然要求显式 --open。
-            policy = Policies.denyAll();
-            log.warn("使用默认的全拒策略：所有查询都会返回 FORBIDDEN。本地试用请加 --open。");
+            // 与 serve 一致：权限策略来自 Cairn 库里的 cairn_access_policy；
+            // 读取失败或未配置时回退到全拒（ADR-0007）。
+            try {
+                policy = new CairnPolicyRepository(
+                        session.getMapper(CairnAccessPolicyMapper.class)).load();
+            } catch (Exception e) {
+                log.error("权限策略加载失败，回退到全拒：{}", e.getMessage());
+                policy = Policies.denyAll();
+            }
+            if (policy instanceof com.liusongbo.cairn.spec.auth.RuleBasedPolicy r
+                    && r.rules().isEmpty()) {
+                log.warn("库里没有配置权限策略（全拒）。本地试用请加 --open。");
+            }
         }
 
         DataSources sources = props.dataSources();
@@ -121,11 +160,10 @@ public final class Main {
         McpJsonMapper jsonMapper = CairnMcpJson.mapper();
 
         // 监听 stdin 的 EOF 作为「客户端断开」信号。
-        // 不用线程名/轮询去猜 SDK 内部状态 —— 那是实现细节，会随版本变。
         var eof = new EofSignalingInputStream(System.in);
         var mcp = server.start(eof, System.out, jsonMapper);
 
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> closeQuietly(sources, store)));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> closeQuietly(sources, cairnDs)));
 
         // 客户端断开（stdin EOF）后退出。给一个很长的上限只是为了让
         // 进程不会因为 latch 永远不触发而挂死 —— 那不是预期路径。
@@ -134,10 +172,10 @@ public final class Main {
         }
 
         mcp.closeGracefully();
-        closeQuietly(sources, store);
+        closeQuietly(sources, cairnDs);
     }
 
-    private static void closeQuietly(DataSources sources, ModelStore store) {
+    private static void closeQuietly(DataSources sources, AutoCloseable cairnDs) {
         try {
             if (sources instanceof AutoCloseable c) {
                 c.close();
@@ -146,11 +184,11 @@ public final class Main {
             log.warn("关闭连接池失败：{}", e.getMessage());
         }
         try {
-            if (store != null) {
-                store.connection().close();
+            if (cairnDs != null) {
+                cairnDs.close();
             }
         } catch (Exception e) {
-            log.warn("关闭配置库连接失败：{}", e.getMessage());
+            log.warn("关闭 Cairn 库连接池失败：{}", e.getMessage());
         }
     }
 
@@ -207,20 +245,17 @@ public final class Main {
                 cairn mcp —— 把语义层暴露给 AI agent（MCP stdio）
 
                 用法:
-                  cairn mcp --model <model.yaml> [--open]
-                  cairn mcp --store [--open]
+                  cairn mcp [--open]
 
-                  --model   从文件加载模型
-                  --store   从配置库加载「default」当前发布的版本
-                  --open    全放行策略（仅本地开发）。不加则默认全拒。
+                  --open    全放行策略（仅本地开发）。不加则使用库里配置的权限策略。
 
-                环境变量:
+                环境变量 / 配置:
+                  SPRING_DATASOURCE_URL / USERNAME / PASSWORD
+                            Cairn 库（模型、本体、策略、数据源注册表、审计）
                   CAIRN_JDBC_URL / USER / PASSWORD / DIALECT
                             业务库。配了 query_metrics 才会执行
-                  CAIRN_STORE_JDBC_URL / USER / PASSWORD
-                            配置库（--store 模式）
                   CAIRN_ONTOLOGY_FILE
-                            本体文件（配置库里没有已发布本体时用这个）
+                            本体文件（库里没有已发布本体时用这个）
                 """);
     }
 

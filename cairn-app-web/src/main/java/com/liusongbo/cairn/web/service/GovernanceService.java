@@ -4,15 +4,16 @@ import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.ModelLint;
 import com.liusongbo.cairn.spec.tool.ModelHealth;
 import com.liusongbo.cairn.web.RequestValidationException;
-import com.liusongbo.cairn.web.config.CommentStore;
+import com.liusongbo.cairn.web.config.CairnCommentRepository;
+import com.liusongbo.cairn.web.config.CairnMetricOwnerRepository;
 import com.liusongbo.cairn.web.config.HealthWatch;
-import com.liusongbo.cairn.web.config.MetricOwnerStore;
+import com.liusongbo.cairn.web.entity.CairnComment;
+import com.liusongbo.cairn.web.entity.CairnMetricOwner;
 import com.liusongbo.cairn.web.dto.CommentCreateRequest;
 import com.liusongbo.cairn.web.dto.OwnerSaveRequest;
 import com.liusongbo.cairn.web.support.AdminSupport;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,12 +26,12 @@ import java.util.TreeSet;
 public class GovernanceService {
 
     private final PublishedModels publishedModels;
-    private final MetricOwnerStore metricOwners;
-    private final CommentStore comments;
+    private final CairnMetricOwnerRepository metricOwners;
+    private final CairnCommentRepository comments;
     private final HealthWatch healthWatch;
 
-    public GovernanceService(PublishedModels publishedModels, MetricOwnerStore metricOwners,
-                             CommentStore comments, HealthWatch healthWatch) {
+    public GovernanceService(PublishedModels publishedModels, CairnMetricOwnerRepository metricOwners,
+                             CairnCommentRepository comments, HealthWatch healthWatch) {
         this.publishedModels = publishedModels;
         this.metricOwners = metricOwners;
         this.comments = comments;
@@ -41,7 +42,7 @@ public class GovernanceService {
     // 健康度
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> healthAll() throws SQLException {
+    public Map<String, Object> healthAll() {
         var published = publishedModels.all();
         var owners = metricOwners.reconcile(published);
         Instant now = Instant.now();
@@ -68,8 +69,8 @@ public class GovernanceService {
 
             long metricCount = e.getValue().metrics().size();
             long covered = owners.entries().stream()
-                    .filter(o -> o.modelName().equals(name))
-                    .filter(o -> e.getValue().metric(o.metricName()).isPresent())
+                    .filter(o -> o.getModelName().equals(name))
+                    .filter(o -> e.getValue().metric(o.getMetricName()).isPresent())
                     .count();
             m.put("metricCount", metricCount);
             m.put("metricsWithOwner", covered);
@@ -86,7 +87,7 @@ public class GovernanceService {
             m.put("metrics", metrics);
 
             long overdue = owners.entries().stream()
-                    .filter(o -> o.modelName().equals(name))
+                    .filter(o -> o.getModelName().equals(name))
                     .filter(o -> o.reviewOverdue(now))
                     .count();
             m.put("ownersOverdue", overdue);
@@ -106,10 +107,10 @@ public class GovernanceService {
         List<Map<String, Object>> orphans = new ArrayList<>();
         for (var o : owners.orphans()) {
             Map<String, Object> n = new LinkedHashMap<>();
-            n.put("model", o.modelName());
-            n.put("metric", o.metricName());
-            if (o.owner() != null) {
-                n.put("owner", o.owner());
+            n.put("model", o.getModelName());
+            n.put("metric", o.getMetricName());
+            if (o.getOwner() != null) {
+                n.put("owner", o.getOwner());
             }
             orphans.add(n);
         }
@@ -141,7 +142,7 @@ public class GovernanceService {
         parent.put("checks", checks);
     }
 
-    public Map<String, Object> healthRun() throws SQLException {
+    public Map<String, Object> healthRun() {
         var published = publishedModels.all();
         var run = healthWatch.run(published, publishedModels::lintOf);
 
@@ -173,7 +174,7 @@ public class GovernanceService {
         return out;
     }
 
-    public Map<String, Object> healthHistory(String model, Integer days) throws SQLException {
+    public Map<String, Object> healthHistory(String model, Integer days) {
         if (model == null || model.isBlank()) {
             throw new RequestValidationException(400, "bad_request", "缺少 ?model=");
         }
@@ -194,7 +195,7 @@ public class GovernanceService {
     // 责任人
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> listOwners(boolean reconcile) throws SQLException {
+    public Map<String, Object> listOwners(boolean reconcile) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (reconcile) {
             var published = publishedModels.all();
@@ -214,25 +215,25 @@ public class GovernanceService {
         return out;
     }
 
-    private static Map<String, Object> ownerJson(MetricOwnerStore.Entry o) {
+    private static Map<String, Object> ownerJson(CairnMetricOwner o) {
         Map<String, Object> n = new LinkedHashMap<>();
-        n.put("model", o.modelName());
-        n.put("metric", o.metricName());
-        AdminSupport.putIfNotNull(n, "owner", o.owner());
-        AdminSupport.putIfNotNull(n, "backup", o.backup());
-        AdminSupport.putIfNotNull(n, "sla", o.sla());
-        AdminSupport.putIfNotNull(n, "reviewDays", o.reviewDays());
-        AdminSupport.putIfNotNull(n, "description", o.description());
-        n.put("rev", o.rev());
-        AdminSupport.putIfNotNull(n, "updatedBy", o.updatedBy());
-        if (o.updatedAt() != null) {
-            n.put("updatedAt", o.updatedAt().toString());
+        n.put("model", o.getModelName());
+        n.put("metric", o.getMetricName());
+        AdminSupport.putIfNotNull(n, "owner", o.getOwner());
+        AdminSupport.putIfNotNull(n, "backup", o.getBackup());
+        AdminSupport.putIfNotNull(n, "sla", o.getSla());
+        AdminSupport.putIfNotNull(n, "reviewDays", o.getReviewDays());
+        AdminSupport.putIfNotNull(n, "description", o.getDescription());
+        n.put("rev", o.getRev());
+        AdminSupport.putIfNotNull(n, "updatedBy", o.getUpdatedBy());
+        if (o.getUpdatedAt() != null) {
+            n.put("updatedAt", o.getUpdatedAt().toString());
             n.put("overdue", o.reviewOverdue(Instant.now()));
         }
         return n;
     }
 
-    public Map<String, Object> saveOwner(OwnerSaveRequest req) throws SQLException {
+    public Map<String, Object> saveOwner(OwnerSaveRequest req) {
         String modelName = AdminSupport.requireText(req.model(), "model");
         String metricName = AdminSupport.requireText(req.metric(), "metric");
         var published = publishedModels.all();
@@ -256,7 +257,7 @@ public class GovernanceService {
         return ownerJson(saved);
     }
 
-    public Map<String, Object> deleteOwner(String model, String metric) throws SQLException {
+    public Map<String, Object> deleteOwner(String model, String metric) {
         boolean removed = metricOwners.delete(model, metric);
         if (!removed) {
             throw new RequestValidationException(404, "not_found", "没有这条责任人记录");
@@ -268,7 +269,7 @@ public class GovernanceService {
     // 评论
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> listComments(String subject) throws SQLException {
+    public Map<String, Object> listComments(String subject) {
         if (subject == null || subject.isBlank()) {
             throw new RequestValidationException(400, "bad_request",
                     "缺少 ?subject=（model:<名> / metric:<模型>.<指标> / version:<id>）");
@@ -280,7 +281,7 @@ public class GovernanceService {
         return AdminSupport.map("subject", subject, "comments", arr);
     }
 
-    public Map<String, Object> addComment(CommentCreateRequest req) throws SQLException {
+    public Map<String, Object> addComment(CommentCreateRequest req) {
         String subject = AdminSupport.requireText(req.subject(), "subject");
         String body = AdminSupport.requireText(req.body(), "body");
         var saved = comments.add(subject, body,
@@ -288,7 +289,7 @@ public class GovernanceService {
         return commentJson(saved);
     }
 
-    public Map<String, Object> commentsForModel(String model) throws SQLException {
+    public Map<String, Object> commentsForModel(String model) {
         if (model == null || model.isBlank()) {
             throw new RequestValidationException(400, "bad_request", "缺少 ?model=");
         }
@@ -299,13 +300,13 @@ public class GovernanceService {
         return AdminSupport.map("model", model, "comments", arr);
     }
 
-    private static Map<String, Object> commentJson(CommentStore.Comment c) {
+    private static Map<String, Object> commentJson(CairnComment c) {
         Map<String, Object> o = new LinkedHashMap<>();
-        o.put("id", c.id());
-        o.put("subject", c.subject());
-        o.put("body", c.body());
-        o.put("author", c.author());
-        o.put("at", c.at().toString());
+        o.put("id", c.getId());
+        o.put("subject", c.getSubject());
+        o.put("body", c.getBody());
+        o.put("author", c.getAuthor());
+        o.put("at", c.getCreatedAt().toString());
         return o;
     }
 }

@@ -52,6 +52,16 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-validation</artifactId>
     </dependency>
+    <!--
+      Spring JDBC：Cairn 自有库由 Spring Boot 的 DataSource 自动配置（Hikari）统一管理。
+      MyBatis-Plus 3.5.17（spring-boot4-starter，与 chatdata-agent 一致）承载 Cairn
+      库的 CRUD，替代手写 JDBC 样板；starter 本身传递依赖 spring-boot-starter-jdbc。
+    -->
+    <dependency>
+      <groupId>com.baomidou</groupId>
+      <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
+      <version>3.5.17</version>
+    </dependency>
     <!-- 健康检查与指标。运维接入的起点 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>

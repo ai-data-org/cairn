@@ -37,6 +37,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class QueryHttpTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static javax.sql.DataSource testDs() {
+        var ds = new org.h2.jdbcx.JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:q" + System.nanoTime() + ";DB_CLOSE_DELAY=-1;MODE=MySQL");
+        ds.setUser("sa");
+        return ds;
+    }
     private static final String MODEL = """
             version: "0.3.0.dev0"
             name: http_test
@@ -101,7 +108,8 @@ class QueryHttpTest {
         SemanticModel model = OssieLoader.load(new ByteArrayInputStream(
                 MODEL.getBytes(StandardCharsets.UTF_8)), "<http>");
         server = CairnApplication.start(
-                CairnApplication.Config.ofModel(model, 0, policy()));
+                CairnApplication.Config.ofModel(model, 0, policy())
+                                .dataSource(testDs()));
         http = HttpClient.newHttpClient();
     }
 

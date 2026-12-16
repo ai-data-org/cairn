@@ -1,12 +1,7 @@
 -- =====================================================================
--- Cairn 配置库 schema
+-- Cairn 统一库 schema（模型、本体、策略、数据源注册表、治理、审计）
 --
--- 三组表：
---   1. 模型      cairn_model / cairn_model_version / cairn_model_release
---   2. 本体      cairn_ontology / cairn_ontology_version
---   3. 审计      cairn_audit（由 JdbcAuditSink 建，见该类的 DDL）
---
--- 设计原则见 ADR-0010 / ADR-0014：
+-- 设计原则见 ADR-0010 / ADR-0014 / ADR-0035：
 --   · 版本不可变 —— 改内容产生新版本，发布是切 PUBLISHED 指针
 --   · 乐观锁 —— rev 列，保存时提交读到的值，不匹配即 409 冲突
 --   · 内容存原文 —— doc 列存 Ossie YAML，不做结构化拆解
@@ -135,29 +130,36 @@ CREATE TABLE IF NOT EXISTS cairn_access_policy (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限策略。单行表，全库只有一份生效策略';
 
 -- ---------------------------------------------------------------------
--- 数据源注册。把「连哪里」从环境变量搬进库。
+-- 数据源注册。连接信息、连接池参数、加密后的密码都在这里。
 --
--- **密码不存这里**。password_env 存的是环境变量**名**，
--- 密码本身仍然只从进程环境读。理由：配置库是普通 MySQL 库，
--- 明文存业务库密码等于把「能读配置库」提权成「能读所有业务库」。
---
+-- 密码通过主密钥 AES-256-GCM 加密后存在 password_enc，
+-- 不存明文；password_env 是历史列（旧版本存环境变量名），已废弃。
 -- 软删除：历史审计里还引着数据源名，物理删会让回溯断掉。
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cairn_datasource (
-  id           BIGINT       NOT NULL AUTO_INCREMENT,
-  name         VARCHAR(64)  NOT NULL                COMMENT '数据源名。与模型里 dataset 的 source 前缀对应',
-  jdbc_url     VARCHAR(1024) NOT NULL               COMMENT 'JDBC URL。不含密码',
-  username     VARCHAR(128) NULL                    COMMENT '连接用户名',
-  dialect      VARCHAR(16)  NOT NULL                COMMENT '方言：mysql / postgresql / doris',
-  password_env VARCHAR(128) NOT NULL                COMMENT '密码所在的环境变量名。**不是密码本身**',
-  description  VARCHAR(512) NULL                    COMMENT '说明',
-  rev          INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号',
-  updated_by   VARCHAR(128) NULL                    COMMENT '最后修改人',
-  updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
-  deleted_at   TIMESTAMP    NULL                    COMMENT '废弃时间。非空表示已删除',
+  id                           BIGINT        NOT NULL AUTO_INCREMENT,
+  name                         VARCHAR(64)   NOT NULL                COMMENT '数据源名。与模型里 dataset 的 source 前缀对应',
+  jdbc_url                     VARCHAR(1024) NOT NULL                COMMENT 'JDBC URL。不含密码',
+  username                     VARCHAR(128)  NULL                    COMMENT '连接用户名',
+  dialect                      VARCHAR(16)   NOT NULL                COMMENT '方言：mysql / postgresql / doris',
+  password_env                 VARCHAR(128)  NULL                    COMMENT '废弃：旧版本的密码环境变量名。不再读取',
+  description                  VARCHAR(512)  NULL                    COMMENT '说明',
+  password_enc                 TEXT          NULL                    COMMENT '加密后的密码（AES-256-GCM 封装 v1:local:<keyId>:<base64>）',
+  password_alg                 VARCHAR(32)   NULL                    COMMENT '密码加密算法/提供者标识',
+  password_key_id              VARCHAR(128)  NULL                    COMMENT '加密所用主密钥标识',
+  password_updated_at          TIMESTAMP     NULL                    COMMENT '密码最后修改时间',
+  pool_max_size                INT           NULL                    COMMENT '连接池最大连接数；空=用 cairn.pool.size 默认',
+  pool_min_idle                INT           NULL                    COMMENT '连接池最小空闲连接数；空=用默认',
+  pool_connection_timeout_ms   BIGINT        NULL                    COMMENT '取连接最长等待（毫秒）；空=用默认',
+  pool_idle_timeout_ms         BIGINT        NULL                    COMMENT '空闲连接回收（毫秒）；空=用默认',
+  pool_max_lifetime_ms         BIGINT        NULL                    COMMENT '连接最大存活（毫秒）；空=用默认',
+  rev                          INT           NOT NULL DEFAULT 1      COMMENT '乐观锁版本号',
+  updated_by                   VARCHAR(128)  NULL                    COMMENT '最后修改人',
+  updated_at                   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+  deleted_at                   TIMESTAMP     NULL                    COMMENT '废弃时间。非空表示已删除',
   PRIMARY KEY (id),
   UNIQUE KEY uk_cairn_datasource_name (name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据源注册表。密码不落库';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='数据源注册表。密码加密落库';
 
 -- ---------------------------------------------------------------------
 -- 指标的治理元数据：责任人 / SLA / 复核周期。
@@ -232,3 +234,30 @@ CREATE TABLE IF NOT EXISTS cairn_health_snapshot (
   KEY idx_cairn_health_taken (taken_at),
   KEY idx_cairn_health_model (model_name, taken_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型体检快照。用于「和上次比变了什么」';
+
+-- ---------------------------------------------------------------------
+-- 审计。只记意图与事实，不记返回数据（ADR-0009）。
+--
+-- 合库后与配置表同库同账号（ADR-0035 记录了交换的隔离性）：
+-- 有配置库读写权限的人也能读审计，必须靠数据库账号与备份权限控制。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_audit (
+  trace_id      VARCHAR(64)  NOT NULL COMMENT '请求标识。重放时用它定位',
+  at_time       TIMESTAMP    NOT NULL COMMENT '发生时间',
+  user_id       VARCHAR(128) NOT NULL COMMENT '主体',
+  roles         VARCHAR(512) NULL     COMMENT '角色，逗号分隔',
+  outcome       VARCHAR(16)  NOT NULL COMMENT '结论。COMPILED / REJECTED / EXECUTED / FAILED',
+  reason        VARCHAR(48)  NULL     COMMENT '拒绝原因。仅 outcome=REJECTED 时有值',
+  metrics       TEXT         NULL     COMMENT '查询的指标，逗号分隔',
+  group_by      TEXT         NULL     COMMENT '查询的维度，逗号分隔',
+  filter_fields TEXT         NULL     COMMENT '筛选字段名，逗号分隔。不含值',
+  grain         VARCHAR(16)  NULL     COMMENT '时间粒度',
+  sql_text      TEXT         NULL     COMMENT '编译产出的 SQL',
+  params        TEXT         NULL     COMMENT '绑定参数。敏感字段的值已替换成 ***',
+  row_count     INT          NULL     COMMENT '返回行数。仅 outcome=EXECUTED 时有值',
+  truncated     BOOLEAN      NULL     COMMENT '是否因行数上限被截断',
+  elapsed_ms    BIGINT       NULL     COMMENT '耗时（毫秒）',
+  error_msg     VARCHAR(512) NULL     COMMENT '内部错误摘要。不含堆栈',
+  PRIMARY KEY (trace_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  COMMENT='查询审计。只记意图与事实，不记返回数据（ADR-0009）';

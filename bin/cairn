@@ -51,7 +51,7 @@ if [[ "${1:-}" == "mcp" ]]; then
     JAVA_HOME="$MVN_JAVA_HOME" mvn -q -pl cairn-app-mcp \
       dependency:build-classpath -Dmdep.outputFile=target/cp.txt >&2
   fi
-  # 剥掉 "mcp" 子命令，剩下的 --model/--store/--open 交给 Main
+  # 剥掉 "mcp" 子命令，剩下的 --open 交给 Main
   shift
   exec "$JAVA" -cp "$MCP_CLASSES:$(cat "$MCP_CP_FILE")" com.liusongbo.cairn.mcp.Main "$@"
 fi

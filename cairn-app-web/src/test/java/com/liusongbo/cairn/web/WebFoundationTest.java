@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.AccessPolicyStore;
-import com.liusongbo.cairn.web.config.ModelStore;
+import com.liusongbo.cairn.web.config.OptimisticLockConflictException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -88,10 +87,10 @@ class WebFoundationTest {
         private final GlobalExceptionHandler h = new GlobalExceptionHandler();
 
         @Test
-        @DisplayName("ModelStore.ConflictException → 409 conflict，带 expectedRev/actualRev")
+        @DisplayName("OptimisticLockConflictException（版本）→ 409 conflict，带 expectedRev/actualRev")
         void modelConflict() throws Exception {
-            ResponseEntity<Result<?>> r = h.modelConflict(
-                    new ModelStore.ConflictException(1L, 2, 3));
+            ResponseEntity<Result<?>> r = h.conflict(
+                    OptimisticLockConflictException.version(1L, 2, 3));
 
             assertThat(r.getStatusCode().value()).isEqualTo(409);
             var b = body(r);
@@ -102,10 +101,10 @@ class WebFoundationTest {
         }
 
         @Test
-        @DisplayName("AccessPolicyStore.ConflictException → 409 conflict")
+        @DisplayName("OptimisticLockConflictException（策略）→ 409 conflict")
         void policyConflict() throws Exception {
-            ResponseEntity<Result<?>> r = h.policyConflict(
-                    new AccessPolicyStore.ConflictException(1, 2));
+            ResponseEntity<Result<?>> r = h.conflict(
+                    new OptimisticLockConflictException("策略已被他人修改（期望 rev=1，实际 rev=2）", 1, 2));
 
             assertThat(r.getStatusCode().value()).isEqualTo(409);
             assertThat(body(r).get("code").asText()).isEqualTo("conflict");

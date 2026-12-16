@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 import java.util.Map;
 
 /** 模型版本：取、改、发布、体检、预览、影响面、结构、概念、血缘。 */
@@ -32,14 +31,13 @@ public class VersionController {
     }
 
     @GetMapping
-    public Result<ModelVersionView> get(@PathVariable long id) throws SQLException {
+    public Result<ModelVersionView> get(@PathVariable long id) {
         return Result.ok(service.getVersion(id));
     }
 
     @PutMapping
     public Result<ModelVersionView> update(@PathVariable long id,
-                                           @RequestBody(required = false) UpdateDraftRequest req)
-            throws SQLException {
+                                           @RequestBody(required = false) UpdateDraftRequest req) {
         return Result.ok(service.updateDraft(id,
                 req == null ? new UpdateDraftRequest(null, null, null) : req));
     }
@@ -47,19 +45,19 @@ public class VersionController {
     @PostMapping("/publish")
     public Result<Map<String, Object>> publish(
             @PathVariable long id,
-            @RequestBody(required = false) PublishRequest req) throws SQLException {
+            @RequestBody(required = false) PublishRequest req) {
         return Result.ok(service.publish(id, req));
     }
 
     @PostMapping("/lint")
-    public Result<Map<String, Object>> lint(@PathVariable long id) throws SQLException {
+    public Result<Map<String, Object>> lint(@PathVariable long id) {
         return Result.ok(service.lint(id));
     }
 
     @PostMapping("/preview")
     public Result<Map<String, Object>> preview(
             @PathVariable long id,
-            @RequestBody(required = false) PreviewRequest req) throws SQLException {
+            @RequestBody(required = false) PreviewRequest req) {
         return Result.ok(service.preview(id,
                 req == null ? new PreviewRequest(null, null, null) : req));
     }
@@ -68,19 +66,19 @@ public class VersionController {
     public Result<Map<String, Object>> impact(
             @PathVariable long id,
             @RequestParam(required = false) Integer days,
-            @RequestParam(required = false) Integer limit) throws SQLException {
+            @RequestParam(required = false) Integer limit) {
         return Result.ok(service.impact(id, days, limit));
     }
 
     @GetMapping("/structure")
-    public Result<Map<String, Object>> structureGet(@PathVariable long id) throws SQLException {
+    public Result<Map<String, Object>> structureGet(@PathVariable long id) {
         return Result.ok(service.modelStructureGet(id));
     }
 
     @PostMapping("/structure")
     public Result<Map<String, Object>> structurePost(
             @PathVariable long id,
-            @RequestBody(required = false) ModelStructureRequest req) throws SQLException {
+            @RequestBody(required = false) ModelStructureRequest req) {
         return Result.ok(service.modelStructurePost(id,
                 req == null ? new ModelStructureRequest(null, null, null, null, null) : req));
     }
@@ -88,7 +86,7 @@ public class VersionController {
     @PostMapping("/concepts")
     public Result<Map<String, Object>> concepts(
             @PathVariable long id,
-            @RequestBody(required = false) EditConceptsRequest req) throws SQLException {
+            @RequestBody(required = false) EditConceptsRequest req) {
         return Result.ok(service.editConcepts(id,
                 req == null ? new EditConceptsRequest(null) : req));
     }
@@ -97,7 +95,7 @@ public class VersionController {
     public Result<Map<String, Object>> lineage(
             @PathVariable long id,
             @RequestParam(required = false) String metric,
-            @RequestParam(required = false) String field) throws SQLException {
+            @RequestParam(required = false) String field) {
         return Result.ok(service.lineage(id, metric, field));
     }
 }

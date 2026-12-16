@@ -8,7 +8,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 
 /** 审计查询。 */
 @RestController
@@ -28,7 +27,7 @@ public class AuditController {
             @RequestParam(required = false) String outcome,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) throws SQLException {
+            @RequestParam(required = false) Integer size) {
         return Result.ok(service.query(days, user, outcome, q, page, size));
     }
 }

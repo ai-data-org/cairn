@@ -44,7 +44,7 @@ class GlobalExceptionHandlerMvcTest {
 
         @GetMapping("/conflict")
         String conflict() {
-            throw new com.liusongbo.cairn.web.config.ModelStore.ConflictException(1L, 2, 3);
+            throw com.liusongbo.cairn.web.config.OptimisticLockConflictException.version(1L, 2, 3);
         }
 
         @GetMapping("/invalid-state")

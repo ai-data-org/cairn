@@ -6,14 +6,11 @@ import { ApiError, errorMessage } from '../api/http'
 /**
  * 数据源注册：模型里的 dataset 通过 `source` 前缀引用这里的数据源。
  *
- * ## 密码为什么不在这里填
+ * ## 密码如何保存
  *
- * 配置库是一个普通 MySQL 库。把业务库密码明文存进去，等于把
- * 「能读配置库」升级成「能读所有业务库」。所以密码只从进程环境读，
- * 命名约定是 `CAIRN_DS_<NAME>_PASSWORD`（全大写，非字母数字换下划线）。
- *
- * 这一页做的是**登记**与**试连**，不是存密码。界面上把这件事说清楚 ——
- * 否则用户会以为填完就能用，然后查询失败时去查网络。
+ * 密码在配置台填写，服务端用主密钥（CAIRN_MASTER_KEY）AES-256-GCM 加密后
+ * 存进 cairn_datasource.password_enc；页面与接口永远不返回明文或密文，
+ * 只返回是否已设置。连接池参数也随数据源一起登记。
  *
  * ## 为什么要有「试连」
  *
@@ -66,13 +63,27 @@ async function test(name: string): Promise<void> {
 // ── 新建 / 编辑 ──
 const showForm = ref(false)
 const editing = ref<DataSourceEntry | null>(null)
-const form = ref({ name: '', jdbcUrl: '', username: '', dialect: 'mysql', description: '' })
+const emptyForm = () => ({
+  name: '',
+  jdbcUrl: '',
+  username: '',
+  dialect: 'mysql',
+  description: '',
+  password: '',
+  clearPassword: false,
+  poolMaxSize: '10',
+  poolMinIdle: '2',
+  poolConnectionTimeoutMs: '10000',
+  poolIdleTimeoutMs: '600000',
+  poolMaxLifetimeMs: '1800000',
+})
+const form = ref(emptyForm())
 const saving = ref(false)
 const formError = ref('')
 
 function openCreate(): void {
   editing.value = null
-  form.value = { name: '', jdbcUrl: '', username: '', dialect: 'mysql', description: '' }
+  form.value = emptyForm()
   formError.value = ''
   showForm.value = true
 }
@@ -85,23 +96,61 @@ function openEdit(d: DataSourceEntry): void {
     username: d.username ?? '',
     dialect: d.dialect,
     description: d.description ?? '',
+    password: '',
+    clearPassword: false,
+    poolMaxSize: String(d.pool.maxSize),
+    poolMinIdle: String(d.pool.minIdle),
+    poolConnectionTimeoutMs: String(d.pool.connectionTimeoutMs),
+    poolIdleTimeoutMs: String(d.pool.idleTimeoutMs),
+    poolMaxLifetimeMs: String(d.pool.maxLifetimeMs),
   }
   formError.value = ''
   showForm.value = true
+}
+
+function num(v: string): number | undefined {
+  const t = v.trim()
+  if (!t) return undefined
+  const n = Number(t)
+  return Number.isFinite(n) ? n : undefined
 }
 
 async function save(): Promise<void> {
   saving.value = true
   formError.value = ''
   try {
+    const pool = {
+      poolMaxSize: num(form.value.poolMaxSize),
+      poolMinIdle: num(form.value.poolMinIdle),
+      poolConnectionTimeoutMs: num(form.value.poolConnectionTimeoutMs),
+      poolIdleTimeoutMs: num(form.value.poolIdleTimeoutMs),
+      poolMaxLifetimeMs: num(form.value.poolMaxLifetimeMs),
+    }
+    const base = {
+      name: form.value.name,
+      jdbcUrl: form.value.jdbcUrl,
+      username: form.value.username,
+      dialect: form.value.dialect,
+      description: form.value.description,
+      ...pool,
+    }
     if (editing.value) {
+      // 密码三态：没动 = 保持原密码（不传）；clearPassword = 清空（传空串）；填了 = 设置新密码
+      const password = form.value.clearPassword
+        ? ''
+        : (form.value.password ? form.value.password : undefined)
       await api.updateDataSource(editing.value.name, {
-        ...form.value,
+        ...base,
+        password,
         rev: editing.value.rev,
         by: 'console',
       })
     } else {
-      await api.createDataSource({ ...form.value, by: 'console' })
+      await api.createDataSource({
+        ...base,
+        password: form.value.password || undefined,
+        by: 'console',
+      })
     }
     showForm.value = false
     await load()
@@ -134,19 +183,7 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-/**
- * 新建时预览密码环境变量名。
- *
- * 与后端 `passwordEnvName()` 同一套规则。让用户在**填名字的当下**
- * 就看到该 export 什么，而不是保存之后才发现。
- */
-const previewEnv = computed(() => {
-  const n = form.value.name.trim()
-  if (!n) return ''
-  return 'CAIRN_DS_' + n.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_PASSWORD'
-})
-
-const missingCount = computed(() => rows.value.filter((r) => !r.passwordPresent).length)
+const missingCount = computed(() => rows.value.filter((r) => !r.passwordSet).length)
 
 /**
  * 模型引用了、但没有登记的前缀。
@@ -167,7 +204,7 @@ onMounted(load)
         <h1 class="page-title">数据源</h1>
         <p class="sub">
           模型里的 dataset 用 <code class="code-inline">source</code> 前缀引用这里的数据源。
-          <strong>密码不在这里填</strong> —— 它只从服务端环境变量读，见下。
+          密码用主密钥加密保存，接口与页面只显示「是否已设置」。
         </p>
       </div>
       <div class="head-actions">
@@ -191,8 +228,8 @@ onMounted(load)
     </div>
 
     <div v-if="missingCount > 0" class="banner banner-warn">
-      <strong>{{ missingCount }} 个数据源的密码环境变量没有设置。</strong>
-      服务端启动前要 export 它们，否则引用这些数据源的模型查询会失败。
+      <strong>{{ missingCount }} 个数据源还没有保存密码。</strong>
+      引用这些数据源的模型查询会失败，请点「编辑」补上密码。
     </div>
 
     <!-- 模型引用的前缀清单。即使全部登记了也显示 —— 它回答
@@ -234,12 +271,12 @@ onMounted(load)
             <span class="tag">{{ d.dialect }}</span>
             <span
               class="tag"
-              :class="d.passwordPresent ? 'tag-published' : 'tag-warn'"
-              :title="d.passwordPresent
-                ? '环境变量已设置'
-                : '环境变量没有值，这个数据源现在连不上'"
+              :class="d.passwordSet ? 'tag-published' : 'tag-warn'"
+              :title="d.passwordSet
+                ? '密码已加密保存'
+                : '还没有保存密码，这个数据源现在连不上'"
             >
-              {{ d.passwordPresent ? '密码已配置' : '密码缺失' }}
+              {{ d.passwordSet ? '密码已保存' : '未设置密码' }}
             </span>
           </div>
           <div class="ds-actions">
@@ -262,8 +299,13 @@ onMounted(load)
           <dd class="mono">{{ d.jdbcUrl }}</dd>
           <dt>用户名</dt>
           <dd class="mono">{{ d.username || '—' }}</dd>
-          <dt>密码环境变量</dt>
-          <dd class="mono">{{ d.passwordEnv }}</dd>
+          <dt>密码</dt>
+          <dd>{{ d.passwordSet ? '已加密保存' : '未设置' }}</dd>
+          <dt>连接池</dt>
+          <dd class="mono">
+            最大 {{ d.pool.maxSize }} / 最小空闲 {{ d.pool.minIdle }} /
+            取连接超时 {{ d.pool.connectionTimeoutMs }}ms
+          </dd>
           <template v-if="d.description">
             <dt>说明</dt>
             <dd>{{ d.description }}</dd>
@@ -304,7 +346,7 @@ onMounted(load)
               例如 <code class="code-inline">dw.orders</code>。
               只能以字母开头，含字母、数字、下划线、短横。
               <template v-if="editing && form.name !== editing.name">
-                <strong>改名会让密码环境变量也跟着变</strong>，记得同步导出。
+                改名不会影响已保存的密码与连接池参数。
               </template>
             </span>
           </label>
@@ -332,19 +374,57 @@ onMounted(load)
             <input v-model="form.description" class="input" placeholder="生产数仓（只读账号）" />
           </label>
 
-          <!-- 密码的说明。这一段是这一页最重要的一段话。 -->
-          <div class="note pwd-note">
-            <p>
-              <strong>密码不会存在这里。</strong>
-              服务端启动前，把这个环境变量 export 成数据源密码：
-            </p>
-            <pre v-if="previewEnv" class="code-block">{{ previewEnv }}=<你的密码></pre>
-            <pre v-else class="code-block">CAIRN_DS_&lt;NAME&gt;_PASSWORD=<你的密码></pre>
-            <p class="field-note">
-              为什么不存库：配置库是普通 MySQL 库，明文存业务库密码等于
-              把「能读配置库」提权成「能读所有业务库」。
-            </p>
-          </div>
+          <label class="field">
+            <span class="label">密码</span>
+            <input
+              v-model="form.password"
+              class="input mono"
+              type="password"
+              autocomplete="new-password"
+              :disabled="form.clearPassword"
+              :placeholder="editing
+                ? (editing.passwordSet ? '留空 = 保持原密码' : '还没有保存密码')
+                : '数据库连接密码'"
+            />
+            <span v-if="editing && editing.passwordSet" class="field-note">
+              <label>
+                <input v-model="form.clearPassword" type="checkbox" />
+                清除已保存的密码
+              </label>
+            </span>
+            <span class="field-note">
+              密码由服务端用主密钥（CAIRN_MASTER_KEY）AES-256-GCM 加密后保存；
+              页面与接口不会回显明文或密文。
+            </span>
+          </label>
+
+          <fieldset class="pool-fields">
+            <legend class="label">连接池</legend>
+            <div class="two-col">
+              <label class="field">
+                <span class="label">最大连接数</span>
+                <input v-model="form.poolMaxSize" class="input mono" inputmode="numeric" />
+              </label>
+              <label class="field">
+                <span class="label">最小空闲</span>
+                <input v-model="form.poolMinIdle" class="input mono" inputmode="numeric" />
+              </label>
+            </div>
+            <div class="two-col">
+              <label class="field">
+                <span class="label">取连接超时（毫秒）</span>
+                <input v-model="form.poolConnectionTimeoutMs" class="input mono" inputmode="numeric" />
+              </label>
+              <label class="field">
+                <span class="label">空闲回收（毫秒）</span>
+                <input v-model="form.poolIdleTimeoutMs" class="input mono" inputmode="numeric" />
+              </label>
+            </div>
+            <label class="field">
+              <span class="label">最大存活（毫秒）</span>
+              <input v-model="form.poolMaxLifetimeMs" class="input mono" inputmode="numeric" />
+            </label>
+          </fieldset>
 
           <p v-if="formError" class="note note-danger" role="alert">{{ formError }}</p>
         </div>
@@ -474,15 +554,18 @@ onMounted(load)
   overflow-wrap: anywhere;
 }
 
-.pwd-note {
+.pool-fields {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  background: var(--surface-sunk);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
-.pwd-note .code-block {
-  margin: 0;
+.pool-fields legend {
+  padding: 0 var(--space-2);
 }
 
 @media (max-width: 640px) {

@@ -1,19 +1,15 @@
 package com.liusongbo.cairn.web.config;
 
-import com.liusongbo.cairn.spec.model.SemanticModel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 模型存储的测试。
+ * 模型持久化（MyBatis-Plus Repository）的测试。
  *
  * <p>核心承诺（ADR-0010）：
  * <ul>
@@ -26,8 +22,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("模型存储")
 class ModelStoreTest {
 
-    private Connection conn;
-    private ModelStore store;
+    private javax.sql.DataSource ds;
+    private CairnModelRepository store;
 
     private static final String VALID_MODEL = """
             version: "0.3.0.dev0"
@@ -50,11 +46,10 @@ class ModelStoreTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        conn = DriverManager.getConnection(
-                "jdbc:h2:mem:store" + System.nanoTime()
-                        + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
-        store = new ModelStore(conn);
-        store.ensureSchema();
+        ds = TestDataSources.h2("store");
+        TestRepositories.initSchema(ds);
+        store = TestRepositories.models(ds);
+        store.ensureDefaultModel();
     }
 
     @Nested
@@ -66,7 +61,7 @@ class ModelStoreTest {
         void seedsDefaultModel() throws Exception {
             var models = store.listModels();
 
-            assertThat(models).extracting(ModelStore.ModelSummary::name).contains("default");
+            assertThat(models).extracting(CairnModelRepository.ModelSummary::name).contains("default");
             var def = store.findModelByName("default").orElseThrow();
             assertThat(store.listVersions(def.id()))
                     .as("给一个可编辑的起点，否则第一步是空的")
@@ -91,9 +86,9 @@ class ModelStoreTest {
         void publishedVersionCannotBeUpdated() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var draft = store.createDraft(modelId, VALID_MODEL, "alice");
-            store.publish(draft.id(), "alice", "首次发布");
+            store.publish(draft.getId(), "alice", "首次发布");
 
-            assertThatThrownBy(() -> store.updateDraft(draft.id(), VALID_MODEL, 1, "alice"))
+            assertThatThrownBy(() -> store.updateDraft(draft.getId(), VALID_MODEL, 1, "alice"))
                     .as("已发布的版本改了就破坏「查询用的配置不变」这个前提")
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("不可变");
@@ -104,28 +99,29 @@ class ModelStoreTest {
         void oldVersionArchivedNotDeleted() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var v1 = store.createDraft(modelId, VALID_MODEL, "alice");
-            store.publish(v1.id(), "alice", null);
+            store.publish(v1.getId(), "alice", null);
 
             var v2 = store.createDraft(modelId, VALID_MODEL, "bob");
-            store.publish(v2.id(), "bob", null);
+            store.publish(v2.getId(), "bob", null);
 
             var versions = store.listVersions(modelId);
-            assertThat(versions.stream().filter(v -> v.id() == v1.id()).findFirst()
-                    .orElseThrow().status())
+            assertThat(versions.stream().filter(v -> v.getId() == v1.getId()).findFirst()
+                    .orElseThrow().getStatus())
                     .as("追溯时要能找回旧版本，所以归档不删除")
-                    .isEqualTo(ModelVersion.Status.ARCHIVED);
-            assertThat(store.published(modelId).orElseThrow().id()).isEqualTo(v2.id());
+                    .isEqualTo(com.liusongbo.cairn.web.entity.CairnModelVersion.Status.ARCHIVED);
+            assertThat(store.published(modelId).orElseThrow().getId()).isEqualTo(v2.getId());
         }
 
         @Test
         @DisplayName("同时只有一个 PUBLISHED")
         void onlyOnePublished() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
-            store.publish(store.createDraft(modelId, VALID_MODEL, "a").id(), "a", null);
-            store.publish(store.createDraft(modelId, VALID_MODEL, "b").id(), "b", null);
+            store.publish(store.createDraft(modelId, VALID_MODEL, "a").getId(), "a", null);
+            store.publish(store.createDraft(modelId, VALID_MODEL, "b").getId(), "b", null);
 
             long publishedCount = store.listVersions(modelId).stream()
-                    .filter(ModelVersion::isPublished).count();
+                    .filter(v -> v.getStatus() == com.liusongbo.cairn.web.entity.CairnModelVersion.Status.PUBLISHED)
+                    .count();
             assertThat(publishedCount).isEqualTo(1);
         }
     }
@@ -140,12 +136,10 @@ class ModelStoreTest {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var v = store.createDraft(modelId, VALID_MODEL, "alice");
 
-            // alice 先改成功
-            store.updateDraft(v.id(), VALID_MODEL, v.rev(), "alice");
+            store.updateDraft(v.getId(), VALID_MODEL, v.getRev(), "alice");
 
-            // bob 拿着旧的 rev 来改
-            assertThatThrownBy(() -> store.updateDraft(v.id(), VALID_MODEL, v.rev(), "bob"))
-                    .isInstanceOf(ModelStore.ConflictException.class)
+            assertThatThrownBy(() -> store.updateDraft(v.getId(), VALID_MODEL, v.getRev(), "bob"))
+                    .isInstanceOf(OptimisticLockConflictException.class)
                     .hasMessageContaining("已被他人修改");
         }
 
@@ -155,9 +149,9 @@ class ModelStoreTest {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var v = store.createDraft(modelId, VALID_MODEL, "alice");
 
-            var updated = store.updateDraft(v.id(), VALID_MODEL, v.rev(), "alice");
+            var updated = store.updateDraft(v.getId(), VALID_MODEL, v.getRev(), "alice");
 
-            assertThat(updated.rev()).isEqualTo(v.rev() + 1);
+            assertThat(updated.getRev()).isEqualTo(v.getRev() + 1);
         }
     }
 
@@ -171,7 +165,6 @@ class ModelStoreTest {
             long modelId = store.findModelByName("default").orElseThrow().id();
 
             assertThatThrownBy(() -> store.createDraft(modelId, "not: a: valid: model", "a"))
-                    .as("存一个加载不了的东西进去，用户下次打开才发现它坏了")
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -181,7 +174,7 @@ class ModelStoreTest {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var v = store.createDraft(modelId, VALID_MODEL, "alice");
 
-            assertThatThrownBy(() -> store.updateDraft(v.id(), "{\"broken\": true}", v.rev(), "a"))
+            assertThatThrownBy(() -> store.updateDraft(v.getId(), "{\"broken\": true}", v.getRev(), "a"))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -205,7 +198,7 @@ class ModelStoreTest {
         void afterPublishProviderSeesIt() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
             var v = store.createDraft(modelId, VALID_MODEL, "alice");
-            store.publish(v.id(), "alice", null);
+            store.publish(v.getId(), "alice", null);
 
             var provider = new StoreBackedProvider(store);
             assertThat(provider.current("default")).isPresent();
@@ -215,7 +208,7 @@ class ModelStoreTest {
         @DisplayName("同一版本重复取只解析一次 —— 缓存起作用")
         void parsedOncePerVersion() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
-            store.publish(store.createDraft(modelId, VALID_MODEL, "a").id(), "a", null);
+            store.publish(store.createDraft(modelId, VALID_MODEL, "a").getId(), "a", null);
 
             var provider = new StoreBackedProvider(store);
             for (int i = 0; i < 10; i++) {
@@ -231,11 +224,11 @@ class ModelStoreTest {
         @DisplayName("发布新版本后缓存自然失效 —— 不需要广播")
         void newVersionInvalidatesByKey() throws Exception {
             long modelId = store.findModelByName("default").orElseThrow().id();
-            store.publish(store.createDraft(modelId, VALID_MODEL, "a").id(), "a", null);
+            store.publish(store.createDraft(modelId, VALID_MODEL, "a").getId(), "a", null);
             var provider = new StoreBackedProvider(store);
             provider.current("default");
 
-            store.publish(store.createDraft(modelId, VALID_MODEL, "b").id(), "b", null);
+            store.publish(store.createDraft(modelId, VALID_MODEL, "b").getId(), "b", null);
             provider.current("default");
 
             assertThat(provider.parseCount())
@@ -286,8 +279,6 @@ class ModelStoreTest {
 
             var st = store.statsByModelId().get(id);
 
-            // **不能返回 null**：列表页拿不到就会渲染成 undefined / NaN。
-            // 用例断言「有值且为零」，因为「0 个版本」是一个真实状态。
             assertThat(st).isNotNull();
             assertThat(st.versionCount()).isZero();
             assertThat(st.draftCount()).isZero();
@@ -299,7 +290,7 @@ class ModelStoreTest {
         void countsDraftsAndPublished() throws Exception {
             long id = store.createModel("m1", null);
             var v1 = store.createDraft(id, VALID_MODEL.replace("name: m", "name: m1"), "a");
-            store.publish(v1.id(), "a", "首版");
+            store.publish(v1.getId(), "a", "首版");
             store.createDraft(id, VALID_MODEL.replace("name: m", "name: m1"), "a");
 
             var st = store.statsByModelId().get(id);
@@ -329,9 +320,9 @@ class ModelStoreTest {
         void lastUpdatedByIsLatest() throws Exception {
             long id = store.createModel("m2", null);
             var v = store.createDraft(id, VALID_MODEL.replace("name: m", "name: m2"), "zed");
-            // 换成 alphabetically 更小的人来改，若用 MAX(updated_by) 会拿到 zed
-            store.updateDraft(v.id(), VALID_MODEL.replace("name: m", "name: m2"),
-                    v.rev(), "alice");
+            Thread.sleep(20);
+            store.updateDraft(v.getId(), VALID_MODEL.replace("name: m", "name: m2"),
+                    v.getRev(), "alice");
 
             var st = store.statsByModelId().get(id);
 

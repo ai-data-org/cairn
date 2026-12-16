@@ -8,7 +8,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 
 /** 配置台元信息与概念列表。 */
 @RestController
@@ -27,7 +26,7 @@ public class MetaController {
     }
 
     @GetMapping("/concepts")
-    public Result<ConceptListResponse> concepts() throws SQLException {
+    public Result<ConceptListResponse> concepts() {
         return Result.ok(service.conceptList());
     }
 }

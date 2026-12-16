@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.sql.SQLException;
 import java.util.Map;
 
 /** 治理：健康度、责任人、评论。 */
@@ -34,20 +33,19 @@ public class GovernanceController {
     // ── 健康度 ──
 
     @GetMapping("/health")
-    public Result<Map<String, Object>> health() throws SQLException {
+    public Result<Map<String, Object>> health() {
         return Result.ok(service.healthAll());
     }
 
     @PostMapping("/health/run")
-    public Result<Map<String, Object>> healthRun() throws SQLException {
+    public Result<Map<String, Object>> healthRun() {
         return Result.ok(service.healthRun());
     }
 
     @GetMapping("/health/history")
     public Result<Map<String, Object>> healthHistory(
             @RequestParam(required = false) String model,
-            @RequestParam(required = false, defaultValue = "30") String days)
-            throws SQLException {
+            @RequestParam(required = false, defaultValue = "30") String days) {
         Integer parsed;
         try {
             parsed = Integer.parseInt(days.trim());
@@ -61,14 +59,13 @@ public class GovernanceController {
 
     @GetMapping("/owners")
     public Result<Map<String, Object>> listOwners(
-            @RequestParam(required = false, defaultValue = "true") String reconcile)
-            throws SQLException {
+            @RequestParam(required = false, defaultValue = "true") String reconcile) {
         return Result.ok(service.listOwners(!"false".equalsIgnoreCase(reconcile)));
     }
 
     @PutMapping("/owners")
     public Result<Map<String, Object>> saveOwner(
-            @RequestBody(required = false) OwnerSaveRequest req) throws SQLException {
+            @RequestBody(required = false) OwnerSaveRequest req) {
         return Result.ok(service.saveOwner(req == null
                 ? new OwnerSaveRequest(null, null, null, null, null, null, null, null, null)
                 : req));
@@ -76,8 +73,7 @@ public class GovernanceController {
 
     @DeleteMapping("/owners/{model}/{metric}")
     public Result<Map<String, Object>> deleteOwner(@PathVariable String model,
-                                                   @PathVariable String metric)
-            throws SQLException {
+                                                   @PathVariable String metric) {
         return Result.ok(service.deleteOwner(model, metric));
     }
 
@@ -85,13 +81,13 @@ public class GovernanceController {
 
     @GetMapping("/comments")
     public Result<Map<String, Object>> listComments(
-            @RequestParam(required = false) String subject) throws SQLException {
+            @RequestParam(required = false) String subject) {
         return Result.ok(service.listComments(subject));
     }
 
     @PostMapping("/comments")
     public ResponseEntity<Result<Map<String, Object>>> addComment(
-            @RequestBody(required = false) CommentCreateRequest req) throws SQLException {
+            @RequestBody(required = false) CommentCreateRequest req) {
         var body = req == null ? new CommentCreateRequest(null, null, null) : req;
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(Result.created(service.addComment(body)));
@@ -99,7 +95,7 @@ public class GovernanceController {
 
     @GetMapping("/comments/for-model")
     public Result<Map<String, Object>> commentsForModel(
-            @RequestParam(required = false) String model) throws SQLException {
+            @RequestParam(required = false) String model) {
         return Result.ok(service.commentsForModel(model));
     }
 }

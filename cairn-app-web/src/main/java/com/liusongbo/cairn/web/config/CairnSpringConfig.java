@@ -17,6 +17,7 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
+import org.mybatis.spring.annotation.MapperScan;
 
 /**
  * 查询服务的 Spring 配置。
@@ -39,9 +40,11 @@ import org.springframework.context.annotation.Import;
 @Configuration(proxyBeanMethods = false)
 @EnableAutoConfiguration
 @EnableConfigurationProperties(CairnProperties.class)
+// 只扫 mapper 子包：扫到 service 接口会被 MyBatis 误注册成 Mapper
+@MapperScan({"com.liusongbo.cairn.web.mapper"})
 // **只扫查询端点**与全局异常处理。配置台的控制器/服务由 AdminSpringConfig 扫描，
 // 统一应用（CairnApplication）会同时导入两者；文件模式只需要本类。
-@Import(GlobalExceptionHandler.class)
+@Import({GlobalExceptionHandler.class, CairnAuditConfig.class})
 @ComponentScan(basePackageClasses = CairnQueryController.class,
         useDefaultFilters = false,
         includeFilters = @ComponentScan.Filter(
@@ -98,15 +101,4 @@ public class CairnSpringConfig {
         return Ontology.empty();
     }
 
-    /**
-     * 默认审计：写日志。
-     *
-     * <p>不写库不是偷懒 —— 没配审计库时写库必然失败，而审计失败
-     * 不该让查询失败（ADR-0009）。写日志至少留下了痕迹。
-     */
-    @Bean
-    @ConditionalOnMissingBean
-    public AuditSink auditSink() {
-        return AuditSink.stderr();
-    }
 }

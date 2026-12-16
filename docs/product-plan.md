@@ -66,7 +66,7 @@ Policies.denyAll()   // 全拒绝
 
 #### 🔴 P0：没有审计查看界面
 
-审计表在写（`JdbcAuditSink`），也在被影响面分析读（`AuditSamples`），
+审计表在写（`MybatisAuditSink`），也在被影响面分析读（`AuditSamples`），
 但**没有给用户的查询界面**。
 
 企业买数据产品的第一个问题通常是「谁查了什么」。现在这个答案只能

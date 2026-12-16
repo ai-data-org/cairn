@@ -7,5 +7,11 @@ public record DataSourceCreateRequest(
         String dialect,
         String username,
         String description,
+        String password,
+        Integer poolMaxSize,
+        Integer poolMinIdle,
+        Long poolConnectionTimeoutMs,
+        Long poolIdleTimeoutMs,
+        Long poolMaxLifetimeMs,
         String by) {
 }

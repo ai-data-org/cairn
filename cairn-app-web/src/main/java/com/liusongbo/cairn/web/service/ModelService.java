@@ -19,8 +19,9 @@ import com.liusongbo.cairn.web.config.AuditSamples;
 import com.liusongbo.cairn.web.config.ClosureTableCheck;
 import com.liusongbo.cairn.web.config.ConceptEditor;
 import com.liusongbo.cairn.web.config.ImpactAnalysis;
-import com.liusongbo.cairn.web.config.ModelStore;
-import com.liusongbo.cairn.web.config.ModelVersion;
+import com.liusongbo.cairn.web.config.CairnModelRepository;
+import com.liusongbo.cairn.web.config.ModelDocuments;
+import com.liusongbo.cairn.web.entity.CairnModelVersion;
 import com.liusongbo.cairn.web.config.TableExistenceCheck;
 import com.liusongbo.cairn.web.dto.CreateModelResponse;
 import com.liusongbo.cairn.web.dto.DeleteModelResponse;
@@ -40,7 +41,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -57,14 +57,14 @@ public class ModelService {
 
     private static final Logger log = LoggerFactory.getLogger(ModelService.class);
 
-    private final ModelStore store;
+    private final CairnModelRepository store;
     private final OntologyRuntime ontologyRuntime;
     private final PublishedModels publishedModels;
     private final BusinessDataSource businessDataSource;
     private final AuditSamples auditSamples;
     private final String defaultDialect;
 
-    public ModelService(ModelStore store, OntologyRuntime ontologyRuntime,
+    public ModelService(CairnModelRepository store, OntologyRuntime ontologyRuntime,
                         PublishedModels publishedModels, BusinessDataSource businessDataSource,
                         AuditSamples auditSamples,
                         @org.springframework.beans.factory.annotation.Value(
@@ -86,7 +86,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public ModelListResponse listModels(String q, String status, Integer pageParam, Integer sizeParam)
-            throws SQLException {
+            {
         var stats = store.statsByModelId();
         var all = store.listModels();
 
@@ -94,7 +94,7 @@ public class ModelService {
         int totalUnpublished = 0;
         int totalPending = 0;
         for (var m : all) {
-            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
             boolean pub = store.published(m.id()).isPresent();
             if (pub) {
                 totalPublished++;
@@ -106,9 +106,9 @@ public class ModelService {
             }
         }
 
-        var filtered = new ArrayList<ModelStore.ModelSummary>();
+        var filtered = new ArrayList<CairnModelRepository.ModelSummary>();
         for (var m : all) {
-            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
             boolean pub = store.published(m.id()).isPresent();
             if (q != null && !q.isBlank()) {
                 String k = q.trim().toLowerCase(Locale.ROOT);
@@ -135,7 +135,7 @@ public class ModelService {
 
         int page = pageParam == null ? 0 : pageParam;
         int size = sizeParam == null ? 0 : sizeParam;
-        List<ModelStore.ModelSummary> shown = filtered;
+        List<CairnModelRepository.ModelSummary> shown = filtered;
         Integer respPage = null;
         Integer respSize = null;
         if (page > 0 && size > 0) {
@@ -149,15 +149,15 @@ public class ModelService {
         List<ModelSummaryView> views = new ArrayList<>();
         for (var m : shown) {
             var pub = store.published(m.id());
-            var st = stats.getOrDefault(m.id(), ModelStore.ModelStats.empty());
+            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
             views.add(new ModelSummaryView(
                     m.id(), m.name(), m.description(),
                     pub.isPresent(),
-                    pub.map(ModelVersion::versionNo).orElse(null),
-                    pub.map(ModelVersion::id).orElse(null),
+                    pub.map(CairnModelVersion::getVersionNo).orElse(null),
+                    pub.map(CairnModelVersion::getId).orElse(null),
                     st.versionCount(), st.draftCount(),
                     st.lastPublishedAt() == null
-                            ? null : st.lastPublishedAt().toInstant().toString(),
+                            ? null : st.lastPublishedAt().toString(),
                     st.lastUpdatedBy()));
         }
         return new ModelListResponse(
@@ -166,7 +166,7 @@ public class ModelService {
     }
 
     public CreateModelResponse createModel(String name, String description, String by)
-            throws SQLException {
+            {
         AdminSupport.requireText(name, "name");
         AdminSupport.requireText(description, "description");
         long id = store.createModel(name, description);
@@ -182,16 +182,16 @@ public class ModelService {
                 + "    fields:\n"
                 + "      - name: id\n"
                 + "        expression: {sql: id}\n";
-        long draftId = store.createDraft(id, initial, actor).id();
+        long draftId = store.createDraft(id, initial, actor).getId();
         return new CreateModelResponse(id, name, draftId);
     }
 
-    public DeleteModelResponse deleteModel(String name) throws SQLException {
+    public DeleteModelResponse deleteModel(String name) {
         var model = store.findModelByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + name));
         boolean published = store.published(model.id()).isPresent();
         try {
-            store.delete(model.id());
+            store.deleteModel(model.id());
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(409, "cannot_delete", e.getMessage());
         }
@@ -207,20 +207,20 @@ public class ModelService {
     // 版本
     // ────────────────────────────────────────────────────────
 
-    public VersionListResponse listVersions(String modelName) throws SQLException {
+    public VersionListResponse listVersions(String modelName) {
         var model = store.findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         List<VersionSummary> out = new ArrayList<>();
         for (var v : store.listVersions(model.id())) {
             out.add(new VersionSummary(
-                    v.id(), v.versionNo(), v.status().name(), v.rev(),
-                    v.createdBy(), v.updatedBy()));
+                    v.getId(), v.getVersionNo(), v.getStatus().name(), v.getRev(),
+                    v.getCreatedBy(), v.getUpdatedBy()));
         }
         return new VersionListResponse(model.id(), model.name(), out);
     }
 
     public ModelVersionView createDraft(String modelName, String doc, String by)
-            throws SQLException {
+            {
         var model = store.findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         AdminSupport.requireText(doc, "doc");
@@ -228,13 +228,13 @@ public class ModelService {
         return versionView(v);
     }
 
-    public ModelVersionView getVersion(long id) throws SQLException {
+    public ModelVersionView getVersion(long id) {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         return versionView(v);
     }
 
-    public ModelVersionView updateDraft(long id, UpdateDraftRequest req) throws SQLException {
+    public ModelVersionView updateDraft(long id, UpdateDraftRequest req) {
         String doc = AdminSupport.requireText(req.doc(), "doc");
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
         var v = store.updateDraft(id, doc, rev,
@@ -242,18 +242,18 @@ public class ModelService {
         return versionView(v);
     }
 
-    private static ModelVersionView versionView(ModelVersion v) {
-        return new ModelVersionView(v.id(), v.modelId(), v.versionNo(),
-                v.status().name(), v.rev(), v.createdBy(), v.updatedBy(), v.doc());
+    private static ModelVersionView versionView(CairnModelVersion v) {
+        return new ModelVersionView(v.getId(), v.getModelId(), v.getVersionNo(),
+                v.getStatus().name(), v.getRev(), v.getCreatedBy(), v.getUpdatedBy(), v.getDoc());
     }
 
-    public Map<String, Object> publish(long id, PublishRequest req) throws SQLException {
+    public Map<String, Object> publish(long id, PublishRequest req) {
         String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
         String note = req == null ? null : req.note();
 
         var version = store.byId(id).orElseThrow(() ->
                 new IllegalArgumentException("版本不存在：" + id));
-        var model = ModelStore.validate(version.doc());
+        var model = ModelDocuments.validate(version.getDoc());
 
         var dangling = !ontologyRuntime.conceptCheckEnabled()
                 ? List.<ConceptReferences.Reference>of()
@@ -358,12 +358,12 @@ public class ModelService {
     // 体检 / 预览 / 影响面 / 血缘
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> lint(long id) throws SQLException {
+    public Map<String, Object> lint(long id) {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
         try {
-            var model = ModelStore.validate(v.doc());
+            var model = ModelDocuments.validate(v.getDoc());
             var findings = publishedModels.lintOf(model);
             out.put("ok", findings.isEmpty());
             List<Map<String, Object>> arr = new ArrayList<>();
@@ -382,7 +382,7 @@ public class ModelService {
         return out;
     }
 
-    public Map<String, Object> preview(long id, PreviewRequest req) throws SQLException {
+    public Map<String, Object> preview(long id, PreviewRequest req) {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         List<String> metrics = req.metrics() == null ? List.of() : req.metrics();
@@ -391,7 +391,7 @@ public class ModelService {
 
         Map<String, Object> out = new LinkedHashMap<>();
         try {
-            var model = ModelStore.validate(v.doc());
+            var model = ModelDocuments.validate(v.getDoc());
             var query = new MetricQuery(metrics, groupBy, List.of(),
                     TimeGrain.DAY, null);
             var result = Cairn.compile(model, query, SqlDialect.of(dialect),
@@ -419,7 +419,7 @@ public class ModelService {
     }
 
     public Map<String, Object> impact(long id, Integer daysParam, Integer limitParam)
-            throws SQLException {
+            {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
@@ -443,9 +443,9 @@ public class ModelService {
                 return out;
             }
 
-            var newModel = ModelStore.validate(v.doc());
-            SemanticModel oldModel = store.published(v.modelId())
-                    .map(pub -> ModelStore.validate(pub.doc()))
+            var newModel = ModelDocuments.validate(v.getDoc());
+            SemanticModel oldModel = store.published(v.getModelId())
+                    .map(pub -> ModelDocuments.validate(pub.getDoc()))
                     .orElse(null);
 
             var report = ImpactAnalysis.analyze(
@@ -484,7 +484,7 @@ public class ModelService {
         } catch (IllegalArgumentException e) {
             out.put("available", false);
             out.put("reason", "模型无法加载：" + e.getMessage());
-        } catch (SQLException e) {
+        } catch (RuntimeException e) {
             out.put("available", false);
             out.put("reason", "读取审计失败：" + e.getMessage());
         }
@@ -492,12 +492,12 @@ public class ModelService {
     }
 
     public Map<String, Object> lineage(long id, String oneMetric, String oneField)
-            throws SQLException {
+            {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         SemanticModel model;
         try {
-            model = ModelStore.validate(v.doc());
+            model = ModelDocuments.validate(v.getDoc());
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(400, "bad_doc",
                     "这份文档解析不了，算不出血缘：" + e.getMessage());
@@ -505,7 +505,7 @@ public class ModelService {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("model", model.name());
-        out.put("versionStatus", v.status().name());
+        out.put("versionStatus", v.getStatus().name());
 
         if (oneMetric != null && !oneMetric.isBlank()) {
             Lineage.Trace t;
@@ -589,7 +589,7 @@ public class ModelService {
         graph.put("edges", edges);
         out.put("graph", graph);
 
-        if (v.status() == ModelVersion.Status.PUBLISHED) {
+        if (v.getStatus() == CairnModelVersion.Status.PUBLISHED) {
             try {
                 var all = publishedModels.all();
                 var report = CrossModelLineage.analyze(all);
@@ -602,7 +602,7 @@ public class ModelService {
                     }
                 }
                 out.put("externalLinks", outside);
-            } catch (SQLException e) {
+            } catch (RuntimeException e) {
                 out.put("externalLinksError",
                         "跨模型血缘暂时算不出来：" + e.getMessage());
             }
@@ -657,7 +657,7 @@ public class ModelService {
         return o;
     }
 
-    public Map<String, Object> crossModelLineage() throws SQLException {
+    public Map<String, Object> crossModelLineage() {
         var models = publishedModels.all();
         var report = CrossModelLineage.analyze(models);
 
@@ -713,16 +713,16 @@ public class ModelService {
     // 模型表单（结构化读写）
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> modelStructureGet(long id) throws SQLException {
+    public Map<String, Object> modelStructureGet(long id) {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out;
         try {
-            var tree = ModelDocumentTree.parse(v.doc());
+            var tree = ModelDocumentTree.parse(v.getDoc());
             var view = ModelDocumentTree.view(tree);
             out = modelViewBody(view);
-            out.put("rev", v.rev());
-            out.put("status", v.status().name());
+            out.put("rev", v.getRev());
+            out.put("status", v.getStatus().name());
             out.put("unsupported", collectUnsupportedModelKeys(tree));
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(400, "bad_doc",
@@ -733,27 +733,27 @@ public class ModelService {
     }
 
     public Map<String, Object> modelStructurePost(long id, ModelStructureRequest req)
-            throws SQLException {
+            {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
-        if (v.status() != ModelVersion.Status.DRAFT) {
+        if (v.getStatus() != CairnModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "not_draft",
                     "已发布的版本不可修改 —— 请新建一个草稿。");
         }
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
-        if (rev != v.rev()) {
+        if (rev != v.getRev()) {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("expectedRev", rev);
-            details.put("actualRev", v.rev());
+            details.put("actualRev", v.getRev());
             throw new RequestValidationException(409, "conflict",
-                    "版本已被他人修改（期望 rev=" + rev + "，实际 rev=" + v.rev()
+                    "版本已被他人修改（期望 rev=" + rev + "，实际 rev=" + v.getRev()
                             + "）。请刷新后重试。", details);
         }
 
         var view = parseModelView(req);
         String newDoc;
         try {
-            var tree = ModelDocumentTree.parse(v.doc());
+            var tree = ModelDocumentTree.parse(v.getDoc());
             newDoc = ModelDocumentTree.write(ModelDocumentTree.replace(tree, view));
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(400, "bad_structure", e.getMessage());
@@ -761,14 +761,14 @@ public class ModelService {
 
         String problem = null;
         try {
-            ModelStore.validate(newDoc);
+            ModelDocuments.validate(newDoc);
         } catch (IllegalArgumentException e) {
             problem = e.getMessage();
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("doc", newDoc);
-        out.put("rev", v.rev());
+        out.put("rev", v.getRev());
         if (problem == null) {
             out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
         } else {
@@ -922,12 +922,12 @@ public class ModelService {
     // 概念归属编辑
     // ────────────────────────────────────────────────────────
 
-    public Map<String, Object> editConcepts(long id, EditConceptsRequest req) throws SQLException {
+    public Map<String, Object> editConcepts(long id, EditConceptsRequest req) {
         var v = store.byId(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
-        if (v.status() != ModelVersion.Status.DRAFT) {
+        if (v.getStatus() != CairnModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "invalid_state",
-                    "只有草稿能改概念归属。这个版本是 " + v.status());
+                    "只有草稿能改概念归属。这个版本是 " + v.getStatus());
         }
         if (req.changes() == null || req.changes().isEmpty()) {
             throw new RequestValidationException(400, "bad_request", "changes 不能为空");
@@ -943,13 +943,13 @@ public class ModelService {
 
         String updated;
         try {
-            updated = ConceptEditor.apply(v.doc(), changes);
+            updated = ConceptEditor.apply(v.getDoc(), changes);
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(400, "bad_request", e.getMessage());
         }
 
         try {
-            ModelStore.validate(updated);
+            ModelDocuments.validate(updated);
         } catch (IllegalArgumentException e) {
             log.error("概念编辑产出了不可解析的文档 version={}", id, e);
             throw new RequestValidationException(500, "internal",
@@ -958,7 +958,7 @@ public class ModelService {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("doc", updated);
-        out.put("rev", v.rev());
+        out.put("rev", v.getRev());
         out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
         return out;
     }
