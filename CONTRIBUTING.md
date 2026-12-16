@@ -28,12 +28,16 @@ CI 里起 MySQL 与 PostgreSQL 的 service container，并且**检查它们没�
 
 ADR-0001 承诺「证明不了就不给数字」。这个承诺只靠测试守护 ——
 一旦某次重构让一个拒绝悄悄变成「返回数字」，CI 必须立刻红。
-参考 `cairn-common-spec/src/test/java/com/cairn/spec/plan/PathCardinalityTest.java`。
+参考 `cairn-common-spec/src/test/java/com/liusongbo/cairn/spec/plan/PathCardinalityTest.java`。
 
 ## 代码风格
 
 - 类与方法上的注释解释**为什么**，不解释做了什么
 - 值类型用 `record`，不可变
 - 包结构：`ossie`（外部格式映射）/ `model`（内部语义）/ `ir`（查询中间表示）
-  / `plan`（规划与判定）/ `emit`（方言渲染）
+  / `plan`（规划与判定）/ `emit`（方言渲染）；根包统一为
+  `com.liusongbo.cairn.<module>`
+- Web 层是单一 Spring MVC 应用（`CairnApplication`）：控制器在 `web.controller`，
+  业务在 `web.service`，请求体是 `web.dto` 下的强类型 record，响应统一走
+  `Result<T>` 封套；全栈用 Jackson 3（`tools.jackson`）
 - 错误信息写给使用者看，不是写给编译器看

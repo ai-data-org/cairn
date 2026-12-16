@@ -249,15 +249,6 @@ public final class MetricOwnerStore {
         }
     }
 
-    /** 按模型汇总。健康度与列表页用它，避免 N 次单查。 */
-    public Map<String, List<Entry>> byModel() throws SQLException {
-        Map<String, List<Entry>> out = new LinkedHashMap<>();
-        for (Entry e : list()) {
-            out.computeIfAbsent(e.modelName(), k -> new ArrayList<>()).add(e);
-        }
-        return out;
-    }
-
     // ── 内部 ──
 
     private static Entry read(ResultSet rs) throws SQLException {

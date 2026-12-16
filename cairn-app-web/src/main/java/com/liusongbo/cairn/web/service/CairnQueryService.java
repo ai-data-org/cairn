@@ -88,11 +88,6 @@ public class CairnQueryService {
         return defaultDialect;
     }
 
-    /** 没配数据源时 {@code /query} 返回 503 —— 只能编译不能执行。 */
-    public boolean canExecute() {
-        return runner != null;
-    }
-
     /**
      * 一次编译或执行的结果。
      *

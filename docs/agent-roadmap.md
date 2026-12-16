@@ -42,15 +42,18 @@ L1  基础语义接口        ← 已完成（M5）
 
 ## L1：基础语义接口 —— 已完成
 
-现状（`cairn-app-mcp`，5 个工具）：
+现状（`cairn-app-mcp`，8 个工具）：
 
 | 工具 | 作用 |
 |---|---|
 | `list_metrics` | 有哪些指标 |
 | `describe_metric` | 单指标全貌 + 安全/不安全维度 |
 | `get_dimensions` | **只返回能编译通过的维度**（逐个真编译） |
-| `query_metrics` | 执行，拒绝时给可行动原因 |
+| `query_metrics` | 执行，拒绝时给可行动原因，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么被拒 |
+| `lineage` | 指标读了哪些物理表 / dataset / 字段 |
+| `field_impact` | 改一个字段会影响哪些指标与关系 |
+| `join_paths` | 两表之间的所有 join 路径及每步基数 |
 
 **这一层的设计已经是对的**，不需要返工。它的核心价值在
 `get_dimensions`：把不确定性挡在 agent 决策之前（ADR-0016）。

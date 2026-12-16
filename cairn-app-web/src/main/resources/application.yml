@@ -1,0 +1,65 @@
+# Cairn 运行时配置。
+#
+# 优先级（高 → 低）：
+#   1. 命令行参数（--server.port=...）
+#   2. 环境变量（Spring Boot 宽松绑定，见下方注释里的等价环境变量）
+#   3. 外部 application.yml（./config/、./）
+#   4. 本文件（classpath:/application.yml）
+#
+# 密码不落库、也不建议写进配置文件 —— 用环境变量注入：
+#   CAIRN_JDBC_PASSWORD / CAIRN_STORE_JDBC_PASSWORD / CAIRN_AUDIT_JDBC_PASSWORD
+# 数据源注册表（配置台）里的密码仍只从环境变量 CAIRN_DS_<NAME>_PASSWORD 读取。
+
+spring:
+  application:
+    name: cairn
+  main:
+    banner-mode: off
+
+server:
+  port: 8080
+
+cairn:
+  # ── 业务库（/query 执行用）──
+  # 等价环境变量：CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
+  jdbc:
+    url: ""
+    user: ""
+    password: ""
+    # 留空则按 JDBC URL 推断（mysql / postgresql / doris）；推断不出来时启动报错
+    dialect: ""
+
+  # ── 业务库连接池 ──
+  # 等价环境变量：CAIRN_POOL_SIZE / CAIRN_POOL_MIN_IDLE / CAIRN_POOL_CONNECTION_TIMEOUT_MS 等
+  pool:
+    size: 10
+    min-idle: 2
+    connection-timeout-ms: 10000
+    idle-timeout-ms: 600000
+    max-lifetime-ms: 1800000
+
+  # ── 配置库（--store 模式，模型、本体、策略、数据源注册表）──
+  # 等价环境变量：CAIRN_STORE_JDBC_URL / CAIRN_STORE_JDBC_USER / CAIRN_STORE_JDBC_PASSWORD
+  store:
+    jdbc:
+      url: ""
+      user: ""
+      password: ""
+
+  # ── 审计库（不要与业务库同一个；见 ADR-0009）──
+  # 等价环境变量：CAIRN_AUDIT_JDBC_URL / CAIRN_AUDIT_JDBC_USER / CAIRN_AUDIT_JDBC_PASSWORD /
+  #               CAIRN_AUDIT_SENSITIVE_FIELDS / CAIRN_AUDIT_CONNECTION_TIMEOUT_MS
+  audit:
+    jdbc:
+      url: ""
+      user: ""
+      password: ""
+    # 逗号分隔；这些字段的筛选值在审计里脱敏
+    sensitive-fields: ""
+    connection-timeout-ms: 5000
+    pool-size: 4
+
+  # ── 本体文件（配置库里没有已发布本体时使用；见 ADR-0014）──
+  # 等价环境变量：CAIRN_ONTOLOGY_FILE
+  ontology:
+    file: ""

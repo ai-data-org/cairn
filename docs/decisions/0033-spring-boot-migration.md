@@ -139,3 +139,25 @@ Boot 4 的 web 层用 Jackson 3（`tools.jackson`），Cairn 的代码用 Jackso
   不再使用 Jackson 2 的 `ObjectMapper`；注解仍来自 `com.fasterxml.jackson.annotation`
 - MCP SDK 0.17.2 通过 `CairnMcpJson` 接入 Jackson 3（`mcp-json-jackson3` + networknt 适配器）
 - 基础包名按模块统一为 `com.liusongbo.cairn.<module>`（`spec` / `ontology` / `exec` / `web` / `mcp`）
+- **单一应用、单一端口**（2026-12-16）：`CairnApplication.start(Config)` 是唯一启动入口，
+  查询端点与配置台共用一个 Spring 上下文、一个内嵌 Tomcat、一个端口（默认 8080）；
+  文件模式（`serve model.yaml`）不装配配置台，配置库模式（`serve --store`）才装配
+  （`cairn.admin.enabled=true` 条件导入 `AdminSpringConfig` + `AdminBeans`）
+- **去掉共享上下文对象 `AdminContext`**：原先由它持有的状态拆成标准 Spring bean ——
+  `OntologyRuntime`、`PolicyRuntime`、`PublishedModels`、`BusinessDataSource`、
+  `MetaService`，以及注入到服务里的 `AuditReadConnection`；服务与控制器只通过构造器注入
+  依赖，不再读取静态共享对象
+- `CairnServer` / `AdminServer` 兼容入口已删除；`/api/v1/try` 直接调用 `CairnQueryService`
+  （不再回环 HTTP）；`/models` 在配置库模式返回已发布模型名
+- 端口配置统一到单端口：`Dockerfile`、`docker-compose.yml`、`vite.config.ts` proxy、
+  `README.md`、`docs/sop.md`、`examples/retail/README.md` 同步去掉 `--console-port` 与 8081
+- **配置迁到 `application.yml`**（2026-12-16）：删除 `RuntimeConfig` 及散落的
+  `System.getenv` 读取；新增 `cairn-app-web/src/main/resources/application.yml` 的
+  `cairn.*` 配置项与 `CairnProperties`（`@ConfigurationProperties` 嵌套 record）。
+  `CairnConfig` 在容器启动前用 Spring Boot 的 `ConfigDataEnvironmentPostProcessor` +
+  `Binder` 加载同一份配置，供 `Main`（web / mcp）造连接池与配置库；环境变量仍通过
+  宽松绑定覆盖 yml（`CAIRN_JDBC_URL` → `cairn.jdbc.url`），既有部署方式不变
+- **审计查询 DTO 化**（2026-12-16）：`GET /api/v1/audit` 返回强类型
+  `AuditPageResponse` / `AuditEntryView` / `AuditStatsView` / `AuditCountView`，
+  `AuditQuery` 与 `AuditSamples` 改为 Spring bean（`AdminBeans`），不再由服务里
+  `new` 出来；`AuditSamples.availableCount` 等未使用方法已删除

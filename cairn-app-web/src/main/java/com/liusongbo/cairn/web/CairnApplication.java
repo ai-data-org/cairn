@@ -72,6 +72,18 @@ public class CairnApplication {
                         "cairn.concept-check-enabled=" + cfg.conceptCheckEnabled,
                         "cairn.policy-enforced=" + cfg.policyEnforced)
                 .initializers(c -> {
+                    // 显式启动参数（端口、方言、开关）优先级最高：
+                    // application.yml 与外部配置里即使写了同名项，也以调用方传入为准。
+                    var startup = new java.util.LinkedHashMap<String, Object>();
+                    startup.put("server.port", cfg.port);
+                    startup.put("cairn.default-dialect", cfg.queryDialect.name());
+                    startup.put("cairn.admin-dialect", cfg.adminDialect);
+                    startup.put("cairn.admin.enabled", cfg.store != null);
+                    startup.put("cairn.concept-check-enabled", cfg.conceptCheckEnabled);
+                    startup.put("cairn.policy-enforced", cfg.policyEnforced);
+                    c.getEnvironment().getPropertySources().addFirst(
+                            new org.springframework.core.env.MapPropertySource(
+                                    "cairnStartupProperties", startup));
                     var bf = c.getBeanFactory();
                     if (cfg.store != null) {
                         bf.registerSingleton("cairnModelStore", cfg.store);

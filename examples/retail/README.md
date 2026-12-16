@@ -113,8 +113,9 @@ returns     3 条
 
 - **数据集**：customers / products / orders / order_items / returns 五张卡片
 - 点任意一张的「字段 N」可以展开，看到字段表格
-- **概念** 列是只读的（灰色的「华东」「Category」）—— 改概念归属走单独的入口
 - **关系** 表格能看到 `MANY_TO_ONE` 基数
+- 页面下方的 **「概念归属」** 列出每个字段当前挂的概念（`customers.region → 华东大区`、
+  `products.category → Category`），草稿里可直接改下拉；改完记得点「保存」
 
 试着改一个字段的说明、点「写回编辑器」，再点「保存」。
 **注意**：表单写回会重排 YAML 格式并丢掉行间注释，但 `ai_context` 这些字段会原样保留。
@@ -370,6 +371,8 @@ AI 会调用 `get_dimensions` 拿到**安全的维度**（它看不到会 fan-ou
 - **日常改字段、加数据集** → 表单
 - **写注释、用表单没覆盖的字段** → YAML
 - 表单写回会重排格式并**丢掉行间注释**，需要保留注释就留在 YAML 模式
+- 概念归属既可以在模型页的「概念归属」面板改（只改草稿文本、需再点保存），
+  也可以直接在 YAML 里写 `nonportable_extensions: [{vendor_name: cairn, data: {concept: 华东大区}}]`
 
 ---
 

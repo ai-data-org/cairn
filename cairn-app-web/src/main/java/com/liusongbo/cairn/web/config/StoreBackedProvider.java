@@ -106,8 +106,4 @@ public final class StoreBackedProvider implements ModelProvider {
         return parses.get();
     }
 
-    /** 清缓存。发布后同实例内想立刻生效时用；多实例场景不必。 */
-    public void clearCache() {
-        cache.clear();
-    }
 }

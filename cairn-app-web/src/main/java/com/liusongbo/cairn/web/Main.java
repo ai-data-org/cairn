@@ -2,6 +2,8 @@ package com.liusongbo.cairn.web;
 
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.ossie.OssieLoader;
+import com.liusongbo.cairn.web.config.CairnConfig;
+import com.liusongbo.cairn.web.config.CairnProperties;
 
 import java.nio.file.Path;
 
@@ -26,10 +28,11 @@ public final class Main {
             usage();
             System.exit(64);
         }
+        CairnProperties props = CairnConfig.load();
         // `serve file.yaml` —— 文件模式（旧）
         // `serve --store`      —— 配置库模式（ADR-0010），带管理台
         if ("--store".equals(args[1])) {
-            runStoreMode(args);
+            runStoreMode(args, props);
             return;
         }
         var model = OssieLoader.load(Path.of(args[1]));
@@ -56,8 +59,8 @@ public final class Main {
         log.info("模型 {}（{} 张表 / {} 个指标）",
                 model.name(), model.datasets().size(), model.metrics().size());
 
-        serveWith(port, com.liusongbo.cairn.web.config.ModelProvider.of(model), open,
-                RuntimeConfig.ontologyFromFile());
+        serveWith(props, port, com.liusongbo.cairn.web.config.ModelProvider.of(model), open,
+                CairnConfig.activeOntologyFromFile(props).ontology(), null);
     }
 
     /**
@@ -89,40 +92,31 @@ public final class Main {
      *
      * <p>文件模式与配置库模式共用这一段 —— 区别只在模型从哪来。
      *
+     * @param props         运行时配置（application.yml + 环境变量）
      * @param modelProvider 模型来源
      * @param open          是否用全放行策略
+     * @param storeSources  注册表里的数据源。null 时用配置里的通配数据源
      */
-    private static CairnApplication.Running serveWith(int port,
-                                         com.liusongbo.cairn.web.config.ModelProvider modelProvider,
-                                         boolean open,
-                                         com.liusongbo.cairn.ontology.Ontology ontology)
-            throws Exception {
-        return serveWith(port, modelProvider, open, ontology, null);
-    }
-
-    /**
-     * @param storeSources 注册表里的数据源。null 时用环境变量里的通配数据源
-     */
-    private static CairnApplication.Running serveWith(int port,
+    private static CairnApplication.Running serveWith(CairnProperties props,
+                                         int port,
                                          com.liusongbo.cairn.web.config.ModelProvider modelProvider,
                                          boolean open,
                                          com.liusongbo.cairn.ontology.Ontology ontology,
                                          com.liusongbo.cairn.exec.DataSources storeSources)
             throws Exception {
-        // 数据源从环境变量读。**不要从命令行读密码** ——
+        // 数据源从配置/环境变量读。**不要从命令行读密码** ——
         // 命令行会进 shell 历史与进程列表。
-        //   CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
         com.liusongbo.cairn.exec.DataSources sources =
-                storeSources != null ? storeSources : dataSourcesFromEnv();
+                storeSources != null ? storeSources : props.dataSources();
         var runner = sources.isEmpty() ? null
                 : new com.liusongbo.cairn.exec.QueryRunner(sources);
         if (runner == null) {
-            log.warn("未配置数据源（CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
+            log.warn("未配置数据源（cairn.jdbc.url / CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
         }
 
-        var audit = auditFromEnv();
+        var audit = auditFromConfig(props);
         if (audit == null) {
-            log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
+            log.warn("未配置审计库（cairn.audit.jdbc.url / CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
         }
 
         var policy = open ? Policies.open() : Policies.denyAll();
@@ -139,14 +133,9 @@ public final class Main {
         var auditPool = audit instanceof ClosableAudit ca ? ca : null;
         java.lang.AutoCloseable allPools = combine(pool, auditPool);
 
-        // 默认方言：注册表里所有数据源方言一致时用它。
-        //
-        // 不能回落到环境变量推断 —— 注册表模式下 CAIRN_JDBC_URL 可能
-        // 根本没设，那会落到 PostgreSQL，于是 MySQL 数据源拿到的 SQL
-        // 全是双引号，执行时报语法错，而错误看起来像 SQL 生成器坏了。
         var dialect = storeSources != null
-                ? dialectOfSources(storeSources, datasourceDialect())
-                : datasourceDialect();
+                ? dialectOfSources(storeSources, props.jdbcDialect())
+                : props.jdbcDialect();
         var cfg = new CairnApplication.Config();
         cfg.port = port;
         cfg.modelProvider = modelProvider;
@@ -166,7 +155,7 @@ public final class Main {
      * <p>模型在发布前不能被查询 —— 这是 ADR-0010 的核心约束，
      * 也是这个模式下第一次启动会「什么都不能查」的原因。
      */
-    private static void runStoreMode(String[] args) throws Exception {
+    private static void runStoreMode(String[] args, CairnProperties props) throws Exception {
         int port = 8080;
         boolean open = false;
         for (int i = 2; i < args.length; i++) {
@@ -180,14 +169,14 @@ public final class Main {
             }
         }
 
-        String storeUrl = System.getenv("CAIRN_STORE_JDBC_URL");
-        if (storeUrl == null || storeUrl.isBlank()) {
-            log.error("--store 模式需要 CAIRN_STORE_JDBC_URL（配置库）");
+        if (!props.store().jdbc().configured()) {
+            log.error("--store 模式需要配置库（cairn.store.jdbc.url / CAIRN_STORE_JDBC_URL）");
             System.exit(64);
         }
-        var storeConn = java.sql.DriverManager.getConnection(storeUrl,
-                System.getenv().getOrDefault("CAIRN_STORE_JDBC_USER", ""),
-                System.getenv().getOrDefault("CAIRN_STORE_JDBC_PASSWORD", ""));
+        var storeConn = java.sql.DriverManager.getConnection(
+                props.store().jdbc().url(),
+                props.store().jdbc().user(),
+                props.store().jdbc().password());
 
         var store = new com.liusongbo.cairn.web.config.ModelStore(storeConn);
         store.ensureSchema();
@@ -200,12 +189,12 @@ public final class Main {
         // 与审计写入的池分开：影响面是低频的批量读，
         // 混进写入池会占用写路径的连接。
         java.sql.Connection auditReadConn = null;
-        String auditUrl = System.getenv("CAIRN_AUDIT_JDBC_URL");
-        if (auditUrl != null && !auditUrl.isBlank()) {
+        if (props.audit().jdbc().configured()) {
             try {
-                auditReadConn = java.sql.DriverManager.getConnection(auditUrl,
-                        System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_USER", ""),
-                        System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_PASSWORD", ""));
+                auditReadConn = java.sql.DriverManager.getConnection(
+                        props.audit().jdbc().url(),
+                        props.audit().jdbc().user(),
+                        props.audit().jdbc().password());
                 log.info("影响面分析可读审计库");
             } catch (java.sql.SQLException e) {
                 // 读不了不影响服务本身 —— 只是影响面显示「不可用」
@@ -216,7 +205,7 @@ public final class Main {
         // 生效本体优先从库里取（ADR-0014）；库里没有已发布版本时才用文件。
         // 带 enabled 标记：它决定「模型声明概念时要不要校验」。
         // 不能只看概念集是否为空 —— 空本体与从未配置在类型上无法区分。
-        var active = RuntimeConfig.activeOntology(store);
+        var active = CairnConfig.activeOntology(store, props);
         var ontology = active.ontology();
 
         // 数据源：注册表优先，环境变量兜底。
@@ -224,15 +213,15 @@ public final class Main {
         // 注册表里一个都没有时，回落到旧的单通配数据源 ——
         // 那是最早的部署方式，不能因为加了注册表就让老部署起不来。
         var storeSources = dataSourcesFromStore(store);
-        var sources = storeSources != null ? storeSources : dataSourcesFromEnv();
+        var sources = storeSources != null ? storeSources : props.dataSources();
         var runner = sources.isEmpty() ? null
                 : new com.liusongbo.cairn.exec.QueryRunner(sources);
         if (runner == null) {
-            log.warn("未配置数据源（CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
+            log.warn("未配置数据源（cairn.jdbc.url / CAIRN_JDBC_URL），/query 将返回 503，只能用 /compile。");
         }
-        var audit = auditFromEnv();
+        var audit = auditFromConfig(props);
         if (audit == null) {
-            log.warn("未配置审计库（CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
+            log.warn("未配置审计库（cairn.audit.jdbc.url / CAIRN_AUDIT_JDBC_URL），审计只写日志，无法查询。");
         }
         java.lang.AutoCloseable pool =
                 sources instanceof com.liusongbo.cairn.exec.HikariPooledDataSources p ? p : null;
@@ -241,8 +230,8 @@ public final class Main {
 
         // 默认方言：注册表里所有数据源方言一致时用它。
         var storeDialect = storeSources != null
-                ? dialectOfSources(storeSources, datasourceDialect())
-                : datasourceDialect();
+                ? dialectOfSources(storeSources, props.jdbcDialect())
+                : props.jdbcDialect();
 
         // 权限策略来自库（ADR-0007 默认拒绝）。
         //
@@ -269,7 +258,7 @@ public final class Main {
         // 阶段 4：查询与配置台是**同一个 Spring 应用、同一个上下文、同一个端口**。
         var cfg = CairnApplication.Config.ofStore(store, port);
         cfg.auditConn = auditReadConn;
-        cfg.adminDialect = dialect(storeSources).name();
+        cfg.adminDialect = dialect(props, storeSources).name();
         cfg.queryDialect = storeDialect;
         cfg.modelProvider = provider;
         cfg.policy = policy;
@@ -291,7 +280,7 @@ public final class Main {
             };
             cfg.businessDialect = name -> {
                 var c = storeSources.config(name);
-                return c == null ? datasourceDialect().name() : c.dialect().name();
+                return c == null ? props.jdbcDialect().name() : c.dialect().name();
             };
         }
         // 配置库模式下业务库来自数据源注册表，与 CAIRN_JDBC_URL 无关 ——
@@ -303,10 +292,11 @@ public final class Main {
 
     /** 配置台回放/预览用的方言名：与查询侧默认方言保持一致。 */
     private static com.liusongbo.cairn.spec.emit.SqlDialect dialect(
+            CairnProperties props,
             com.liusongbo.cairn.exec.DataSources storeSources) {
         return storeSources != null
-                ? dialectOfSources(storeSources, datasourceDialect())
-                : datasourceDialect();
+                ? dialectOfSources(storeSources, props.jdbcDialect())
+                : props.jdbcDialect();
     }
 
     /**
@@ -317,21 +307,19 @@ public final class Main {
      * 一个 SQL 注入或误操作就能同时改业务数据与审计痕迹。
      *
      * <pre>
-     *   CAIRN_AUDIT_JDBC_URL / CAIRN_AUDIT_JDBC_USER / CAIRN_AUDIT_JDBC_PASSWORD
-     *   CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card,email
+     *   cairn.audit.jdbc.url / cairn.audit.jdbc.user / cairn.audit.jdbc.password
+     *   cairn.audit.sensitive-fields=phone,id_card,email
      * </pre>
      */
-    private static com.liusongbo.cairn.web.audit.AuditSink auditFromEnv() {
-        String url = System.getenv("CAIRN_AUDIT_JDBC_URL");
-        if (url == null || url.isBlank()) {
+    private static com.liusongbo.cairn.web.audit.AuditSink auditFromConfig(CairnProperties props) {
+        var jdbc = props.audit().jdbc();
+        if (!jdbc.configured()) {
             return null;
         }
-        String user = System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_USER", "");
-        String pass = System.getenv().getOrDefault("CAIRN_AUDIT_JDBC_PASSWORD", "");
-        String sensitive = System.getenv().getOrDefault("CAIRN_AUDIT_SENSITIVE_FIELDS", "");
-        java.util.Set<String> fields = java.util.Arrays.stream(sensitive.split(","))
-                .map(String::trim).filter(s -> !s.isEmpty())
-                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        String url = jdbc.url();
+        String user = jdbc.user();
+        String pass = jdbc.password();
+        java.util.Set<String> fields = props.audit().sensitiveFieldSet();
 
         try {
             // **审计库也池化**。审计是同步写的（ADR-0009），
@@ -341,15 +329,16 @@ public final class Main {
             // 审计写入是短事务、低频（每请求一次），池不用大。
             // 但也不能是 1 —— 那样与单连接无异。
             var poolSettings = new com.liusongbo.cairn.exec.DataSourceConfig.PoolSettings(
-                    4, 1,
-                    envLong("CAIRN_AUDIT_CONNECTION_TIMEOUT_MS", 5_000),
+                    props.audit().poolSize(), 1,
+                    props.audit().connectionTimeoutMs(),
                     600_000, 1_800_000);
             var ds = com.liusongbo.cairn.exec.HikariPooledDataSources.pooled(
                     "cairn-audit", url, user, pass, poolSettings);
 
             var sink = new com.liusongbo.cairn.web.audit.JdbcAuditSink(ds, fields);
             sink.ensureTable();
-            log.info("审计库已连接（池 4），脱敏字段：{}", fields);
+            log.info("审计库已连接（池 {}），脱敏字段：{}",
+                    props.audit().poolSize(), fields);
             return new ClosableAudit(sink, ds);
         } catch (RuntimeException | java.sql.SQLException e) {
             // 审计库连不上时**不能静默降级成 stderr 就完事** ——
@@ -393,20 +382,6 @@ public final class Main {
         };
     }
 
-    private static long envLong(String key, long fallback) {
-        String v = System.getenv(key);
-        if (v == null || v.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Long.parseLong(v.trim());
-        } catch (NumberFormatException e) {
-            log.warn("环境变量 {} 不是数字，用默认值 {}", key, fallback);
-            return fallback;
-        }
-    }
-
-    /** 委托给 {@link RuntimeConfig}。 */
     /**
      * 注册表数据源的公共方言。
      *
@@ -434,17 +409,9 @@ public final class Main {
         return fallback;
     }
 
-    private static com.liusongbo.cairn.exec.DataSources dataSourcesFromEnv() {
-        return RuntimeConfig.dataSources();
-    }
-
-    static com.liusongbo.cairn.spec.emit.SqlDialect datasourceDialect() {
-        return RuntimeConfig.dialect();
-    }
-
-    /** 保留签名给测试用，实现委托给 {@link RuntimeConfig#resolveDialect}。 */
-    static RuntimeConfig.DialectResolution resolveDialect(String configured, String url) {
-        return RuntimeConfig.resolveDialect(configured, url);
+    /** 保留签名给测试用，实现委托给 {@link CairnProperties#resolveDialect}。 */
+    static CairnProperties.DialectResolution resolveDialect(String configured, String url) {
+        return CairnProperties.resolveDialect(configured, url);
     }
 
     private static void usage() {
@@ -456,20 +423,13 @@ public final class Main {
 
                   --open   全放行策略（仅本地开发）。不加则默认全拒。
 
-                环境变量:
-                  CAIRN_JDBC_URL / USER / PASSWORD / DIALECT
-                            业务库。配了才能用 /query
-                  CAIRN_AUDIT_JDBC_URL / USER / PASSWORD
-                            审计库（**不要与业务库同一个**）
-                  CAIRN_AUDIT_SENSITIVE_FIELDS
-                            逗号分隔。这些字段的筛选值在审计里脱敏
-
-                  CAIRN_POOL_SIZE=10                业务库连接池大小
-                  CAIRN_POOL_MIN_IDLE=2
-                  CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
-                  CAIRN_POOL_IDLE_TIMEOUT_MS=600000
-                  CAIRN_POOL_MAX_LIFETIME_MS=1800000
-                  CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000
+                配置:
+                  application.yml 的 cairn.* 与同名环境变量（环境变量优先）
+                  业务库 cairn.jdbc.*（环境变量 CAIRN_JDBC_URL / USER / PASSWORD / DIALECT）
+                  审计库 cairn.audit.*（环境变量 CAIRN_AUDIT_JDBC_URL / USER / PASSWORD
+                    / SENSITIVE_FIELDS / CONNECTION_TIMEOUT_MS）
+                  配置库 cairn.store.*（环境变量 CAIRN_STORE_JDBC_URL / USER / PASSWORD）
+                  业务库连接池 cairn.pool.*（环境变量 CAIRN_POOL_SIZE 等）
                 """);
     }
 }

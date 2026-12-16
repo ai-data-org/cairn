@@ -34,14 +34,12 @@ import com.liusongbo.cairn.web.dto.PreviewRequest;
 import com.liusongbo.cairn.web.dto.PublishRequest;
 import com.liusongbo.cairn.web.dto.UpdateDraftRequest;
 import com.liusongbo.cairn.web.dto.VersionListResponse;
-import com.liusongbo.cairn.web.config.AuditReadConnection;
 import com.liusongbo.cairn.web.dto.VersionSummary;
 import com.liusongbo.cairn.web.support.AdminSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -63,19 +61,19 @@ public class ModelService {
     private final OntologyRuntime ontologyRuntime;
     private final PublishedModels publishedModels;
     private final BusinessDataSource businessDataSource;
-    private final AuditReadConnection auditConn;
+    private final AuditSamples auditSamples;
     private final String defaultDialect;
 
     public ModelService(ModelStore store, OntologyRuntime ontologyRuntime,
                         PublishedModels publishedModels, BusinessDataSource businessDataSource,
-                        AuditReadConnection auditConn,
+                        AuditSamples auditSamples,
                         @org.springframework.beans.factory.annotation.Value(
                                 "${cairn.admin-dialect:postgresql}") String defaultDialect) {
         this.store = store;
         this.ontologyRuntime = ontologyRuntime;
         this.publishedModels = publishedModels;
         this.businessDataSource = businessDataSource;
-        this.auditConn = auditConn;
+        this.auditSamples = auditSamples;
         this.defaultDialect = defaultDialect;
     }
 
@@ -426,8 +424,7 @@ public class ModelService {
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
 
-        Connection auditConn = this.auditConn.connection();
-        if (auditConn == null) {
+        if (!auditSamples.configured()) {
             out.put("available", false);
             out.put("reason", "服务端没有接审计库，看不了历史查询。"
                     + "请联系运维开启审计后重试，或按「首次发布」处理这套模型。");
@@ -437,7 +434,7 @@ public class ModelService {
         int limit = limitParam == null ? 200 : limitParam;
 
         try {
-            var samples = new AuditSamples(auditConn).recent(days, limit);
+            var samples = auditSamples.recent(days, limit);
             if (samples.isEmpty()) {
                 out.put("available", true);
                 out.put("days", days);

@@ -228,26 +228,24 @@ public final class TableExistenceCheck {
     }
 
     /**
-     * 用环境变量里的业务库配置开一个**临时连接**做校验。
+     * 用配置里的业务库参数开一个**临时连接**做校验。
      *
      * <p>与查询服务的连接池分开：校验是低频的一次性动作，
      * 借用一个池连接会让发布流程依赖查询服务的生命周期。
      * 用完立刻关。
      *
-     * @return 连接；没配 {@code CAIRN_JDBC_URL} 时返回 null
+     * @return 连接；没配业务库（{@code cairn.jdbc.url}）时返回 null
      */
-    public static Connection openFromEnv() throws SQLException {
-        String url = System.getenv("CAIRN_JDBC_URL");
-        if (url == null || url.isBlank()) {
+    public static Connection open(CairnProperties.Jdbc jdbc) throws SQLException {
+        if (jdbc == null || !jdbc.configured()) {
             return null;
         }
+        String url = jdbc.url();
         // 加超时：校验不该因为库半死而把发布流程挂住
         String withTimeout = url + (url.contains("?") ? "&" : "?")
                 + "connectTimeout=" + (RuleDefaults.CONNECT_TIMEOUT_MS)
                 + "&socketTimeout=" + RuleDefaults.READ_TIMEOUT_MS;
-        return DriverManager.getConnection(withTimeout,
-                System.getenv().getOrDefault("CAIRN_JDBC_USER", ""),
-                System.getenv().getOrDefault("CAIRN_JDBC_PASSWORD", ""));
+        return DriverManager.getConnection(withTimeout, jdbc.user(), jdbc.password());
     }
 
     /** 超时常量。集中在这里，避免散落的魔法数字。 */

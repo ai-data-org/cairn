@@ -130,16 +130,18 @@ cairn/
 |------|------|
 | Java | 21 |
 | Spring Boot | 4.1.0（`spring-boot-starter-web`，MVC） |
-| Jackson | 2.21.4（跟随 Boot 管理） |
+| Jackson | 3.1.x（`tools.jackson`，跟随 Boot 管理；注解仍用 `com.fasterxml.jackson.annotation`） |
 | 测试 | JUnit 5 + AssertJ + JaCoCo |
 
-> 注意：Spring Boot 4 的 web 层用 Jackson 3（`tools.jackson`），而 Cairn 的
-> 代码用 Jackson 2。控制器因此返回**已序列化的字符串**而不是 `JsonNode` ——
-> 把 Jackson 2 的节点交给 Jackson 3 序列化，得到的是节点的类型元数据
-> （`{"containerNode":true,...}`），一个 200 响应而 body 完全不对。
+**单一 Spring 应用、单一端口**：`CairnApplication` 是唯一入口，查询端点
+（`/compile`、`/query`、`/health`、`/models`）与配置台（`/api/v1/**`、`/console/**`）
+在同一个 Spring 上下文里，默认都跑在 8080。文件模式下不装配配置台；
+`--store` 模式才装配。所有 `/api/v1/**` 都是真正的 `@RestController` +
+强类型 record DTO + `Result<T>` 封套；`ModelAdminServer` / `AdminServer` /
+`CairnServer` / `AdminContext` 等旧实现已全部删除。
 
-第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
-runtime、配置台与 MCP 已可用，本体只做子类型闭包。
+第一版覆盖全部五个模块，但**深度递进**：spec 的内核要能过正确性测试，
+web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 
 ---
 
@@ -188,13 +190,15 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 
 HTTP 服务。`/compile` 只生成 SQL，`/query` 连库执行并返回数据。
 
-数据源从环境变量读（**密码不要进命令行**）：
+运行时配置在 `cairn-app-web/src/main/resources/application.yml` 的 `cairn.*` 下
+（也可放外部 `application.yml` 或用环境变量覆盖；环境变量优先）。
+等价环境变量用法（**密码不要进命令行，也不建议写进配置文件**）：
 
 ```bash
-export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
-export CAIRN_JDBC_DIALECT=mysql      # mysql / postgresql / doris
-export CAIRN_JDBC_USER=root
-export CAIRN_JDBC_PASSWORD=...
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'   # cairn.jdbc.url
+export CAIRN_JDBC_DIALECT=mysql      # cairn.jdbc.dialect：mysql / postgresql / doris
+export CAIRN_JDBC_USER=root          # cairn.jdbc.user
+export CAIRN_JDBC_PASSWORD=...       # cairn.jdbc.password
 ./bin/cairn serve examples/minimal.yaml --port 8080 --open
 ```
 
@@ -204,9 +208,9 @@ export CAIRN_JDBC_PASSWORD=...
 连接用 HikariCP 池化。审计可选，配了就写库：
 
 ```bash
-export CAIRN_AUDIT_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_audit'  # 不要与业务库同一个
+export CAIRN_AUDIT_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_audit'  # cairn.audit.jdbc.url；不要与业务库同一个
 export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=...
-export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值在审计里脱敏
+export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # cairn.audit.sensitive-fields；这些字段的筛选值在审计里脱敏
 ```
 
 审计记录**查询意图与执行事实，不记录返回数据**（ADR-0009）。
@@ -226,15 +230,16 @@ POST /api/v1/versions/{id}/impact?days=7&limit=200
 export CAIRN_LOG_LEVEL=DEBUG   # 默认 INFO
 ```
 
-连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」：
+连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」
+（`application.yml` 里是 `cairn.pool.*` / `cairn.audit.connection-timeout-ms`，环境变量等价）：
 
 ```bash
-export CAIRN_POOL_SIZE=10                    # 业务库
-export CAIRN_POOL_MIN_IDLE=2
+export CAIRN_POOL_SIZE=10                    # cairn.pool.size（业务库）
+export CAIRN_POOL_MIN_IDLE=2                 # cairn.pool.min-idle
 export CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
 export CAIRN_POOL_IDLE_TIMEOUT_MS=600000
 export CAIRN_POOL_MAX_LIFETIME_MS=1800000
-export CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000  # 审计库（池 4）
+export CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000  # cairn.audit.connection-timeout-ms（审计库，池 4）
 ```
 
 本地开发用 `--open`，生产需自己实现策略：
@@ -269,7 +274,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [设计稿](docs/design.md) —— 完整架构与取舍
 - [与 Datus-agent 的对比](docs/datus-comparison.md) —— 同一条赛道，两种正确性立场
 - [Agent 路线](docs/agent-roadmap.md) —— 从「能对数字负责」到「agent 用得对」
-- [端点迁移计划](docs/plans/endpoint-to-spring-mvc.md) —— 分阶段把手写分派换成 Spring MVC 控制器
+- [端点迁移计划](docs/plans/endpoint-to-spring-mvc.md) —— 阶段 0–5 全部完成：手写分派 → Spring MVC 控制器 + 单应用单端口
 - [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
 - [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
 - [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
@@ -301,7 +306,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0026](docs/decisions/0026-datasource-registry.md) —— 数据源注册，密码不落库
 - [ADR 0027](docs/decisions/0027-scale-search-try-paging.md) —— 规模化：跨模型搜索、试查、服务端分页
 - [ADR 0028](docs/decisions/0028-governance-m8.md) —— 治理：确定性健康度、只在结论变化时通知、责任人、追加式评论
-- [ADR 0033](docs/decisions/0033-spring-boot-migration.md) —— 迁到 Spring Boot 4.1.0：模块三段式命名、配置台用适配器而非重写
+- [ADR 0033](docs/decisions/0033-spring-boot-migration.md) —— 迁到 Spring Boot 4.1.0：模块三段式命名、随后全量迁到 Spring MVC + Jackson 3、单一应用单端口
 - [ADR 0034](docs/decisions/0034-lineage-full-graph.md) —— 血缘画全模型：只画有血缘的字段、按数据集收起、收起后汇总成一条边
 
 ## 本体层
@@ -390,10 +395,10 @@ nonportable_extensions:
 模型可以存在库里，用 Web 界面编辑、体检、预览、发布：
 
 ```bash
-# 配置库（模型与版本）
+# 配置库（模型与版本）—— 等价于 application.yml 的 cairn.store.jdbc.*
 export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
 export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=...
-# 业务库（/query 执行）
+# 业务库（/query 执行）—— 等价于 application.yml 的 cairn.jdbc.*
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
 export CAIRN_JDBC_DIALECT=mysql
 
@@ -404,8 +409,10 @@ rm -rf ../cairn-app-web/src/main/resources/console
 mkdir -p ../cairn-app-web/src/main/resources/console
 cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
+# 按 JDBC URL 推断方言；MySQL / PostgreSQL / Doris 都支持
 ./bin/cairn serve --store --port 8080
 # 配置台 http://127.0.0.1:8080/console/models
+# 查询端点同端口：POST http://127.0.0.1:8080/query
 ```
 
 **关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
@@ -436,6 +443,7 @@ curl -s http://127.0.0.1:8080/api/v1/health
 | 试查 | 这么配能查出来吗、这个身份能看到什么 |
 | 权限策略 | 谁能查什么。默认拒绝，保存即生效，带**试算** |
 | 审计 | 谁在什么时候查了什么、结果如何 |
+| 治理 | 健康度、体检通知、指标责任人、协作评论 |
 | 数据源 | 连哪里。**密码不落库**，只从环境变量读 |
 
 从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
@@ -541,15 +549,18 @@ export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
 }
 ```
 
-五个工具：
+八个工具：
 
 | 工具 | 作用 | 与「只有 REST」的差异 |
 |---|---|---|
 | `list_metrics` | 列出指标 | 带所属表、可加性、是否无权限 |
 | `describe_metric` | 单个指标的完整说明 | 同时给出安全/不安全的维度与原因 |
 | `get_dimensions` | 某指标能安全组合的维度 | **只返回能编译通过的** —— 把不确定性挡在 agent 决策之前 |
-| `query_metrics` | 执行 | 拒绝时返回可重试的替代方案 |
+| `query_metrics` | 执行 | 拒绝时返回可重试的替代方案，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么拒绝 | Cairn 独有 |
+| `lineage` | 指标从哪里来 | 读哪些物理表、语义 dataset、字段 |
+| `field_impact` | 改一个字段会影响谁 | 受影响指标 + 字段用在哪些关系 |
+| `join_paths` | 两张表之间有哪些 join 路径 | 每条路径是否放大行数与安全证明 |
 
 `get_dimensions` 的「安全」是**逐个维度真编译一次**得出的，
 不是另写一套判定 —— 两条规则迟早会分歧，而分歧的表现是

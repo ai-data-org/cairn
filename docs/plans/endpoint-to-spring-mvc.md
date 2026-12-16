@@ -1,7 +1,7 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：已完成（阶段 0–5，含阶段 4 单应用单端口合并）
-- 日期：2026-12-14（阶段 0 于 2026-12-15 完成）
+- 状态：已完成（阶段 0–5，含阶段 4 单应用单端口合并；2026-12-16 移除 `AdminContext`）
+- 日期：2026-12-14（阶段 0 于 2026-12-15 完成，最终收尾于 2026-12-16）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
 ## 一、现状与差距
@@ -111,12 +111,18 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 - `CairnApplication` 是唯一 Spring 应用与启动入口（`start(Config)` 返回运行句柄）；
   `AdminServer` / `CairnServer` / `ModelAdminServer` / `AdminRequest` / `AdminResponse` /
   `AdminController` / `JsonResponse` 均已删除
-- 查询端 `CairnQueryController` 直接返回 Jackson 3 `JsonNode`，不再手工 `ObjectWriter`
+- 查询端 `CairnQueryController` 直接在响应体里返回 Jackson 3 `JsonNode`，由 Spring MVC 序列化
 - MCP 侧改用 `CairnMcpJson.mapper()`（Jackson 3，MCP SDK 0.17.2）
 - 前端 `cairn-console` 全程走 `/api/v1`，`npm run build` 通过
 - 测试：`AdminRouteContractTest`、`AdminApiTest`、`MetaConceptsApiTest`、
   `QueryHttpTest`、`WebFoundationTest`、`GlobalExceptionHandlerMvcTest` 全部迁到新路径/封套/`CairnApplication`
 - `mvn -o verify` BUILD SUCCESS
+- 2026-12-16 补充：彻底去掉共享状态对象 `AdminContext`，改为标准 Spring DI
+  （`OntologyRuntime` / `PolicyRuntime` / `PublishedModels` / `BusinessDataSource` /
+  `MetaService` / `AdminBeans` / `AuditReadConnection`）；`/api/v1/try` 直接调用
+  `CairnQueryService`（不再回环 HTTP）；`/models` 在配置库模式返回已发布模型名；
+  前端修复概念归属解析（支持 `data: {concept: 中文}` 写法）；真实 MySQL 环境
+  走完模型/本体/试查/策略/数据源/治理/审计全流程
 
 > 阶段 4 已完成：查询端点与配置台合并为单一 Spring 应用、单一端口（默认 8080），
 > 配置台仅在有配置库（`--store`）时装配；试查直接调用 `CairnQueryService`，不再回环 HTTP。
@@ -256,13 +262,18 @@ DTO 能解析且编译结果一致。
 同一上下文与同一端口（默认 8080）；`CairnServer` 与 `AdminServer` 兼容入口
 已删除，测试直接启动 `CairnApplication`。
 
-### 阶段 5：收尾
+### 阶段 5：收尾（已完成）
 
-- 删 `ModelAdminServer`（4005 行）与 `AdminRequest`/`AdminResponse`
-- 删双通道的老段
-- springdoc 上线：`/v3/api-docs` + `/swagger-ui`
-- 更新 `docs/local-dev.md`、`README.md`、`Dockerfile` 的端口与路径
-- 补 ADR-0034 记录最终契约
+- 删 `ModelAdminServer`（4005 行）与 `AdminRequest`/`AdminResponse` —— 已完成，
+  连同 `CairnServer` / `AdminServer` / `AdminContext` 一起删除
+- 删双通道的老段（`/admin/*`）—— 已完成
+- 更新 `docs/local-dev.md`、`README.md`、`docs/sop.md`、`Dockerfile`、
+  `docker-compose.yml`、`examples/retail/README.md` 的端口与路径 —— 已完成
+  （单端口 8080，前端 `vite.config.ts` proxy 同步）
+- 最终契约记录在 [ADR-0033](../decisions/0033-spring-boot-migration.md) 的
+  「后续修订」与本文档「完成情况」里（ADR-0034 已被血缘全图占用）
+- **未做**：springdoc（`/v3/api-docs` + `/swagger-ui`）—— 端点契约目前由
+  `AdminRouteContractTest` 守着，未引入 springdoc 依赖
 
 ## 五、前端同步
 

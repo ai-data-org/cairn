@@ -44,9 +44,18 @@ public final class DataSourceStore {
             org.slf4j.LoggerFactory.getLogger(DataSourceStore.class);
 
     private final Connection conn;
+    private final com.liusongbo.cairn.exec.DataSourceConfig.PoolSettings poolSettings;
 
     public DataSourceStore(Connection conn) {
+        this(conn, null);
+    }
+
+    public DataSourceStore(Connection conn, CairnProperties.Pool pool) {
         this.conn = conn;
+        this.poolSettings = pool == null
+                ? new com.liusongbo.cairn.exec.DataSourceConfig.PoolSettings(
+                        10, 2, 10_000, 600_000, 1_800_000)
+                : pool.toSettings();
     }
 
     /**
@@ -267,8 +276,8 @@ public final class DataSourceStore {
     /**
      * 把注册表里的数据源变成可执行的 {@link com.liusongbo.cairn.exec.DataSources}。
      *
-     * <p>与 {@link com.liusongbo.cairn.web.RuntimeConfig#dataSources()} 的区别：
-     * 那个只有一个通配数据源，来自环境变量；这个按名字注册，
+     * <p>与 {@link CairnProperties#dataSources()} 的区别：
+     * 那个只有一个通配数据源，来自单组配置；这个按名字注册，
      * 每个数据源可以有**自己的方言**（一个部署里同时连 MySQL 与 PG 是常见的）。
      *
      * <p>密码缺失的数据源**跳过并记日志**，而不是让整个服务起不来 ——
@@ -297,26 +306,9 @@ public final class DataSourceStore {
             }
             out.add(new com.liusongbo.cairn.exec.DataSourceConfig(
                     e.name(), dialect, e.jdbcUrl(), e.username(), pass,
-                    new com.liusongbo.cairn.exec.DataSourceConfig.PoolSettings(
-                            (int) envLong("CAIRN_POOL_SIZE", 10),
-                            (int) envLong("CAIRN_POOL_MIN_IDLE", 2),
-                            envLong("CAIRN_POOL_CONNECTION_TIMEOUT_MS", 10_000),
-                            envLong("CAIRN_POOL_IDLE_TIMEOUT_MS", 600_000),
-                            envLong("CAIRN_POOL_MAX_LIFETIME_MS", 1_800_000))));
+                    poolSettings));
         }
         return out;
-    }
-
-    private static long envLong(String key, long fallback) {
-        String v = System.getenv(key);
-        if (v == null || v.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Long.parseLong(v.trim());
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 
     /** 从环境变量取密码。取不到返回 null。 */

@@ -2,7 +2,8 @@ package com.liusongbo.cairn.mcp;
 
 import com.liusongbo.cairn.exec.DataSources;
 import com.liusongbo.cairn.exec.QueryRunner;
-import com.liusongbo.cairn.web.RuntimeConfig;
+import com.liusongbo.cairn.web.config.CairnConfig;
+import com.liusongbo.cairn.web.config.CairnProperties;
 import com.liusongbo.cairn.web.config.ModelStore;
 import com.liusongbo.cairn.web.config.StoreBackedProvider;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
@@ -71,10 +72,11 @@ public final class Main {
             fail("需要 --model <file> 或 --store");
         }
 
+        CairnProperties props = CairnConfig.load();
         // ModelStore 持有连接，进程生命周期内需要它
-        ModelStore store = storeMode ? RuntimeConfig.store() : null;
+        ModelStore store = storeMode ? CairnConfig.openStore(props.store()) : null;
         if (storeMode && store == null) {
-            fail("--store 模式需要 CAIRN_STORE_JDBC_URL（配置库）");
+            fail("--store 模式需要配置库（cairn.store.jdbc.url / CAIRN_STORE_JDBC_URL）");
         }
 
         SemanticModel model;
@@ -89,8 +91,8 @@ public final class Main {
             model = OssieLoader.load(modelFile);
         }
 
-        var ontology = RuntimeConfig.ontology(store);
-        SqlDialect dialect = RuntimeConfig.dialect();
+        var ontology = CairnConfig.activeOntology(store, props).ontology();
+        SqlDialect dialect = props.jdbcDialect();
 
         AccessPolicy policy;
         if (open) {
@@ -103,10 +105,10 @@ public final class Main {
             log.warn("使用默认的全拒策略：所有查询都会返回 FORBIDDEN。本地试用请加 --open。");
         }
 
-        DataSources sources = RuntimeConfig.dataSources();
+        DataSources sources = props.dataSources();
         QueryRunner runner = sources.isEmpty() ? null : new QueryRunner(sources);
         if (runner == null) {
-            log.warn("未配置数据源（CAIRN_JDBC_URL），query_metrics 只生成 SQL 不执行。");
+            log.warn("未配置数据源（cairn.jdbc.url / CAIRN_JDBC_URL），query_metrics 只生成 SQL 不执行。");
         }
 
         log.info("MCP 模型 {}（{} 张表 / {} 个指标），方言 {}",

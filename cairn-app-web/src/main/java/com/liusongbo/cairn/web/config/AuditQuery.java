@@ -38,6 +38,11 @@ public final class AuditQuery {
         this.conn = conn;
     }
 
+    /** 是否配置了审计库连接。 */
+    public boolean configured() {
+        return conn != null;
+    }
+
     /**
      * 一条审计记录。
      *
@@ -117,6 +122,9 @@ public final class AuditQuery {
     }
 
     public Page query(Filter f) throws SQLException {
+        if (conn == null) {
+            throw new IllegalStateException("审计库未配置");
+        }
         Timestamp since = Timestamp.from(Instant.now().minus(Duration.ofDays(f.days())));
 
         // 条件与参数分开收集 —— 手拼字符串是这个文件里唯一可能出错的地方，
@@ -317,6 +325,9 @@ public final class AuditQuery {
      * 后者会让人以为系统在正常记录而恰好没人查过。
      */
     public boolean available() {
+        if (conn == null) {
+            return false;
+        }
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT 1 FROM cairn_audit LIMIT 1");
              ResultSet rs = ps.executeQuery()) {

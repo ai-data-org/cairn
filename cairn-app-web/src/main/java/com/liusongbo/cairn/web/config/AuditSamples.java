@@ -35,6 +35,11 @@ public final class AuditSamples {
         this.auditConn = auditConn;
     }
 
+    /** 是否配置了审计库连接。 */
+    public boolean configured() {
+        return auditConn != null;
+    }
+
     /**
      * 取最近的查询样本。
      *
@@ -44,6 +49,9 @@ public final class AuditSamples {
      * @return 样本。审计表不存在或为空时返回空列表，**不抛异常**
      */
     public List<ImpactAnalysis.Sample> recent(int days, int limit) throws SQLException {
+        if (auditConn == null) {
+            return List.of();
+        }
         // 按「指标 + 维度 + outcome」分组，**带上次数**。
         //
         // 不用 SELECT DISTINCT：那会让每条样本的次数恒为 1，
@@ -92,31 +100,6 @@ public final class AuditSamples {
         }
         log.debug("取审计样本：since={} limit={} → {} 条", since, limit, out.size());
         return out;
-    }
-
-    /** 审计表里有多少条可回放的样本。前端用它决定要不要显示影响面。 */
-    public int availableCount(int days) throws SQLException {
-        // 同样在 Java 里算时间点，不依赖方言的日期函数
-        var since = java.sql.Timestamp.from(
-                java.time.Instant.now().minus(java.time.Duration.ofDays(Math.abs(days))));
-        // CONCAT 而不是 ||：MySQL 里 || 默认是逻辑或。CONCAT 在
-        // MySQL / PG / H2 上都能用。
-        try (PreparedStatement ps = auditConn.prepareStatement("""
-                SELECT COUNT(DISTINCT CONCAT(metrics, '|', COALESCE(group_by, '')))
-                FROM cairn_audit
-                WHERE at_time >= ?
-                  AND metrics IS NOT NULL
-                """)) {
-            ps.setTimestamp(1, since);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        } catch (SQLException e) {
-            if (isMissingTable(e)) {
-                return 0;
-            }
-            throw e;
-        }
     }
 
     /**

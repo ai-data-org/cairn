@@ -423,12 +423,13 @@ MCP 已是 agent 接语义层的事实标准：
 
 | 接口 | 协议 | 谁的入口 |
 |---|---|---|
-| REST | JSON over HTTP | 应用 / agent（非 MCP） |
-| JDBC | 实现 `javax.sql.DataSource` | BI 工具（Tableau / Superset） |
-| MCP | stdio / SSE | AI agent |
-| CLI | `cairn compile` | 调试与 CI |
+| REST | JSON over HTTP（`/compile`、`/query`、`/health`、`/models` + 配置台 `/api/v1/**`） | 应用 / agent（非 MCP） |
+| 配置台 | Web（`/console/**`，与 REST 同端口） | 模型/本体/策略/数据源/治理管理员 |
+| MCP | stdio | AI agent |
+| CLI | `cairn load/lint/plan/serve/mcp` | 调试与 CI |
 
-JDBC 是一个长期的集成面，第一版可以先用 REST，JDBC 排在后面。
+JDBC 是一个长期的集成面，第一版先用 REST + MCP，JDBC 排在后面。
+服务本身不做认证，信任网关/反向代理注入的身份头；必须部署在可信网关之后。
 
 ### 6.2 权限
 
@@ -534,8 +535,9 @@ CI 里跑:
 
 ### 待决问题
 
-1. **是否要自带一个 UI？** 管理员配置模型需不需要界面？倾向：第一版只做 CLI + YAML，
-   UI 交给生态（Ossie 是文本格式，用户可以用任何编辑器 + Git）
+1. **是否要自带一个 UI？** 已落地：配置台（`cairn-console` + `/api/v1/**`）与查询端点
+   在同一个 Spring MVC 应用、同一个端口里；Ossie 文本仍可用任何编辑器 + Git 管理。
+   配置台当前没有认证，定位是内网工具。
 2. **预聚合要不要做？** Cube 靠这个做性能差异。Cairn 第一版不做，
    但 IR 要预留「物化」的位置
 3. **多租户？** 第一版单租户。但 `Principal` 模型要留好扩展点

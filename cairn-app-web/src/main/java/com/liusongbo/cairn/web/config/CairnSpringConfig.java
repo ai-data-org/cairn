@@ -11,6 +11,7 @@ import com.liusongbo.cairn.spec.emit.SqlDialect;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
@@ -37,6 +38,7 @@ import org.springframework.context.annotation.Import;
  */
 @Configuration(proxyBeanMethods = false)
 @EnableAutoConfiguration
+@EnableConfigurationProperties(CairnProperties.class)
 // **只扫查询端点**与全局异常处理。配置台的控制器/服务由 AdminSpringConfig 扫描，
 // 统一应用（CairnApplication）会同时导入两者；文件模式只需要本类。
 @Import(GlobalExceptionHandler.class)

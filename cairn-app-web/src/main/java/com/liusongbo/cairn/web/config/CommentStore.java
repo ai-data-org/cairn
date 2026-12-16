@@ -205,24 +205,6 @@ public final class CommentStore {
         }
     }
 
-    /**
-     * 每个主体的最新一条评论时间。列表页用它显示「最近讨论」。
-     */
-    public java.util.Map<String, Instant> lastBySubject() throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT subject, MAX(created_at) AS last_at
-                FROM cairn_comment GROUP BY subject
-                """);
-             ResultSet rs = ps.executeQuery()) {
-            java.util.Map<String, Instant> out = new java.util.LinkedHashMap<>();
-            while (rs.next()) {
-                Timestamp t = rs.getTimestamp("last_at");
-                out.put(rs.getString("subject"), t == null ? null : t.toInstant());
-            }
-            return out;
-        }
-    }
-
     private Optional<Comment> find(long id) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
                 SELECT id, subject, body, author, created_at FROM cairn_comment WHERE id = ?

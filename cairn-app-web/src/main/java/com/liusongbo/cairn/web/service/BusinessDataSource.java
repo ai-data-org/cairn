@@ -4,6 +4,7 @@ import com.liusongbo.cairn.exec.DataSourceConfig;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.model.Dataset;
 import com.liusongbo.cairn.spec.model.SemanticModel;
+import com.liusongbo.cairn.web.config.CairnProperties;
 import com.liusongbo.cairn.web.config.ClosureTableCheck;
 import com.liusongbo.cairn.web.config.TableExistenceCheck;
 import org.slf4j.Logger;
@@ -28,17 +29,22 @@ public class BusinessDataSource {
     private static final Logger log = LoggerFactory.getLogger(BusinessDataSource.class);
 
     private final String defaultDialect;
-    private volatile Callable<Connection> tableCheckConn = TableExistenceCheck::openFromEnv;
+    private final CairnProperties.Jdbc jdbc;
+    private final Callable<Connection> defaultTableCheckConn;
+    private volatile Callable<Connection> tableCheckConn;
     private volatile Function<String, Connection> businessConn;
     private volatile Function<String, String> businessDialect;
 
-    public BusinessDataSource(@Value("${cairn.admin-dialect:postgresql}") String defaultDialect) {
+    public BusinessDataSource(@Value("${cairn.admin-dialect:postgresql}") String defaultDialect,
+                              CairnProperties props) {
         this.defaultDialect = defaultDialect == null ? "postgresql" : defaultDialect;
+        this.jdbc = props == null ? CairnProperties.Jdbc.empty() : props.jdbc();
+        this.defaultTableCheckConn = () -> TableExistenceCheck.open(this.jdbc);
+        this.tableCheckConn = defaultTableCheckConn;
     }
 
     public void setTableCheckConnection(Callable<Connection> supplier) {
-        this.tableCheckConn = supplier == null
-                ? TableExistenceCheck::openFromEnv : supplier;
+        this.tableCheckConn = supplier == null ? defaultTableCheckConn : supplier;
     }
 
     public void setBusinessConnections(Function<String, Connection> open,

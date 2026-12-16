@@ -18,8 +18,8 @@ public class AdminBeans {
     }
 
     @Bean
-    public DataSourceStore dataSourceStore(ModelStore store) {
-        return new DataSourceStore(store.connection());
+    public DataSourceStore dataSourceStore(ModelStore store, CairnProperties props) {
+        return new DataSourceStore(store.connection(), props.pool());
     }
 
     @Bean
@@ -35,5 +35,17 @@ public class AdminBeans {
     @Bean
     public HealthWatch healthWatch(ModelStore store) {
         return new HealthWatch(store.connection());
+    }
+
+    /** 审计查询 DAO。连接可为 null（未配置审计库），由调用方按 {@code configured()} 判断。 */
+    @Bean
+    public AuditQuery auditQuery(AuditReadConnection conn) {
+        return new AuditQuery(conn.connection());
+    }
+
+    /** 审计回放样本 DAO。连接可为 null（未配置审计库）。 */
+    @Bean
+    public AuditSamples auditSamples(AuditReadConnection conn) {
+        return new AuditSamples(conn.connection());
     }
 }
