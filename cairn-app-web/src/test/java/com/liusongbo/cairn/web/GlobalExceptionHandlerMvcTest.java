@@ -21,6 +21,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.liusongbo.cairn.web.http.GlobalExceptionHandler;
+import com.liusongbo.cairn.web.http.RequestValidationException;
 
 /**
  * 在真实的 Spring MVC 分发链路上验证 {@link GlobalExceptionHandler}：
@@ -44,7 +46,7 @@ class GlobalExceptionHandlerMvcTest {
 
         @GetMapping("/conflict")
         String conflict() {
-            throw com.liusongbo.cairn.web.config.OptimisticLockConflictException.version(1L, 2, 3);
+            throw com.liusongbo.cairn.web.http.OptimisticLockConflictException.version(1L, 2, 3);
         }
 
         @GetMapping("/invalid-state")

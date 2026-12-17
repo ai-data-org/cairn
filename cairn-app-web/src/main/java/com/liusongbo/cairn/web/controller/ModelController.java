@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.Result;
 import com.liusongbo.cairn.web.dto.CreateDraftRequest;
 import com.liusongbo.cairn.web.dto.CreateModelRequest;
 import com.liusongbo.cairn.web.dto.CreateModelResponse;

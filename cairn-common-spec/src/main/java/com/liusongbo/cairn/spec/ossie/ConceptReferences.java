@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.spec.ossie;
 
-import com.liusongbo.cairn.spec.ir.ConceptClosure;
 import com.liusongbo.cairn.spec.model.Dataset;
 import com.liusongbo.cairn.spec.model.Field;
 import com.liusongbo.cairn.spec.model.SemanticModel;
@@ -154,31 +153,4 @@ public final class ConceptReferences {
             }
         }
         return out;
-    }
-
-    /**
-     * 模型声明了、但闭包不认识的概念。
-     *
-     * <p><b>已知局限：</b> {@link ConceptClosure} 的窄接口无法区分「未知概念」
-     * 与「已知但无子类型」—— 两者都返回 {@code {自己}}。所以本方法只能
-     * 用「闭包>1」判断「这个概念有子类型」，做不到「这个概念不存在」。
-     *
-     * <p>要检查存在性，用 {@link #dangling(SemanticModel, Set)} 并传概念清单。
-     * 保留这个重载是为了让调用方在只拿到闭包时不至于无从下手 ——
-     * 它返回的是「声明了但没有子类型的字段」，那是另一类提示，不是错误。
-     */
-    public static List<Reference> withoutSubtypes(SemanticModel model,
-                                                  ConceptClosure closure) {
-        if (model == null || closure == null) {
-            return List.of();
-        }
-        List<Reference> out = new ArrayList<>();
-        byConcept(model).forEach((concept, refs) -> {
-            if (closure.closureOf(concept).size() <= 1) {
-                out.addAll(refs);
-            }
-        });
-        out.sort(Comparator.comparing(Reference::name));
-        return out;
-    }
-}
+    }}

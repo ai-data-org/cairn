@@ -12,8 +12,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.DriverManager;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -252,6 +250,38 @@ class AdminRouteContractTest {
     void healthHistory() throws Exception {
         expect("/admin/health/history", new String[][]{
                 st(400, "bad_request"), st(405, "method"),
+                st(405, "method"), st(405, "method")});
+    }
+
+    @Test
+    @DisplayName("/admin/policy/rules：GET 200、POST 缺 name → 400、PUT/DELETE 405 method")
+    void policyRulesCollection() throws Exception {
+        expect("/admin/policy/rules", new String[][]{
+                st(200), st(400, "bad_request"),
+                st(405, "method"), st(405, "method")});
+    }
+
+    @Test
+    @DisplayName("/admin/policy/rules/{id}：PUT 缺 name → 400；DELETE 不存在 → 404；GET/POST 405 method")
+    void policyRuleById() throws Exception {
+        expect("/admin/policy/rules/999", new String[][]{
+                st(405, "method"), st(405, "method"),
+                st(400, "bad_request"), st(404, "not_found")});
+    }
+
+    @Test
+    @DisplayName("/admin/policy/rules/reorder：POST 缺 ids → 400 bad_request、其余 405 method")
+    void policyRulesReorder() throws Exception {
+        expect("/admin/policy/rules/reorder", new String[][]{
+                st(405, "method"), st(400, "bad_request"),
+                st(405, "method"), st(405, "method")});
+    }
+
+    @Test
+    @DisplayName("/admin/policy/matrix：GET 200、其余 405 method")
+    void policyMatrix() throws Exception {
+        expect("/admin/policy/matrix", new String[][]{
+                st(200), st(405, "method"),
                 st(405, "method"), st(405, "method")});
     }
 

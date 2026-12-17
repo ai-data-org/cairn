@@ -8,10 +8,8 @@ import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.ModelLint;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -390,20 +388,5 @@ public final class ModelHealth {
                 missing,
                 4,
                 ModelLint.Severity.QUALITY);
-    }
-
-    /**
-     * 把体检结果整理成「模型名 → 结论」，供列表页一次性取。
-     *
-     * <p>放在这里而不是运行时：它是纯函数，测试不需要起库。
-     */
-    public static Map<String, Health> ofAll(Map<String, SemanticModel> models,
-                                            Map<String, List<ModelLint.Finding>> lintByModel) {
-        Map<String, Health> out = new LinkedHashMap<>();
-        for (var e : models.entrySet()) {
-            out.put(e.getKey(), of(e.getValue(),
-                    lintByModel.getOrDefault(e.getKey(), List.of())));
-        }
-        return out;
     }
 }

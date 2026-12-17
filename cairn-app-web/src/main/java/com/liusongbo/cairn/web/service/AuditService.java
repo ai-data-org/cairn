@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
-import com.liusongbo.cairn.web.config.AuditQuery;
+import com.liusongbo.cairn.web.audit.AuditQuery;
 import com.liusongbo.cairn.web.dto.AuditCountView;
 import com.liusongbo.cairn.web.dto.AuditEntryView;
 import com.liusongbo.cairn.web.dto.AuditPageResponse;

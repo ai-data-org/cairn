@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.GlobalExceptionHandler;
+import com.liusongbo.cairn.web.http.Result;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.liusongbo.cairn.web.http.GlobalExceptionHandler;
 
 @DisplayName("ConsoleController 静态资源")
 class ConsoleControllerTest {

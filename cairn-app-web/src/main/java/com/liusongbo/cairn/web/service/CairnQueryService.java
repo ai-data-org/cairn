@@ -21,8 +21,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import com.liusongbo.cairn.web.http.Result;
 
 /**
  * 查询语义层的核心服务：编译与执行。
@@ -45,14 +45,14 @@ public class CairnQueryService {
     private static final Logger log = LoggerFactory.getLogger(CairnQueryService.class);
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
-    private final com.liusongbo.cairn.web.config.ModelProvider modelProvider;
+    private final com.liusongbo.cairn.web.service.ModelProvider modelProvider;
     private volatile AccessPolicy policy;
     private volatile com.liusongbo.cairn.ontology.Ontology ontology;
     private final com.liusongbo.cairn.exec.QueryRunner runner;
     private final AuditSink audit;
     private final SqlDialect defaultDialect;
 
-    public CairnQueryService(com.liusongbo.cairn.web.config.ModelProvider modelProvider,
+    public CairnQueryService(com.liusongbo.cairn.web.service.ModelProvider modelProvider,
                              AccessPolicy policy,
                              com.liusongbo.cairn.ontology.Ontology ontology,
                              com.liusongbo.cairn.exec.QueryRunner runner,
@@ -78,10 +78,6 @@ public class CairnQueryService {
 
     public AccessPolicy policy() {
         return policy;
-    }
-
-    public com.liusongbo.cairn.ontology.Ontology ontology() {
-        return ontology;
     }
 
     public SqlDialect defaultDialect() {
@@ -251,12 +247,7 @@ public class CairnQueryService {
         }
     }
 
-    /** 当前是不是动态模型来源（配置库模式）。{@code /models} 用它决定怎么答。 */
-    public boolean dynamicModels() {
-        return modelProvider instanceof com.liusongbo.cairn.web.config.StoreBackedProvider;
-    }
-
-    /** 当前可查询的模型名（已发布）。文件模式下由调用方兜底。 */
+    /** 当前可查询的模型名（已发布）。 */
     public java.util.List<String> availableModels() {
         return modelProvider.publishedModelNames();
     }

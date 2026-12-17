@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web;
 
-import com.liusongbo.cairn.web.config.OptimisticLockConflictException;
+import com.liusongbo.cairn.web.http.OptimisticLockConflictException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -12,6 +12,9 @@ import java.sql.SQLException;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import com.liusongbo.cairn.web.http.Result;
+import com.liusongbo.cairn.web.http.GlobalExceptionHandler;
+import com.liusongbo.cairn.web.http.RequestValidationException;
 
 /**
  * 阶段 0 地基的单元测试：统一响应体 + 异常 → 封套的映射。

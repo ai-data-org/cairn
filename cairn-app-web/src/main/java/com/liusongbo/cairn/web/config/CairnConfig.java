@@ -10,6 +10,14 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.StandardEnvironment;
 
 import java.nio.file.Path;
+import com.liusongbo.cairn.web.entity.CairnOntology;
+import com.liusongbo.cairn.web.entity.CairnOntologyVersion;
+import com.liusongbo.cairn.web.mapper.CairnOntologyMapper;
+import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import java.time.Instant;
+import java.util.List;
+import com.liusongbo.cairn.web.util.OntologyDocuments;
 
 /**
  * 在 Spring 容器启动之前读取 {@code application.yml} + 环境变量。
@@ -80,20 +88,22 @@ public final class CairnConfig {
      * <p>顺序不能反：文件优先的话，配置台里改了本体但不生效，
      * 而用户以为生效了。
      *
-     * @param repository 本体存储。为 null 时只看文件
+     * @param ontologies 本体表 Mapper。为 null 时只看文件
+     * @param versions   本体版本表 Mapper
      */
-    public static ActiveOntology activeOntology(CairnOntologyRepository repository,
+    public static ActiveOntology activeOntology(CairnOntologyMapper ontologies,
+                                               CairnOntologyVersionMapper versions,
                                                CairnProperties props) {
-        if (repository != null) {
+        if (ontologies != null && versions != null) {
             try {
-                // 选「最近发布」而不是「list() 第一个」——
+                // 选「最近发布」而不是「名字排序第一个」——
                 // 后者按名字排序，与运行时「发布即生效」的规则不一致。
-                var summary = repository.latestPublished().orElse(null);
-                if (summary != null) {
-                    var pub = repository.published(summary.id()).orElseThrow();
-                    var o = OntologyDocuments.toOntology(pub.getDoc());
+                var latest = latestPublished(ontologies, versions);
+                if (latest != null) {
+                    var pub = versions.selectPublishedByOntologyId(latest.getId());
+                    var o = OntologyDocuments.validate(pub.getDoc());
                     log.info("本体从配置库加载：{} v{}（{} 个概念）",
-                            summary.name(), pub.getVersionNo(), o.concepts().size());
+                            latest.getName(), pub.getVersionNo(), o.concepts().size());
                     // 已发布版本存在 → 启用，即使它一个概念都没有
                     return new ActiveOntology(o, true);
                 }
@@ -103,6 +113,31 @@ public final class CairnConfig {
             }
         }
         return activeOntologyFromFile(props);
+    }
+
+    /** 最近发布的本体：published_at 降序，同一时刻按名字升序。 */
+    static CairnOntology latestPublished(CairnOntologyMapper ontologies,
+                                         CairnOntologyVersionMapper versions) {
+        record Candidate(CairnOntology ontology, Instant publishedAt) {
+        }
+        List<CairnOntology> all = ontologies.selectList(new LambdaQueryWrapper<CairnOntology>()
+                .isNull(CairnOntology::getDeletedAt)
+                .orderByAsc(CairnOntology::getName));
+        Candidate best = null;
+        for (var o : all) {
+            CairnOntologyVersion pub = versions.selectPublishedByOntologyId(o.getId());
+            if (pub == null) {
+                continue;
+            }
+            Instant at = pub.getPublishedAt();
+            if (best == null
+                    || (at != null && (best.publishedAt() == null || at.isAfter(best.publishedAt())))
+                    || (at != null && best.publishedAt() != null && at.equals(best.publishedAt())
+                        && o.getName().compareTo(best.ontology().getName()) < 0)) {
+                best = new Candidate(o, at);
+            }
+        }
+        return best == null ? null : best.ontology();
     }
 
     /**

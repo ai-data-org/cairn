@@ -71,7 +71,7 @@ ADR-0009 原先把审计单独分库，理由是「审计表本身不该因为�
   如果合规要求审计不可回滚，需要单独的归档通道。
 
 如果将来合规要求恢复物理隔离，`SecretCipher` 与 `DataSource` 注入点已经收口，
-可以把审计表切回独立 `DataSource`（在 `CairnAuditConfig` 里换 bean 即可），
+可以把审计表切回独立 `DataSource`（在 `CairnSpringConfig#auditSink` 里换 bean 即可），
 不需要再改各个 Store。
 
 ## 后果

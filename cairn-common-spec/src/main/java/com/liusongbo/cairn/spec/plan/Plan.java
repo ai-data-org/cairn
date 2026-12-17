@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.spec.plan;
 
-import com.liusongbo.cairn.spec.model.Field;
 
 import java.util.List;
 

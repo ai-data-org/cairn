@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.spec.tool;
 
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
-import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.ir.ConceptClosure;
@@ -14,15 +13,10 @@ import com.liusongbo.cairn.spec.model.Metric;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.plan.CompileResult;
 import com.liusongbo.cairn.spec.plan.PathCardinality;
-import com.liusongbo.cairn.spec.plan.Planner;
 import com.liusongbo.cairn.spec.plan.RejectionReason;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * 给 agent 用的语义层视图：**在提问之前**告诉它哪些问法安全。

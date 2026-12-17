@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <h2>为什么值得真起服务</h2>
  *
  * <p>这个端点有 2599 行、此前 0 覆盖。里面最容易错的不是业务逻辑
- * （那部分 {@link ModelStoreTest} 覆盖了），而是**协议层**：
+ * （那部分由 service 层测试覆盖），而是**协议层**：
  *
  * <ul>
  *   <li>哪个方法 + 哪个路径落到哪个分支</li>
@@ -64,7 +64,6 @@ class AdminApiTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private javax.sql.DataSource ds;
-    private CairnModelRepository store;
     private com.liusongbo.cairn.web.CairnApplication.Running admin;
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
@@ -83,7 +82,6 @@ class AdminApiTest {
         admin = com.liusongbo.cairn.web.CairnApplication.start(
                 com.liusongbo.cairn.web.CairnApplication.Config.ofDataSource(ds, 0)
                         .adminDialect("mysql"));
-        store = TestRepositories.models(ds);
         base = "http://127.0.0.1:" + admin.port();
     }
 
@@ -1829,7 +1827,20 @@ class AdminApiTest {
                     "{\"name\":\"badlin\",\"description\":\"t\"}");
             assertThat(created.statusCode()).isEqualTo(201);
             long modelId = json(created).get("id").asLong();
-            var v = store.createDraft(modelId, MODEL, "t");
+            var versionMapper = TestDb.mapper(ds,
+                    com.liusongbo.cairn.web.mapper.CairnModelVersionMapper.class);
+            var draft = new com.liusongbo.cairn.web.entity.CairnModelVersion();
+            draft.setModelId(modelId);
+            draft.setVersionNo(versionMapper.selectMaxVersionNo(modelId) + 1);
+            draft.setStatus(com.liusongbo.cairn.web.entity.CairnModelVersion.Status.DRAFT);
+            draft.setDoc(MODEL);
+            draft.setRev(1);
+            draft.setCreatedBy("t");
+            draft.setCreatedAt(java.time.Instant.now());
+            draft.setUpdatedBy("t");
+            draft.setUpdatedAt(java.time.Instant.now());
+            versionMapper.insert(draft);
+            var v = versionMapper.selectById(draft.getId());
             conn().createStatement().executeUpdate(
                     "UPDATE cairn_model_version SET doc = 'datasets: nope' WHERE id = " + v.getId());
 
@@ -2085,15 +2096,16 @@ class AdminApiTest {
         }
 
         @Test
-        @DisplayName("库里策略坏了 → GET 照样返回原文 + parseError（要能看着原文修）")
+        @DisplayName("库里的规则行坏了 → GET 照样返回原文 + parseError（要能看着原文修）")
         void brokenStoredPolicyStillReadable() throws Exception {
             save(POLICY, 0);
+            // 拆表后以规则行为准：把某条规则的 effect 改成非法值模拟库里的坏数据
             conn().createStatement().executeUpdate(
-                    "UPDATE cairn_access_policy SET doc = 'rules: notanarray' WHERE id = 1");
+                    "UPDATE cairn_policy_rule SET effect = 'notanoption' WHERE position = 1000");
 
             var body = json(get("/api/v1/policy"));
 
-            assertThat(body.get("doc").asText()).contains("notanarray");
+            assertThat(body.get("doc").asText()).contains("销售看华东");
             assertThat(body.get("parseError").asText()).isNotBlank();
         }
 
@@ -2313,6 +2325,108 @@ class AdminApiTest {
             var body = json(get("/api/v1/policy"));
 
             assertThat(body.get("shadowedRules").toString()).contains("销售看不到金额");
+        }
+
+        @Test
+        @DisplayName("规则拆表：保存后逐条落库，可按 id 增删改")
+        void rulesStoredAsRows() throws Exception {
+            save(POLICY, 0);
+
+            var list = json(get("/api/v1/policy/rules"));
+            assertThat(list.get("rules").size()).isEqualTo(2);
+            assertThat(list.get("rules").get(0).get("name").asText()).isEqualTo("销售看华东");
+            assertThat(list.get("rules").get(0).get("position").asInt()).isEqualTo(1000);
+            assertThat(list.get("rules").get(1).get("position").asInt()).isEqualTo(2000);
+
+            int rev = json(get("/api/v1/policy")).get("rev").asInt();
+            long id = list.get("rules").get(1).get("id").asLong();
+            var r = put("/api/v1/policy/rules/" + id,
+                    JSON.createObjectNode()
+                            .put("name", "财务看全部").put("dataset", "orders")
+                            .put("effect", "allow").put("rev", rev).put("by", "t")
+                            .toString());
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(json(r).get("rev").asInt()).isEqualTo(rev + 1);
+        }
+
+        @Test
+        @DisplayName("新增/删除/重排规则都推进 rev 并通知查询侧")
+        void ruleCrudAndReorder() throws Exception {
+            save(POLICY, 0);
+
+            // 新增
+            int rev = json(get("/api/v1/policy")).get("rev").asInt();
+            var created = post("/api/v1/policy/rules", """
+                    {"name":"临时规则","dataset":"orders","effect":"deny","rev":%d,"by":"t"}
+                    """.formatted(rev));
+            assertThat(created.statusCode()).isEqualTo(201);
+            long newId = json(created).get("rule").get("id").asLong();
+            assertThat(json(created).get("ruleCount").asInt()).isEqualTo(3);
+            rev = json(created).get("rev").asInt();
+
+            // 重排：把新规则挪到最前
+            var ids = new java.util.ArrayList<Long>();
+            ids.add(newId);
+            for (var n : json(get("/api/v1/policy/rules")).get("rules")) {
+                if (n.get("id").asLong() != newId) ids.add(n.get("id").asLong());
+            }
+            var body = JSON.createObjectNode();
+            var arr = body.putArray("ids");
+            ids.forEach(arr::add);
+            body.put("rev", rev);
+            body.put("by", "t");
+            var reordered = post("/api/v1/policy/rules/reorder", body.toString());
+            assertThat(reordered.statusCode()).isEqualTo(200);
+            assertThat(json(get("/api/v1/policy/rules")).get("rules").get(0).get("name").asText())
+                    .isEqualTo("临时规则");
+            rev = json(reordered).get("rev").asInt();
+
+            // 删除
+            var deleted = del("/api/v1/policy/rules/" + newId + "?rev=" + rev + "&by=t");
+            assertThat(deleted.statusCode()).isEqualTo(200);
+            assertThat(json(deleted).get("ruleCount").asInt()).isEqualTo(2);
+        }
+
+        @Test
+        @DisplayName("单条规则接口也做乐观锁：rev 不匹配 → 409")
+        void ruleCrudConflict() throws Exception {
+            save(POLICY, 0);
+            long id = json(get("/api/v1/policy/rules")).get("rules").get(0).get("id").asLong();
+
+            var r = put("/api/v1/policy/rules/" + id, """
+                    {"name":"x","dataset":"orders","effect":"allow","rev":0,"by":"t"}
+                    """);
+
+            assertThat(r.statusCode()).isEqualTo(409);
+            assertThat(json(r).get("code").asText()).isEqualTo("conflict");
+        }
+
+        @Test
+        @DisplayName("角色权限矩阵：按角色 × 表/指标给出判定、行级与脱敏")
+        void matrix() throws Exception {
+            publish();
+            save(POLICY, 0);
+
+            var m = json(get("/api/v1/policy/matrix?model=m"));
+
+            assertThat(m.get("roles").toString()).contains("sales").contains("finance")
+                    .contains("__anonymous__");
+            var model = m.get("models").get(0);
+            assertThat(model.get("name").asText()).isEqualTo("m");
+            var orders = model.get("datasets").get(0);
+            assertThat(orders.get("name").asText()).isEqualTo("orders");
+            var sales = orders.get("cells").get("sales");
+            assertThat(sales.get("verdict").asText()).isEqualTo("ALLOW");
+            assertThat(sales.get("rule").asText()).isEqualTo("销售看华东");
+            assertThat(sales.get("rowScope").get("kind").asText()).isEqualTo("RESTRICTED");
+            assertThat(sales.get("maskedFields").toString()).contains("amount");
+            // 没有规则的角色 → DENY
+            assertThat(orders.get("cells").get("__anonymous__").get("verdict").asText())
+                    .isEqualTo("DENY");
+            // 指标：无专门指标规则时退到所属表规则 → sales 的 revenue 也 ALLOW
+            var revenue = model.get("metrics").get(0);
+            assertThat(revenue.get("name").asText()).isEqualTo("revenue");
+            assertThat(revenue.get("cells").get("sales").get("verdict").asText()).isEqualTo("ALLOW");
         }
 
         @Test

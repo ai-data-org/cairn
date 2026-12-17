@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.Result;
 import com.liusongbo.cairn.web.service.ModelService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;

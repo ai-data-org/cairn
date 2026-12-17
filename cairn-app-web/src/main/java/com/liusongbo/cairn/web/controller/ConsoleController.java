@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.RequestValidationException;
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -13,7 +12,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Map;
 
 /**
  * 前端静态资源托管（含 SPA 回退到 index.html）。

@@ -1,6 +1,6 @@
 # 端点迁移到 Spring MVC：分阶段计划
 
-- 状态：已完成（阶段 0–5，含阶段 4 单应用单端口合并；2026-12-16 移除 `AdminContext`）
+- 状态：已完成（阶段 0–5，含阶段 4 单应用单端口合并；2026-12-16 移除 `AdminContext`；阶段 5 收尾后配置类已归并到 `CairnSpringConfig`）
 - 日期：2026-12-14（阶段 0 于 2026-12-15 完成，最终收尾于 2026-12-16）
 - 关联：[ADR-0033](../decisions/0033-spring-boot-migration.md)
 
@@ -104,7 +104,7 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
   `GovernanceService`、`AuditService`、`PolicyService`、`CatalogService`、`MetaService`，
   以及按职责拆分的运行时 bean（`OntologyRuntime`、`PolicyRuntime`、`PublishedModels`、
   `BusinessDataSource`）；各领域存储（`OntologyStore`、`AccessPolicyStore` 等）由
-  `AdminBeans` 统一声明为 Spring bean，不再有共享状态对象
+  `CairnSpringConfig` 统一声明为 Spring bean，不再有共享状态对象
 - 请求体是强类型 record DTO（`com.liusongbo.cairn.web.dto`），响应是 `Result<T>` 或
   `Result<Map<String,Object>>`，由 Jackson 3 直接序列化；错误统一走
   `GlobalExceptionHandler`（`{code, message, details}`，无 `status`）
@@ -119,7 +119,7 @@ Cairn 目前没有这个依赖，为几个 DTO 引一个注解处理器不值得
 - `mvn -o verify` BUILD SUCCESS
 - 2026-12-16 补充：彻底去掉共享状态对象 `AdminContext`，改为标准 Spring DI
   （`OntologyRuntime` / `PolicyRuntime` / `PublishedModels` / `BusinessDataSource` /
-  `MetaService` / `AdminBeans` / `AuditReadConnection`）；`/api/v1/try` 直接调用
+  `MetaService` / `CairnSpringConfig` / `AuditReadConnection`）；`/api/v1/try` 直接调用
   `CairnQueryService`（不再回环 HTTP）；`/models` 在配置库模式返回已发布模型名；
   前端修复概念归属解析（支持 `data: {concept: 中文}` 写法）；真实 MySQL 环境
   走完模型/本体/试查/策略/数据源/治理/审计全流程

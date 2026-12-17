@@ -5,7 +5,6 @@ import com.liusongbo.cairn.spec.ir.MetricQuery;
 import com.liusongbo.cairn.spec.ir.TimeGrain;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.ossie.OssieLoader;
-import com.liusongbo.cairn.spec.plan.Plan;
 import com.liusongbo.cairn.spec.plan.Planner;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;

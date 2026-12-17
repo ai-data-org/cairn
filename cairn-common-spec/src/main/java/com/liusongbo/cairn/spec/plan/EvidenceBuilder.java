@@ -8,7 +8,6 @@ import com.liusongbo.cairn.spec.model.SemanticModel;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**

@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.audit;
 
-import com.liusongbo.cairn.web.config.TestRepositories;
+import com.liusongbo.cairn.web.config.TestDb;
 import com.liusongbo.cairn.web.entity.CairnAudit;
 import com.liusongbo.cairn.web.mapper.CairnAuditMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -29,7 +29,7 @@ class AuditTest {
     }
 
     private static CairnAuditMapper mapper(javax.sql.DataSource ds) {
-        return TestRepositories.session(ds).getMapper(CairnAuditMapper.class);
+        return TestDb.session(ds).getMapper(CairnAuditMapper.class);
     }
 
     private static AuditRecord record(String trace, String outcome,
@@ -51,7 +51,7 @@ class AuditTest {
         @DisplayName("一条记录能写进去，字段都能读回来")
         void writesAndReadsBack() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of());
             sink.recordOrThrow(record("t1", "EXECUTED",
                     List.of("customers.region"), List.of("华东")));
@@ -76,7 +76,7 @@ class AuditTest {
         @DisplayName("敏感字段的值被替换成 ***")
         void sensitiveFieldMasked() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of("phone"));
             sink.recordOrThrow(record("t2", "EXECUTED",
                     List.of("customers.phone"), List.of("13812345678")));
@@ -90,7 +90,7 @@ class AuditTest {
         @DisplayName("非敏感字段保持原值")
         void nonSensitiveKept() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of("phone"));
             sink.recordOrThrow(record("t3", "EXECUTED",
                     List.of("customers.region"), List.of("华东")));
@@ -102,7 +102,7 @@ class AuditTest {
         @DisplayName("字段名带 dataset 前缀也能识别出敏感列")
         void qualifiedFieldNameMatches() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of("phone"));
             // customers.phone 的裸名是 phone，也要命中
             sink.recordOrThrow(record("t4", "EXECUTED",
@@ -115,7 +115,7 @@ class AuditTest {
         @DisplayName("参数比字段多时保守脱敏 —— 宁可多脱不可漏")
         void extraParamsMaskedConservatively() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of());
             // 只给一个字段名，但有两个参数
             sink.recordOrThrow(record("t5", "EXECUTED",
@@ -144,7 +144,7 @@ class AuditTest {
         @DisplayName("建表后 record 也不抛")
         void recordAfterSchema() {
             var ds = h2();
-            TestRepositories.initSchema(ds);
+            TestDb.initSchema(ds);
             var sink = new MybatisAuditSink(mapper(ds), Set.of());
             sink.record(record("t7", "EXECUTED", List.of(), List.of()));
             assertThat(mapper(ds).selectById("t7")).isNotNull();

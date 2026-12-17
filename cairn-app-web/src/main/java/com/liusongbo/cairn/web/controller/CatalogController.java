@@ -1,10 +1,11 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.Result;
 import com.liusongbo.cairn.web.dto.DataSourceCreateRequest;
 import com.liusongbo.cairn.web.dto.DataSourceUpdateRequest;
 import com.liusongbo.cairn.web.dto.TryRequest;
 import com.liusongbo.cairn.web.service.CatalogService;
+import com.liusongbo.cairn.web.service.DataSourceService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -25,9 +26,11 @@ import java.util.Map;
 public class CatalogController {
 
     private final CatalogService service;
+    private final DataSourceService dataSourceService;
 
-    public CatalogController(CatalogService service) {
+    public CatalogController(CatalogService service, DataSourceService dataSourceService) {
         this.service = service;
+        this.dataSourceService = dataSourceService;
     }
 
     @GetMapping("/search")
@@ -47,7 +50,7 @@ public class CatalogController {
 
     @GetMapping("/datasources")
     public Result<Map<String, Object>> listDataSources() {
-        return Result.ok(service.listDataSources());
+        return Result.ok(dataSourceService.listDataSources());
     }
 
     @PostMapping("/datasources")
@@ -57,7 +60,7 @@ public class CatalogController {
                 ? new DataSourceCreateRequest(null, null, null, null, null, null,
                         null, null, null, null, null, null) : req;
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(Result.created(service.createDataSource(body)));
+                .body(Result.created(dataSourceService.createDataSource(body)));
     }
 
     @PutMapping("/datasources/{name}")
@@ -67,16 +70,16 @@ public class CatalogController {
         var body = req == null
                 ? new DataSourceUpdateRequest(null, null, null, null, null, null,
                         null, null, null, null, null, null, null) : req;
-        return Result.ok(service.updateDataSource(name, body));
+        return Result.ok(dataSourceService.updateDataSource(name, body));
     }
 
     @DeleteMapping("/datasources/{name}")
     public Result<Map<String, Object>> deleteDataSource(@PathVariable String name) {
-        return Result.ok(service.deleteDataSource(name));
+        return Result.ok(dataSourceService.deleteDataSource(name));
     }
 
     @PostMapping("/datasources/{name}/test")
     public Result<Map<String, Object>> testDataSource(@PathVariable String name) {
-        return Result.ok(service.testDataSource(name));
+        return Result.ok(dataSourceService.testDataSource(name));
     }
 }

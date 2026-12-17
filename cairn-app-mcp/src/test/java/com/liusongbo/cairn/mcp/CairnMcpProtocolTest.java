@@ -1,9 +1,5 @@
 package com.liusongbo.cairn.mcp;
 
-import com.liusongbo.cairn.spec.auth.Policies;
-import com.liusongbo.cairn.spec.emit.SqlDialect;
-import com.liusongbo.cairn.spec.ir.ConceptClosure;
-import com.liusongbo.cairn.spec.ossie.OssieLoader;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
@@ -16,7 +12,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,16 +82,42 @@ class CairnMcpProtocolTest {
         ds.setURL(dbUrl);
         ds.setUser("sa");
         var session = new org.mybatis.spring.SqlSessionTemplate(
-                com.liusongbo.cairn.web.config.CairnDatabase.sessionFactory(ds));
-        com.liusongbo.cairn.web.config.SchemaInitializer.ensureSchema(ds);
-        var store = new com.liusongbo.cairn.web.config.CairnModelRepository(
-                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelMapper.class),
-                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelVersionMapper.class),
-                session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper.class));
-        store.ensureDefaultModel();
-        var def = store.findModelByName("default").orElseThrow();
-        var draft = store.createDraft(def.id(), MODEL, "test");
-        store.publish(draft.getId(), "test", "test");
+                com.liusongbo.cairn.web.util.CairnDatabase.sessionFactory(ds));
+        com.liusongbo.cairn.web.util.SchemaInitializer.ensureSchema(ds);
+        var models = session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelMapper.class);
+        var versions = session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelVersionMapper.class);
+        var releases = session.getMapper(com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper.class);
+        com.liusongbo.cairn.web.util.CairnSeed.ensureDefaultModel(models, versions);
+        var def = models.selectOne(new com.baomidou.mybatisplus.core.conditions.query
+                .LambdaQueryWrapper<com.liusongbo.cairn.web.entity.CairnModel>()
+                .eq(com.liusongbo.cairn.web.entity.CairnModel::getName, "default"));
+        var now = java.time.Instant.now();
+        var draft = new com.liusongbo.cairn.web.entity.CairnModelVersion();
+        draft.setModelId(def.getId());
+        draft.setVersionNo(versions.selectMaxVersionNo(def.getId()) + 1);
+        draft.setStatus(com.liusongbo.cairn.web.entity.CairnModelVersion.Status.DRAFT);
+        draft.setDoc(MODEL);
+        draft.setRev(1);
+        draft.setCreatedBy("test");
+        draft.setCreatedAt(now);
+        draft.setUpdatedBy("test");
+        draft.setUpdatedAt(now);
+        versions.insert(draft);
+        versions.update(null, new com.baomidou.mybatisplus.core.conditions.update
+                .LambdaUpdateWrapper<com.liusongbo.cairn.web.entity.CairnModelVersion>()
+                .eq(com.liusongbo.cairn.web.entity.CairnModelVersion::getId, draft.getId())
+                .set(com.liusongbo.cairn.web.entity.CairnModelVersion::getStatus,
+                        com.liusongbo.cairn.web.entity.CairnModelVersion.Status.PUBLISHED)
+                .set(com.liusongbo.cairn.web.entity.CairnModelVersion::getPublishedBy, "test")
+                .set(com.liusongbo.cairn.web.entity.CairnModelVersion::getPublishedAt, now)
+                .set(com.liusongbo.cairn.web.entity.CairnModelVersion::getUpdatedAt, now));
+        var release = new com.liusongbo.cairn.web.entity.CairnModelRelease();
+        release.setModelId(def.getId());
+        release.setVersionId(draft.getId());
+        release.setReleasedBy("test");
+        release.setReleasedAt(now);
+        release.setNote("test");
+        releases.insert(release);
     }
 
     /**

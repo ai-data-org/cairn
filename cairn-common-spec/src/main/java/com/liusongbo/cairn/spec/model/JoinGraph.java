@@ -7,7 +7,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -124,33 +123,4 @@ public final class JoinGraph {
         return result;
     }
 
-    /** 两个 dataset 之间是否存在至少一条路径。 */
-    public boolean connected(String a, String b) {
-        return !simplePaths(a, b, 200).isEmpty();
-    }
-
-    /**
-     * 从一组 dataset 出发都能到达的那些 dataset 的闭包。
-     * 用于判断「这几个 measure 所在的表能不能在同一个查询里相遇」。
-     */
-    public Optional<String> findCommonAncestor(Set<String> datasets) {
-        if (datasets.isEmpty()) {
-            return Optional.empty();
-        }
-        List<String> all = new ArrayList<>(datasets);
-        String first = all.get(0);
-        // 找第一个能从所有其它 dataset 到达的点
-        Map<String, Integer> reachCount = new LinkedHashMap<>();
-        for (String other : all) {
-            if (other.equals(first)) {
-                continue;
-            }
-            for (PathCardinality p : simplePaths(other, first, 200)) {
-                // 只要连通即可，具体路径交给规划器
-                reachCount.merge(first, 1, Integer::sum);
-                break;
-            }
-        }
-        return reachCount.containsKey(first) ? Optional.of(first) : Optional.empty();
-    }
 }

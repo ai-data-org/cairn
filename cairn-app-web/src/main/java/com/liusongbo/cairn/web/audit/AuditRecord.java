@@ -2,7 +2,6 @@ package com.liusongbo.cairn.web.audit;
 
 import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ir.MetricQuery;
-import com.liusongbo.cairn.spec.ir.TimeGrain;
 
 import java.time.Instant;
 import java.util.List;

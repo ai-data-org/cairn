@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.audit;
 
-import com.liusongbo.cairn.web.config.SchemaInitializer;
+import com.liusongbo.cairn.web.util.SchemaInitializer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.web;
 
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
-import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;
 import com.liusongbo.cairn.spec.auth.RowScope;
 import com.liusongbo.cairn.spec.ir.Filter;
@@ -23,7 +22,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

@@ -272,14 +272,6 @@ public final class SqlRenderer {
         return new RenderedSql(sql.toString(), params);
     }
 
-    private static Set<String> dimDatasets(List<QueryBinder.BoundDimension> dims) {
-        Set<String> out = new LinkedHashSet<>();
-        for (QueryBinder.BoundDimension d : dims) {
-            out.add(d.dataset());
-        }
-        return out;
-    }
-
     // ────────────────────────────────────────────────────────────
     // 公共件
     // ────────────────────────────────────────────────────────────

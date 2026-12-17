@@ -9,7 +9,6 @@ import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ir.MetricQuery;
 import com.liusongbo.cairn.spec.ir.TimeGrain;
 import com.liusongbo.cairn.spec.model.Dataset;
-import com.liusongbo.cairn.spec.model.Field;
 import com.liusongbo.cairn.spec.model.Metric;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.plan.CompileResult;

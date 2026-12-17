@@ -4,7 +4,6 @@ import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.ir.ConceptClosure;
-import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ossie.OssieLoader;
 import com.liusongbo.cairn.spec.plan.CompileResult;
 import com.liusongbo.cairn.spec.plan.RejectionReason;

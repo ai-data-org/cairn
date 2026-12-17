@@ -80,20 +80,6 @@ public final class HikariPooledDataSources extends DataSources implements AutoCl
         pools.values().forEach(HikariDataSource::close);
     }
 
-    /** 池的运行时统计，用于健康检查。 */
-    public Map<String, PoolStats> stats() {
-        Map<String, PoolStats> out = new java.util.LinkedHashMap<>();
-        pools.forEach((name, p) -> {
-            var mx = p.getHikariPoolMXBean();
-            out.put(name, new PoolStats(
-                    mx == null ? 0 : mx.getActiveConnections(),
-                    mx == null ? 0 : mx.getIdleConnections(),
-                    mx == null ? 0 : mx.getTotalConnections(),
-                    mx == null ? 0 : mx.getThreadsAwaitingConnection()));
-        });
-        return out;
-    }
-
     /**
      * 直接建一个 {@link javax.sql.DataSource}，不经过 DataSources 注册表。
      *
@@ -119,13 +105,5 @@ public final class HikariPooledDataSources extends DataSources implements AutoCl
         // 启动时不验证（快），取连接时验证（正确）
         h.setInitializationFailTimeout(-1);
         return new HikariDataSource(h);
-    }
-
-    /** 池的运行时状态。 */
-    public record PoolStats(int active, int idle, int total, int waiting) {
-        /** 是否已经有人开始等连接 —— 说明池可能不够大。 */
-        public boolean contended() {
-            return waiting > 0;
-        }
     }
 }

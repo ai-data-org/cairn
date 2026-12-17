@@ -5,8 +5,8 @@ import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.model.Dataset;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.web.config.CairnProperties;
-import com.liusongbo.cairn.web.config.ClosureTableCheck;
-import com.liusongbo.cairn.web.config.TableExistenceCheck;
+import com.liusongbo.cairn.web.util.ClosureTableCheck;
+import com.liusongbo.cairn.web.util.TableExistenceCheck;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import com.liusongbo.cairn.web.http.Result;
 
 /** 发布前校验（表是否存在、闭包表是否完整）所用的业务库连接。 */
 @Component

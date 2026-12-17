@@ -6,10 +6,8 @@ import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.model.SemanticModel;
-import com.liusongbo.cairn.web.config.AdminSpringConfig;
-import com.liusongbo.cairn.web.config.CairnAuditConfig;
 import com.liusongbo.cairn.web.config.CairnSpringConfig;
-import com.liusongbo.cairn.web.config.ModelProvider;
+import com.liusongbo.cairn.web.service.ModelProvider;
 import com.liusongbo.cairn.web.service.CairnQueryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,26 +20,28 @@ import org.springframework.context.annotation.Import;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
+import com.liusongbo.cairn.web.service.BusinessDataSource;
+import com.liusongbo.cairn.web.service.OntologyRuntime;
+import com.liusongbo.cairn.web.service.PolicyRuntime;
+import com.liusongbo.cairn.web.service.StoreBackedProvider;
 
 /**
  * Cairn 的唯一 Spring 应用：单模式（配置库）、单一 Spring MVC、单一端口。
  *
  * <p>查询端点（{@code /compile}、{@code /query}、{@code /health}、{@code /models}）
  * 与配置台（{@code /api/v1/**}、{@code /console/**}）都在**同一个 Spring 上下文**里，
- * 模型一律来自 Cairn 统一库（{@code CairnModelRepository#published} → {@link
- * com.liusongbo.cairn.web.config.StoreBackedProvider}）。
+ * 模型一律来自 Cairn 统一库（{@code StoreBackedProvider} → {@link
+ * com.liusongbo.cairn.web.service.StoreBackedProvider}）。
  *
  * <p>Cairn 自己的库由 {@code spring.datasource.*} 配置，Spring Boot 的
  * {@code DataSourceAutoConfiguration} 负责建连接池。测试与嵌入方可以通过
  * {@link Config#dataSource} 注入一个已准备的数据源。
  */
 @Configuration(proxyBeanMethods = false)
-@Import({CairnSpringConfig.class, AdminSpringConfig.class, CairnAuditConfig.class})
+@Import(CairnSpringConfig.class)
 public class CairnApplication {
 
     private static final Logger log = LoggerFactory.getLogger(CairnApplication.class);
@@ -112,7 +112,6 @@ public class CairnApplication {
     public static final class Running {
 
         private final ConfigurableApplicationContext spring;
-        private final Config cfg;
         private final AutoCloseable poolToClose;
         private volatile Ontology ontology;
         private volatile AccessPolicy policy;
@@ -120,7 +119,6 @@ public class CairnApplication {
         private Running(ConfigurableApplicationContext spring, Config cfg,
                         AutoCloseable poolToClose) {
             this.spring = spring;
-            this.cfg = cfg;
             this.poolToClose = poolToClose;
             this.ontology = cfg.ontology == null ? Ontology.empty() : cfg.ontology;
             this.policy = cfg.policy == null ? Policies.denyAll() : cfg.policy;
@@ -128,10 +126,6 @@ public class CairnApplication {
 
         public int port() {
             return ((WebServerApplicationContext) spring).getWebServer().getPort();
-        }
-
-        public ConfigurableApplicationContext context() {
-            return spring;
         }
 
         public CairnQueryService queryService() {
@@ -144,15 +138,6 @@ public class CairnApplication {
             spring.getBean(CairnQueryService.class).swapOntology(this.ontology);
             var rt = spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class);
             rt.setActive(this.ontology, rt.conceptCheckEnabled());
-            return prev;
-        }
-
-        public AccessPolicy swapPolicy(AccessPolicy p) {
-            var prev = this.policy;
-            this.policy = p == null ? Policies.denyAll() : p;
-            spring.getBean(CairnQueryService.class).swapPolicy(this.policy);
-            spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
-                    .swap(this.policy);
             return prev;
         }
 
@@ -169,21 +154,6 @@ public class CairnApplication {
                     .setBusinessConnections(open, dialect);
         }
 
-        public void setActiveOntology(Ontology o) {
-            spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
-                    .setActive(o);
-        }
-
-        public void setActiveOntology(Ontology o, boolean published) {
-            spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
-                    .setActive(o, published);
-        }
-
-        public boolean conceptCheckEnabled() {
-            return spring.getBean(com.liusongbo.cairn.web.service.OntologyRuntime.class)
-                    .conceptCheckEnabled();
-        }
-
         public AccessPolicy activePolicy() {
             return spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
                     .checkPolicy();
@@ -192,11 +162,6 @@ public class CairnApplication {
         public void setPolicyEnforced(boolean enforced) {
             spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
                     .setEnforced(enforced);
-        }
-
-        public boolean policyEnforced() {
-            return spring.getBean(com.liusongbo.cairn.web.service.PolicyRuntime.class)
-                    .enforced();
         }
 
         public void stop() {
@@ -225,9 +190,6 @@ public class CairnApplication {
     public static final class Config {
         public int port = 0;
         public DataSource dataSource;
-        public String dataSourceUrl = "";
-        public String dataSourceUser = "";
-        public String dataSourcePassword = "";
         public String adminDialect = "postgresql";
         public ModelProvider modelProvider = name -> Optional.empty();
         public AccessPolicy policy = Policies.denyAll();
@@ -251,16 +213,8 @@ public class CairnApplication {
         /**
          * 仅测试用：单模型（不读库里已发布版本）。
          *
-         * <p>合库后生产路径已经没有文件模型模式；但查询层的端到端测试
-         * 仍需要「给定一个模型 + 策略」直接起服务。它会自动建一个内存 H2
-         * 库作为 Cairn 库（空表结构），模型由内存里的 provider 提供。
-         */
-        /**
-         * 仅测试用：单模型（不读库里已发布版本）。
-         *
-         * <p>合库后生产路径只有配置库模式；查询层的端到端测试用这个直接指定
-         * 模型与策略，同时仍需通过 {@link #dataSource(DataSource)} 提供一个
-         * Cairn 库（测试用内存 H2）。
+         * <p>查询层的端到端测试用这个直接指定模型与策略，同时仍需通过
+         * {@link #dataSource(DataSource)} 提供一个 Cairn 库（测试用内存 H2）。
          */
         public static Config ofModel(SemanticModel model, int port, AccessPolicy policy) {
             Config c = new Config();
@@ -280,55 +234,9 @@ public class CairnApplication {
             return this;
         }
 
-        public Config queryDialect(SqlDialect dialect) {
-            this.queryDialect = dialect;
-            return this;
-        }
-
         public Config runner(QueryRunner runner) {
             this.runner = runner;
             return this;
-        }
-
-        public Config poolToClose(AutoCloseable pool) {
-            this.poolToClose = pool;
-            return this;
-        }
-
-        public Config ontology(Ontology ontology) {
-            this.ontology = ontology;
-            return this;
-        }
-
-        public Config conceptCheckEnabled(boolean enabled) {
-            this.conceptCheckEnabled = enabled;
-            return this;
-        }
-
-        public Config policyEnforced(boolean enforced) {
-            this.policyEnforced = enforced;
-            return this;
-        }
-
-        public Config modelProvider(ModelProvider provider) {
-            this.modelProvider = provider;
-            return this;
-        }
-
-        public Config businessConnections(Function<String, Connection> open,
-                                          Function<String, String> dialect) {
-            this.businessOpen = open;
-            this.businessDialect = dialect;
-            return this;
-        }
-
-        /** 供测试注册到 Spring 的数据源 Bean（Mapper / Repository 依赖它）。 */
-        public List<DataSource> dataSources() {
-            var out = new ArrayList<DataSource>();
-            if (dataSource != null) {
-                out.add(dataSource);
-            }
-            return out;
         }
     }
 }

@@ -24,13 +24,16 @@
    `CairnSpringConfig` 上 `@MapperScan("com.liusongbo.cairn.web.mapper")`，
    只扫 mapper 子包，避免把 service 接口误注册成 Mapper。
 3. **引入 Lombok**：只用于实体（编译期注解处理，`optional` 依赖不传递到打包产物）。
-4. **Repository 取代 Store**：原 `xxxStore` 的 public 接口不保留，业务改为调用
-   `CairnModelRepository`、`CairnOntologyRepository`、`CairnPolicyRepository`、
-   `CairnDataSourceRepository`、`CairnMetricOwnerRepository`、`CairnCommentRepository`
-   等 Repository。查询用 `LambdaQueryWrapper` / `LambdaUpdateWrapper`；
-   列表统计与审计聚合在内存里完成（先按时间窗/条件 `selectList`，再按 key 聚合），
-   不写手写 SQL；多语句写操作（发布、数据源创建/更新、策略保存、责任人保存）
-   使用 Spring `@Transactional`。
+4. **业务直接调 Mapper，不设 Repository 层**：原 `xxxStore` 与之后的
+   `Cairn*Repository` 均已移除。业务校验、乐观锁、多写事务内联到 `ModelService`、
+   `OntologyService`、`PolicyService`、`GovernanceService`、`DataSourceService`；
+   共享的启动期逻辑（默认模型初始化、策略读取）在 `util.CairnSeed`。
+   单表条件查询/更新用 `LambdaQueryWrapper` / `LambdaUpdateWrapper`；固定跨表查询
+   （`CairnModelVersionMapper.selectPublishedByModelId` / `selectMaxVersionNo`、
+   `CairnOntologyVersionMapper.selectPublishedByOntologyId` / `selectMaxVersionNo`）
+   用 Mapper 上的 `@Select` 注解 SQL（兼容 H2 MySQL 模式 / MySQL / PostgreSQL）。
+   列表统计与审计聚合在内存里完成；多语句写操作（模型创建/发布、本体创建/发布、
+   数据源创建/更新、策略保存、责任人保存）使用 Spring `@Transactional`。
 5. **审计写入**：`MybatisAuditSink`（实现 `AuditSink`）通过 `CairnAuditMapper` 写入；
    脱敏、截断、吞异常报警语义不变。`AuditQuery` / `AuditSamples` 改为
    `CairnAuditMapper` 查询 + 内存聚合。
@@ -58,8 +61,8 @@
 
 ## 后果
 
-- 实体/Mapper/Repository 分层清晰，新增列只改实体与必要的映射。
+- 实体/Mapper/Service 分层清晰，新增列只改实体与必要的映射。
 - 仍需注意：`update*` 默认不写 null，清空列（数据源密码、策略文档等）必须用
-  `LambdaUpdateWrapper.set(..., null)`；时间戳在 Repository 里显式赋值，
+  `LambdaUpdateWrapper.set(..., null)`；时间戳在 Service 持久化逻辑里显式赋值，
   不再依赖数据库 `ON UPDATE CURRENT_TIMESTAMP`。
 - 列表统计与审计聚合是内存计算，数据量很大时需要再评估是否下推 SQL。

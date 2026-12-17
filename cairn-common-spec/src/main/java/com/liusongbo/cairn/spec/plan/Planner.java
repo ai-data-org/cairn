@@ -1,7 +1,6 @@
 package com.liusongbo.cairn.spec.plan;
 
 import com.liusongbo.cairn.spec.ir.MetricQuery;
-import com.liusongbo.cairn.spec.model.Dataset;
 import com.liusongbo.cairn.spec.model.Field;
 import com.liusongbo.cairn.spec.model.JoinGraph;
 import com.liusongbo.cairn.spec.model.SemanticModel;

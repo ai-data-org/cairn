@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, type PolicyDoc, type PolicyRuleView } from '../api/admin'
+import { api, type PolicyDoc, type PolicyRuleRow, type PolicyRuleView } from '../api/admin'
 import { errorMessage } from '../api/http'
 import Pager from '../components/Pager.vue'
+import PolicyMatrix from '../components/PolicyMatrix.vue'
 
 /**
  * 权限策略 · 规则列表。
@@ -31,27 +32,70 @@ const loading = ref(false)
 const error = ref('')
 const policy = ref<PolicyDoc | null>(null)
 
+const tab = ref<'rules' | 'matrix'>('rules')
 const search = ref('')
 const kind = ref<'all' | 'allow' | 'deny'>('all')
+const roleFilter = ref<'all' | string>('all')
+const resourceKind = ref<'all' | 'dataset' | 'metric'>('all')
+const sortBy = ref<'order' | 'name' | 'effect' | 'role'>('order')
+const sortOrder = ref<'asc' | 'desc'>('asc')
 const PAGE_SIZE = 10
 const page = ref(0)
+const busy = ref(false)
+const actionError = ref('')
 
 /** 被前面规则完全挡住的规则名。匹配「第一条命中生效」。 */
 const shadowed = computed(() => new Set(policy.value?.shadowedRules ?? []))
 
 const allRules = computed<PolicyRuleView[]>(() => policy.value?.parsed?.rules ?? [])
 
+/** 规则行（带持久化 id）；老数据兜底到 parsed.rules。 */
+const ruleRows = computed<PolicyRuleRow[]>(() => {
+  const rows = policy.value?.rules
+  if (rows && rows.length) return rows
+  return allRules.value.map((r, i) => ({ ...r, id: -(i + 1), position: (i + 1) * 1000 }))
+})
+
+/** 规则里出现过的全部角色（含「所有人」的占位）。 */
+const roleOptions = computed(() => {
+  const set = new Set<string>()
+  for (const r of allRules.value) {
+    if (r.roles.length === 0) set.add('__all__')
+    else r.roles.forEach((x) => set.add(x))
+  }
+  return [...set].sort()
+})
+
 const matchedRules = computed(() => {
   const k = search.value.trim().toLowerCase()
-  return allRules.value
+  const filtered = allRules.value
     .map((r, i) => ({ rule: r, index: i }))
     .filter(({ rule }) => {
       if (kind.value !== 'all' && rule.effect !== kind.value) return false
+      if (roleFilter.value !== 'all') {
+        if (roleFilter.value === '__all__') {
+          if (rule.roles.length !== 0) return false
+        } else if (!rule.roles.includes(roleFilter.value)) {
+          return false
+        }
+      }
+      if (resourceKind.value === 'dataset' && !rule.dataset) return false
+      if (resourceKind.value === 'metric' && !rule.metric) return false
       if (!k) return true
       return [rule.name, rule.dataset, rule.metric, rule.effect, ...rule.roles]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(k))
     })
+  if (sortBy.value === 'order') {
+    return sortOrder.value === 'asc' ? filtered : [...filtered].reverse()
+  }
+  const dir = sortOrder.value === 'asc' ? 1 : -1
+  const key = (r: PolicyRuleView): string => {
+    if (sortBy.value === 'name') return r.name
+    if (sortBy.value === 'effect') return r.effect
+    return r.roles.join(',')
+  }
+  return [...filtered].sort((a, b) => dir * key(a.rule).localeCompare(key(b.rule), 'zh-CN'))
 })
 
 const pageCount = computed(() => Math.max(1, Math.ceil(matchedRules.value.length / PAGE_SIZE)))
@@ -65,7 +109,8 @@ function retarget(): void {
 }
 
 function edit(index: number): void {
-  router.push(`/policy/rules/${index}`)
+  const row = ruleRows.value[index]
+  router.push(`/policy/rules/${row ? row.id : index}`)
 }
 
 function create(): void {
@@ -83,6 +128,64 @@ async function load(): Promise<void> {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
+  }
+}
+
+const actionOk = ref('')
+
+function toWritePayload(r: PolicyRuleView, rev: number) {
+  return {
+    name: r.name,
+    roles: [...r.roles],
+    effect: r.effect,
+    ...(r.metric ? { metric: r.metric } : {}),
+    ...(r.dataset ? { dataset: r.dataset } : {}),
+    ...(r.rows?.length ? { rows: r.rows } : {}),
+    ...(r.mask?.length ? { mask: r.mask } : {}),
+    rev,
+    by: 'console',
+  }
+}
+
+async function copyRule(index: number): Promise<void> {
+  if (!policy.value) return
+  const row = ruleRows.value[index]
+  if (!row) return
+  actionError.value = ''
+  actionOk.value = ''
+  busy.value = true
+  try {
+    const copy: PolicyRuleView = JSON.parse(JSON.stringify(row))
+    copy.name = `${copy.name}（副本）`
+    await api.createPolicyRule(toWritePayload(copy, policy.value.rev))
+    await load()
+    actionOk.value = `已复制「${row.name}」到列表末尾`
+  } catch (e: unknown) {
+    actionError.value = errorMessage(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function moveRule(index: number, delta: -1 | 1): Promise<void> {
+  if (!policy.value) return
+  const target = index + delta
+  if (target < 0 || target >= ruleRows.value.length) return
+  const ids = ruleRows.value.map((r) => r.id)
+  const tmp = ids[index]
+  ids[index] = ids[target]
+  ids[target] = tmp
+  actionError.value = ''
+  actionOk.value = ''
+  busy.value = true
+  try {
+    await api.reorderPolicyRules(ids, policy.value.rev, 'console')
+    await load()
+    actionOk.value = `已${delta < 0 ? '上移' : '下移'}「${ruleRows.value[index].name}」`
+  } catch (e: unknown) {
+    actionError.value = errorMessage(e)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -111,6 +214,20 @@ onMounted(load)
     <div v-else-if="loading" class="note">加载中…</div>
 
     <template v-else>
+      <div class="tabs" role="tablist" aria-label="权限策略视图">
+        <button class="tab" :class="{ 'tab-active': tab === 'rules' }" type="button"
+          role="tab" :aria-selected="tab === 'rules'" @click="tab = 'rules'">
+          规则列表
+        </button>
+        <button class="tab" :class="{ 'tab-active': tab === 'matrix' }" type="button"
+          role="tab" :aria-selected="tab === 'matrix'" @click="tab = 'matrix'">
+          权限矩阵
+        </button>
+      </div>
+
+      <PolicyMatrix v-if="tab === 'matrix'" />
+
+      <template v-else>
       <div v-if="policy?.enforced === false" class="banner banner-info">
         <strong>服务以 <code class="code-inline">--open</code> 运行，查询侧全放行。</strong>
         这里的策略会保存，但<strong>不会生效</strong>。
@@ -137,6 +254,9 @@ onMounted(load)
         合进前一条，或者收紧前一条的角色范围。
       </div>
 
+      <p v-if="actionError" class="note note-danger" role="alert">{{ actionError }}</p>
+      <p v-if="actionOk" class="note note-ok" role="status">{{ actionOk }}</p>
+
       <div class="toolbar">
         <input
           v-model="search"
@@ -148,10 +268,36 @@ onMounted(load)
         />
         <select v-model="kind" class="input kind-select" aria-label="按效果筛选"
           @change="retarget">
-          <option value="all">全部</option>
+          <option value="all">全部效果</option>
           <option value="allow">allow</option>
           <option value="deny">deny</option>
         </select>
+        <select v-model="roleFilter" class="input kind-select" aria-label="按角色筛选"
+          @change="retarget">
+          <option value="all">全部角色</option>
+          <option value="__all__">所有人（无角色限制）</option>
+          <option v-for="r in roleOptions.filter((x) => x !== '__all__')" :key="r" :value="r">
+            {{ r }}
+          </option>
+        </select>
+        <select v-model="resourceKind" class="input kind-select" aria-label="按资源类型筛选"
+          @change="retarget">
+          <option value="all">全部资源</option>
+          <option value="dataset">按表</option>
+          <option value="metric">按指标</option>
+        </select>
+        <select v-model="sortBy" class="input kind-select" aria-label="排序依据"
+          @change="retarget">
+          <option value="order">按生效顺序</option>
+          <option value="name">按规则名</option>
+          <option value="effect">按效果</option>
+          <option value="role">按角色</option>
+        </select>
+        <button class="btn btn-quiet btn-sm" type="button"
+          :aria-label="sortOrder === 'asc' ? '切换为降序' : '切换为升序'"
+          @click="sortOrder = sortOrder === 'asc' ? 'desc' : 'asc'">
+          {{ sortOrder === 'asc' ? '↑ 升序' : '↓ 降序' }}
+        </button>
         <span class="toolbar-count">
           {{ matchedRules.length }} / {{ allRules.length }}
         </span>
@@ -218,8 +364,23 @@ onMounted(load)
                 </td>
                 <td class="col-actions" data-label="操作">
                   <button class="btn btn-quiet btn-sm" type="button"
-                    @click="edit(item.index)">
+                    :disabled="busy || item.index === 0"
+                    title="上移（更早匹配）"
+                    @click="moveRule(item.index, -1)">
+                    ↑
+                  </button>
+                  <button class="btn btn-quiet btn-sm" type="button"
+                    :disabled="busy || item.index === allRules.length - 1"
+                    title="下移（更晚匹配）"
+                    @click="moveRule(item.index, 1)">
+                    ↓
+                  </button>
+                  <button class="btn btn-quiet btn-sm" type="button" @click="edit(item.index)">
                     编辑
+                  </button>
+                  <button class="btn btn-quiet btn-sm" type="button"
+                    :disabled="busy" title="复制为一条新规则" @click="copyRule(item.index)">
+                    复制
                   </button>
                 </td>
               </tr>
@@ -240,6 +401,7 @@ onMounted(load)
         <code class="code-inline">$attr.region</code> 从调用方身份里取 ——
         <strong>取不到就拒绝</strong>，不会退化成「看全部」。
       </p>
+      </template>
     </template>
   </section>
 </template>
@@ -294,7 +456,8 @@ onMounted(load)
 }
 
 .col-no { width: 3rem; }
-.col-actions { width: 6rem; text-align: right; }
+.col-actions { width: 12rem; text-align: right; white-space: nowrap; }
+.col-actions .btn + .btn { margin-left: 2px; }
 
 .rule-name-cell { font-weight: 600; }
 .dim { color: var(--ink-soft); }

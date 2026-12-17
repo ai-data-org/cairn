@@ -788,6 +788,13 @@ export const api = {
   getPolicy: () => http.get<PolicyDoc>('/policy'),
 
   /**
+   * 角色权限矩阵：每个角色 × 已发布模型的每张表 / 每个指标 → 最终判定、
+   * 行级范围、脱敏列。只读视图，不改变策略存储形态。
+   */
+  getPolicyMatrix: (model?: string) =>
+    http.get<PolicyMatrix>(model ? `/policy/matrix?model=${encodeURIComponent(model)}` : '/policy/matrix'),
+
+  /**
    * 保存策略。`rev` 是读到的版本号，不匹配返回 409。
    *
    * 服务端**先解析再写**，格式错当场 400 并指到具体规则。
@@ -807,6 +814,21 @@ export const api = {
   checkPolicy: (req: PolicyCheckRequest) =>
     http.post<PolicyCheckResult>('/policy/check', req),
 
+  /** 规则列表（带持久化 id 与 position）。 */
+  listPolicyRules: () => http.get<{ rules: PolicyRuleRow[]; rev: number; default: 'allow' | 'deny' }>('/policy/rules'),
+
+  createPolicyRule: (req: PolicyRuleWriteRequest) =>
+    http.post<{ rule: PolicyRuleRow; rev: number; ruleCount: number }>('/policy/rules', req),
+
+  updatePolicyRule: (id: number, req: PolicyRuleWriteRequest) =>
+    http.put<{ rule: PolicyRuleRow; rev: number; ruleCount: number }>(`/policy/rules/${id}`, req),
+
+  deletePolicyRule: (id: number, rev: number, by: string) =>
+    http.delete<{ rev: number; ruleCount: number }>(`/policy/rules/${id}?rev=${rev}&by=${encodeURIComponent(by)}`),
+
+  reorderPolicyRules: (ids: number[], rev: number, by: string) =>
+    http.post<{ rev: number; ruleCount: number }>('/policy/rules/reorder', { ids, rev, by }),
+
   /**
    * 把表单里的规则列表写成策略文档。**不保存** —— 返回的是改好的原文。
    *
@@ -816,6 +838,42 @@ export const api = {
    */
   structurePolicy: (parsed: PolicyStructureInput) =>
     http.post<{ doc: string }>('/policy/structure', { parsed }),
+}
+
+/** 角色权限矩阵（只读视图）。 */
+export interface PolicyMatrix {
+  enforced?: boolean
+  configured: boolean
+  default: 'allow' | 'deny'
+  parseError?: string
+  note?: string
+  /** 列：`__anonymous__` 表示无角色（匿名）；其余是规则里出现过的角色名。 */
+  roles: string[]
+  models: PolicyMatrixModel[]
+}
+
+export interface PolicyMatrixModel {
+  name: string
+  datasets: Array<{
+    name: string
+    cells: Record<string, PolicyMatrixCell>
+  }>
+  metrics: Array<{
+    name: string
+    owner?: string
+    cells: Record<string, PolicyMatrixCell>
+  }>
+}
+
+export interface PolicyMatrixCell {
+  verdict: 'ALLOW' | 'DENY'
+  /** 命中的规则名。空 = 按 default 处理。 */
+  rule?: string
+  rowScope?: {
+    kind: 'UNRESTRICTED' | 'RESTRICTED'
+    filters?: Array<{ field: string; operator: string; value?: string }>
+  }
+  maskedFields?: string[]
 }
 
 /** 结构化写策略的输入。形状与 PolicyLoader 的输出对齐。 */
@@ -830,6 +888,24 @@ export interface PolicyStructureInput {
     rows?: Array<{ field: string; operator: string; value?: string }>
     mask?: string[]
   }>
+}
+
+/** 持久化的规则行（带 id/position）。 */
+export interface PolicyRuleRow extends PolicyRuleView {
+  id: number
+  position: number
+}
+
+export interface PolicyRuleWriteRequest {
+  name: string
+  roles: string[]
+  effect: 'allow' | 'deny'
+  metric?: string
+  dataset?: string
+  rows?: Array<{ field: string; operator: string; value?: string }>
+  mask?: string[]
+  rev: number
+  by: string
 }
 
 /** 策略文档（原文 + 解析结果）。 */
@@ -853,6 +929,8 @@ export interface PolicyDoc {
     default: 'allow' | 'deny'
     rules: PolicyRuleView[]
   }
+  /** 规则行（带持久化 id/position，按生效顺序）。 */
+  rules?: PolicyRuleRow[]
   /** 库里那份解析不了时的原因。有它就说明现在跑的是全拒。 */
   parseError?: string
   /**

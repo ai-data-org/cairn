@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.web.service;
 
-import com.liusongbo.cairn.exec.DataSourceConfig;
 import com.liusongbo.cairn.spec.Cairn;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;
@@ -14,15 +13,19 @@ import com.liusongbo.cairn.spec.ossie.ModelLint;
 import com.liusongbo.cairn.spec.plan.CompileResult;
 import com.liusongbo.cairn.spec.tool.CrossModelLineage;
 import com.liusongbo.cairn.spec.tool.Lineage;
-import com.liusongbo.cairn.web.RequestValidationException;
-import com.liusongbo.cairn.web.config.AuditSamples;
-import com.liusongbo.cairn.web.config.ClosureTableCheck;
-import com.liusongbo.cairn.web.config.ConceptEditor;
-import com.liusongbo.cairn.web.config.ImpactAnalysis;
-import com.liusongbo.cairn.web.config.CairnModelRepository;
-import com.liusongbo.cairn.web.config.ModelDocuments;
+import com.liusongbo.cairn.web.http.RequestValidationException;
+import com.liusongbo.cairn.web.audit.AuditSamples;
+import com.liusongbo.cairn.web.util.ConceptEditor;
+import com.liusongbo.cairn.web.util.ImpactAnalysis;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.liusongbo.cairn.web.entity.CairnModel;
+import com.liusongbo.cairn.web.entity.CairnModelRelease;
+import com.liusongbo.cairn.web.mapper.CairnModelMapper;
+import com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper;
+import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
+import com.liusongbo.cairn.web.util.ModelDocuments;
 import com.liusongbo.cairn.web.entity.CairnModelVersion;
-import com.liusongbo.cairn.web.config.TableExistenceCheck;
 import com.liusongbo.cairn.web.dto.CreateModelResponse;
 import com.liusongbo.cairn.web.dto.DeleteModelResponse;
 import com.liusongbo.cairn.web.dto.EditConceptsRequest;
@@ -36,12 +39,16 @@ import com.liusongbo.cairn.web.dto.PublishRequest;
 import com.liusongbo.cairn.web.dto.UpdateDraftRequest;
 import com.liusongbo.cairn.web.dto.VersionListResponse;
 import com.liusongbo.cairn.web.dto.VersionSummary;
-import com.liusongbo.cairn.web.support.AdminSupport;
+import com.liusongbo.cairn.web.util.AdminSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Optional;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -57,28 +64,29 @@ public class ModelService {
 
     private static final Logger log = LoggerFactory.getLogger(ModelService.class);
 
-    private final CairnModelRepository store;
+    private final CairnModelMapper models;
+    private final CairnModelVersionMapper versions;
+    private final CairnModelReleaseMapper releases;
     private final OntologyRuntime ontologyRuntime;
     private final PublishedModels publishedModels;
     private final BusinessDataSource businessDataSource;
     private final AuditSamples auditSamples;
     private final String defaultDialect;
 
-    public ModelService(CairnModelRepository store, OntologyRuntime ontologyRuntime,
+    public ModelService(CairnModelMapper models, CairnModelVersionMapper versions,
+                        CairnModelReleaseMapper releases, OntologyRuntime ontologyRuntime,
                         PublishedModels publishedModels, BusinessDataSource businessDataSource,
                         AuditSamples auditSamples,
                         @org.springframework.beans.factory.annotation.Value(
                                 "${cairn.admin-dialect:postgresql}") String defaultDialect) {
-        this.store = store;
+        this.models = models;
+        this.versions = versions;
+        this.releases = releases;
         this.ontologyRuntime = ontologyRuntime;
         this.publishedModels = publishedModels;
         this.businessDataSource = businessDataSource;
         this.auditSamples = auditSamples;
         this.defaultDialect = defaultDialect;
-    }
-
-    private String metaDefaultDialect() {
-        return defaultDialect;
     }
 
     // ────────────────────────────────────────────────────────
@@ -87,15 +95,15 @@ public class ModelService {
 
     public ModelListResponse listModels(String q, String status, Integer pageParam, Integer sizeParam)
             {
-        var stats = store.statsByModelId();
-        var all = store.listModels();
+        var stats = statsByModelId();
+        var all = listModels();
 
         int totalPublished = 0;
         int totalUnpublished = 0;
         int totalPending = 0;
         for (var m : all) {
-            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
-            boolean pub = store.published(m.id()).isPresent();
+            var st = stats.getOrDefault(m.getId(), ModelStats.empty());
+            boolean pub = published(m.getId()).isPresent();
             if (pub) {
                 totalPublished++;
             } else {
@@ -106,15 +114,15 @@ public class ModelService {
             }
         }
 
-        var filtered = new ArrayList<CairnModelRepository.ModelSummary>();
+        var filtered = new ArrayList<CairnModel>();
         for (var m : all) {
-            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
-            boolean pub = store.published(m.id()).isPresent();
+            var st = stats.getOrDefault(m.getId(), ModelStats.empty());
+            boolean pub = published(m.getId()).isPresent();
             if (q != null && !q.isBlank()) {
                 String k = q.trim().toLowerCase(Locale.ROOT);
-                boolean hit = m.name().toLowerCase(Locale.ROOT).contains(k)
-                        || (m.description() != null
-                            && m.description().toLowerCase(Locale.ROOT).contains(k));
+                boolean hit = m.getName().toLowerCase(Locale.ROOT).contains(k)
+                        || (m.getDescription() != null
+                            && m.getDescription().toLowerCase(Locale.ROOT).contains(k));
                 if (!hit) {
                     continue;
                 }
@@ -135,7 +143,7 @@ public class ModelService {
 
         int page = pageParam == null ? 0 : pageParam;
         int size = sizeParam == null ? 0 : sizeParam;
-        List<CairnModelRepository.ModelSummary> shown = filtered;
+        List<CairnModel> shown = filtered;
         Integer respPage = null;
         Integer respSize = null;
         if (page > 0 && size > 0) {
@@ -148,10 +156,10 @@ public class ModelService {
 
         List<ModelSummaryView> views = new ArrayList<>();
         for (var m : shown) {
-            var pub = store.published(m.id());
-            var st = stats.getOrDefault(m.id(), CairnModelRepository.ModelStats.empty());
+            var pub = published(m.getId());
+            var st = stats.getOrDefault(m.getId(), ModelStats.empty());
             views.add(new ModelSummaryView(
-                    m.id(), m.name(), m.description(),
+                    m.getId(), m.getName(), m.getDescription(),
                     pub.isPresent(),
                     pub.map(CairnModelVersion::getVersionNo).orElse(null),
                     pub.map(CairnModelVersion::getId).orElse(null),
@@ -165,11 +173,12 @@ public class ModelService {
                 new ModelTotals(totalPublished, totalUnpublished, totalPending));
     }
 
+    @Transactional
     public CreateModelResponse createModel(String name, String description, String by)
             {
         AdminSupport.requireText(name, "name");
         AdminSupport.requireText(description, "description");
-        long id = store.createModel(name, description);
+        long id = createModel(name, description);
 
         String actor = AdminSupport.textOr(by, "anonymous");
         String initial = "version: \"0.3.0.dev0\"\n"
@@ -182,16 +191,16 @@ public class ModelService {
                 + "    fields:\n"
                 + "      - name: id\n"
                 + "        expression: {sql: id}\n";
-        long draftId = store.createDraft(id, initial, actor).getId();
+        long draftId = createDraft(id, initial, actor).getId();
         return new CreateModelResponse(id, name, draftId);
     }
 
     public DeleteModelResponse deleteModel(String name) {
-        var model = store.findModelByName(name).orElseThrow(() ->
+        var model = findModelByName(name).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + name));
-        boolean published = store.published(model.id()).isPresent();
+        boolean published = published(model.getId()).isPresent();
         try {
-            store.deleteModel(model.id());
+            deleteModel(model.getId());
         } catch (IllegalArgumentException e) {
             throw new RequestValidationException(409, "cannot_delete", e.getMessage());
         }
@@ -208,28 +217,28 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public VersionListResponse listVersions(String modelName) {
-        var model = store.findModelByName(modelName).orElseThrow(() ->
+        var model = findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         List<VersionSummary> out = new ArrayList<>();
-        for (var v : store.listVersions(model.id())) {
+        for (var v : listVersions(model.getId())) {
             out.add(new VersionSummary(
                     v.getId(), v.getVersionNo(), v.getStatus().name(), v.getRev(),
                     v.getCreatedBy(), v.getUpdatedBy()));
         }
-        return new VersionListResponse(model.id(), model.name(), out);
+        return new VersionListResponse(model.getId(), model.getName(), out);
     }
 
     public ModelVersionView createDraft(String modelName, String doc, String by)
             {
-        var model = store.findModelByName(modelName).orElseThrow(() ->
+        var model = findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         AdminSupport.requireText(doc, "doc");
-        var v = store.createDraft(model.id(), doc, AdminSupport.textOr(by, "anonymous"));
+        var v = createDraft(model.getId(), doc, AdminSupport.textOr(by, "anonymous"));
         return versionView(v);
     }
 
     public ModelVersionView getVersion(long id) {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         return versionView(v);
     }
@@ -237,7 +246,7 @@ public class ModelService {
     public ModelVersionView updateDraft(long id, UpdateDraftRequest req) {
         String doc = AdminSupport.requireText(req.doc(), "doc");
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
-        var v = store.updateDraft(id, doc, rev,
+        var v = updateDraft(id, doc, rev,
                 AdminSupport.textOr(req.by(), "anonymous"));
         return versionView(v);
     }
@@ -247,11 +256,12 @@ public class ModelService {
                 v.getStatus().name(), v.getRev(), v.getCreatedBy(), v.getUpdatedBy(), v.getDoc());
     }
 
+    @Transactional
     public Map<String, Object> publish(long id, PublishRequest req) {
         String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
         String note = req == null ? null : req.note();
 
-        var version = store.byId(id).orElseThrow(() ->
+        var version = versionById(id).orElseThrow(() ->
                 new IllegalArgumentException("版本不存在：" + id));
         var model = ModelDocuments.validate(version.getDoc());
 
@@ -331,8 +341,8 @@ public class ModelService {
                     "checkedDatasets", model.datasets().size());
         }
 
-        store.publish(id, by, note);
-        var v = store.byId(id).orElseThrow();
+        publishVersion(id, by, note);
+        var v = versionById(id).orElseThrow();
         Map<String, Object> resp = AdminSupport.versionMap(v);
         resp.put("tableCheck", checkNote);
         if (model.relationships().stream().noneMatch(r -> r.hasClosure())) {
@@ -359,7 +369,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> lint(long id) {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
         try {
@@ -383,11 +393,11 @@ public class ModelService {
     }
 
     public Map<String, Object> preview(long id, PreviewRequest req) {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         List<String> metrics = req.metrics() == null ? List.of() : req.metrics();
         List<String> groupBy = req.groupBy() == null ? List.of() : req.groupBy();
-        String dialect = AdminSupport.textOr(req.dialect(), metaDefaultDialect());
+        String dialect = AdminSupport.textOr(req.dialect(), defaultDialect);
 
         Map<String, Object> out = new LinkedHashMap<>();
         try {
@@ -420,7 +430,7 @@ public class ModelService {
 
     public Map<String, Object> impact(long id, Integer daysParam, Integer limitParam)
             {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out = new LinkedHashMap<>();
 
@@ -444,12 +454,12 @@ public class ModelService {
             }
 
             var newModel = ModelDocuments.validate(v.getDoc());
-            SemanticModel oldModel = store.published(v.getModelId())
+            SemanticModel oldModel = published(v.getModelId())
                     .map(pub -> ModelDocuments.validate(pub.getDoc()))
                     .orElse(null);
 
             var report = ImpactAnalysis.analyze(
-                    oldModel, newModel, samples, SqlDialect.of(metaDefaultDialect()));
+                    oldModel, newModel, samples, SqlDialect.of(defaultDialect));
 
             out.put("available", true);
             out.put("days", days);
@@ -493,7 +503,7 @@ public class ModelService {
 
     public Map<String, Object> lineage(long id, String oneMetric, String oneField)
             {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         SemanticModel model;
         try {
@@ -714,7 +724,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> modelStructureGet(long id) {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         Map<String, Object> out;
         try {
@@ -734,7 +744,7 @@ public class ModelService {
 
     public Map<String, Object> modelStructurePost(long id, ModelStructureRequest req)
             {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         if (v.getStatus() != CairnModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "not_draft",
@@ -923,7 +933,7 @@ public class ModelService {
     // ────────────────────────────────────────────────────────
 
     public Map<String, Object> editConcepts(long id, EditConceptsRequest req) {
-        var v = store.byId(id).orElseThrow(() ->
+        var v = versionById(id).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "版本不存在"));
         if (v.getStatus() != CairnModelVersion.Status.DRAFT) {
             throw new RequestValidationException(409, "invalid_state",
@@ -962,4 +972,195 @@ public class ModelService {
         out.put("note", "已生成新文档，尚未保存 —— 请检查后点保存");
         return out;
     }
+
+    // ────────────────────────────────────────────────────────
+    // 持久化（Mapper 直连）
+    // ────────────────────────────────────────────────────────
+
+    /** 列表页用的模型行。 */
+    private record ModelStats(long versionCount, long draftCount,
+                              Instant lastPublishedAt, String lastUpdatedBy) {
+        static ModelStats empty() {
+            return new ModelStats(0, 0, null, null);
+        }
+    }
+
+    private List<CairnModel> listModels() {
+        return models.selectList(new LambdaQueryWrapper<CairnModel>()
+                .isNull(CairnModel::getDeletedAt)
+                .orderByAsc(CairnModel::getName));
+    }
+
+    private Optional<CairnModel> findModelByName(String name) {
+        return Optional.ofNullable(models.selectOne(new LambdaQueryWrapper<CairnModel>()
+                .eq(CairnModel::getName, name)
+                .isNull(CairnModel::getDeletedAt)));
+    }
+
+    private Map<Long, ModelStats> statsByModelId() {
+        Map<Long, ModelStats> out = new HashMap<>();
+        for (var m : listModels()) {
+            out.put(m.getId(), ModelStats.empty());
+        }
+        List<CairnModelVersion> all = versions.selectList(
+                new LambdaQueryWrapper<CairnModelVersion>()
+                        .select(CairnModelVersion::getModelId,
+                                CairnModelVersion::getStatus,
+                                CairnModelVersion::getPublishedAt,
+                                CairnModelVersion::getUpdatedAt,
+                                CairnModelVersion::getUpdatedBy));
+        Map<Long, long[]> counts = new HashMap<>();
+        Map<Long, Instant> lastPublished = new HashMap<>();
+        Map<Long, Instant> lastUpdated = new HashMap<>();
+        Map<Long, String> lastUpdatedBy = new HashMap<>();
+        for (var v : all) {
+            long id = v.getModelId();
+            long[] c = counts.computeIfAbsent(id, k -> new long[2]);
+            c[0]++;
+            if (v.getStatus() == CairnModelVersion.Status.DRAFT) {
+                c[1]++;
+            }
+            if (v.getPublishedAt() != null) {
+                Instant cur = lastPublished.get(id);
+                if (cur == null || v.getPublishedAt().isAfter(cur)) {
+                    lastPublished.put(id, v.getPublishedAt());
+                }
+            }
+            Instant u = v.getUpdatedAt();
+            Instant prev = lastUpdated.get(id);
+            if (u != null && (prev == null || u.isAfter(prev))) {
+                lastUpdated.put(id, u);
+                lastUpdatedBy.put(id, v.getUpdatedBy());
+            }
+        }
+        for (var e : counts.entrySet()) {
+            if (out.containsKey(e.getKey())) {
+                out.put(e.getKey(), new ModelStats(
+                        e.getValue()[0], e.getValue()[1],
+                        lastPublished.get(e.getKey()), lastUpdatedBy.get(e.getKey())));
+            }
+        }
+        return out;
+    }
+
+    private long createModel(String name, String description) {
+        validateModelName(name);
+        if (models.selectCount(new LambdaQueryWrapper<CairnModel>()
+                .eq(CairnModel::getName, name)) > 0) {
+            throw new IllegalArgumentException("模型「" + name + "」已存在");
+        }
+        CairnModel m = new CairnModel();
+        m.setName(name);
+        m.setDescription(description);
+        m.setCreatedAt(Instant.now());
+        models.insert(m);
+        return m.getId();
+    }
+
+    private void deleteModel(long modelId) {
+        int n = models.update(null, new LambdaUpdateWrapper<CairnModel>()
+                .eq(CairnModel::getId, modelId)
+                .isNull(CairnModel::getDeletedAt)
+                .set(CairnModel::getDeletedAt, Instant.now()));
+        if (n == 0) {
+            throw new IllegalArgumentException("模型不存在或已废弃：" + modelId);
+        }
+    }
+
+    private List<CairnModelVersion> listVersions(long modelId) {
+        return versions.selectList(new LambdaQueryWrapper<CairnModelVersion>()
+                .eq(CairnModelVersion::getModelId, modelId)
+                .orderByDesc(CairnModelVersion::getVersionNo));
+    }
+
+    private Optional<CairnModelVersion> published(long modelId) {
+        return Optional.ofNullable(versions.selectPublishedByModelId(modelId));
+    }
+
+    private Optional<CairnModelVersion> versionById(long versionId) {
+        return Optional.ofNullable(versions.selectById(versionId));
+    }
+
+    private CairnModelVersion createDraft(long modelId, String doc, String by) {
+        ModelDocuments.validate(doc);
+        int next = versions.selectMaxVersionNo(modelId) + 1;
+        Instant now = Instant.now();
+        CairnModelVersion v = new CairnModelVersion();
+        v.setModelId(modelId);
+        v.setVersionNo(next);
+        v.setStatus(CairnModelVersion.Status.DRAFT);
+        v.setDoc(doc);
+        v.setRev(1);
+        v.setCreatedBy(by);
+        v.setCreatedAt(now);
+        v.setUpdatedBy(by);
+        v.setUpdatedAt(now);
+        versions.insert(v);
+        return versions.selectById(v.getId());
+    }
+
+    private CairnModelVersion updateDraft(long versionId, String doc, int expectedRev, String by) {
+        ModelDocuments.validate(doc);
+        CairnModelVersion current = versions.selectById(versionId);
+        if (current == null) {
+            throw new IllegalArgumentException("版本不存在：" + versionId);
+        }
+        if (current.getStatus() != CairnModelVersion.Status.DRAFT) {
+            throw new IllegalStateException(
+                    "只有草稿能改。这个版本是 " + current.getStatus()
+                            + " —— 已发布的版本不可变（ADR-0010）");
+        }
+        int currentRev = current.getRev() == null ? 0 : current.getRev();
+        if (currentRev != expectedRev) {
+            throw com.liusongbo.cairn.web.http.OptimisticLockConflictException
+                    .version(versionId, expectedRev, currentRev);
+        }
+        int n = versions.update(null, new LambdaUpdateWrapper<CairnModelVersion>()
+                .eq(CairnModelVersion::getId, versionId)
+                .eq(CairnModelVersion::getRev, expectedRev)
+                .set(CairnModelVersion::getDoc, doc)
+                .set(CairnModelVersion::getRev, expectedRev + 1)
+                .set(CairnModelVersion::getUpdatedBy, by)
+                .set(CairnModelVersion::getUpdatedAt, Instant.now()));
+        if (n == 0) {
+            throw com.liusongbo.cairn.web.http.OptimisticLockConflictException
+                    .version(versionId, expectedRev, -1);
+        }
+        return versions.selectById(versionId);
+    }
+
+    private void publishVersion(long versionId, String by, String note) {
+        CairnModelVersion v = versions.selectById(versionId);
+        if (v == null) {
+            throw new IllegalArgumentException("版本不存在：" + versionId);
+        }
+        ModelDocuments.validate(v.getDoc());
+        Instant now = Instant.now();
+        versions.update(null, new LambdaUpdateWrapper<CairnModelVersion>()
+                .eq(CairnModelVersion::getModelId, v.getModelId())
+                .eq(CairnModelVersion::getStatus, CairnModelVersion.Status.PUBLISHED)
+                .set(CairnModelVersion::getStatus, CairnModelVersion.Status.ARCHIVED)
+                .set(CairnModelVersion::getUpdatedAt, now));
+        versions.update(null, new LambdaUpdateWrapper<CairnModelVersion>()
+                .eq(CairnModelVersion::getId, versionId)
+                .set(CairnModelVersion::getStatus, CairnModelVersion.Status.PUBLISHED)
+                .set(CairnModelVersion::getPublishedBy, by)
+                .set(CairnModelVersion::getPublishedAt, now)
+                .set(CairnModelVersion::getUpdatedAt, now));
+        CairnModelRelease r = new CairnModelRelease();
+        r.setModelId(v.getModelId());
+        r.setVersionId(versionId);
+        r.setReleasedBy(by);
+        r.setReleasedAt(now);
+        r.setNote(note);
+        releases.insert(r);
+    }
+
+    private static void validateModelName(String name) {
+        if (name == null || !name.matches("[a-zA-Z][a-zA-Z0-9_-]{0,63}")) {
+            throw new IllegalArgumentException(
+                    "模型名必须以字母开头，只含字母数字下划线短横，最长 64");
+        }
+    }
+
 }

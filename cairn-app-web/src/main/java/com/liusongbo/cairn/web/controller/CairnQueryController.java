@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import com.liusongbo.cairn.web.http.Result;
 
 /**
  * 查询语义层的 HTTP 端点。
@@ -72,11 +73,6 @@ public class CairnQueryController {
     @GetMapping(value = "/models", produces = MediaType.APPLICATION_JSON_VALUE)
     public JsonNode models() {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
-        if (!service.dynamicModels()) {
-            out.put("dynamic", false);
-            out.put("note", "当前以文件模式运行，只有一个模型");
-            return out;
-        }
         out.put("dynamic", true);
         var arr = out.putArray("models");
         for (String name : service.availableModels()) {

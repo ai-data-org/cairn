@@ -1,6 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.Result;
 import com.liusongbo.cairn.web.dto.ConceptListResponse;
 import com.liusongbo.cairn.web.dto.MetaResponse;
 import com.liusongbo.cairn.web.service.MetaService;

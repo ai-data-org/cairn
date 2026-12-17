@@ -1,7 +1,7 @@
 package com.liusongbo.cairn.web.controller;
 
-import com.liusongbo.cairn.web.RequestValidationException;
-import com.liusongbo.cairn.web.Result;
+import com.liusongbo.cairn.web.http.RequestValidationException;
+import com.liusongbo.cairn.web.http.Result;
 import com.liusongbo.cairn.web.dto.CommentCreateRequest;
 import com.liusongbo.cairn.web.dto.OwnerSaveRequest;
 import com.liusongbo.cairn.web.service.GovernanceService;

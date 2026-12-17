@@ -137,12 +137,21 @@ Boot 4 的 web 层用 Jackson 3（`tools.jackson`），Cairn 的代码用 Jackso
   错误由 `GlobalExceptionHandler` 统一映射为 `{code, message, details}`（无 `status`）
 - 全栈（web、mcp、common 模块）统一使用 Spring Boot 4 的 Jackson 3（`tools.jackson`），
   不再使用 Jackson 2 的 `ObjectMapper`；注解仍来自 `com.fasterxml.jackson.annotation`
-- MCP SDK 0.17.2 通过 `CairnMcpJson` 接入 Jackson 3（`mcp-json-jackson3` + networknt 适配器）
+- MCP SDK 0.17.2 通过 `CairnMcpJson` 接入 Jackson 3（`mcp-json-jackson3`）
 - 基础包名按模块统一为 `com.liusongbo.cairn.<module>`（`spec` / `ontology` / `exec` / `web` / `mcp`）
 - **单一应用、单一端口**（2026-12-16）：`CairnApplication.start(Config)` 是唯一启动入口，
   查询端点与配置台共用一个 Spring 上下文、一个内嵌 Tomcat、一个端口（默认 8080）；
   文件模式（`serve model.yaml`）不装配配置台，配置库模式（`serve --store`）才装配
-  （`cairn.admin.enabled=true` 条件导入 `AdminSpringConfig` + `AdminBeans`）
+  （阶段 5 收尾后已统一为单应用：`CairnSpringConfig` 直接声明持久化 bean，
+  `AdminSpringConfig` / `AdminBeans` 配置类已删除）
+- **包结构整理**（2026-12-17）：`web` 根目录只保留 `CairnApplication` 与启动类
+  （启动类移到 `bootstrap.Main`）；`Result` / `GlobalExceptionHandler` /
+  `RequestValidationException` / `OptimisticLockConflictException` 移到 `http`；
+  `secret` 与 `support` 合并进 `util`（`SecretCipher`、`LocalMasterKeyCipher`、
+  `AdminSupport` 及文档校验、检查工具）；业务 Service 直接调用 Mapper，不再有 `repository` 层；
+  `config` 只保留配置绑定与装配（`CairnProperties`、`CairnConfig`、
+  `CairnSpringConfig`）；`AuditQuery` / `AuditSamples` 归入 `audit`；
+  `HealthWatch` / `CatalogSearch` / `ModelProvider` / `StoreBackedProvider` 归入 `service`
 - **去掉共享上下文对象 `AdminContext`**：原先由它持有的状态拆成标准 Spring bean ——
   `OntologyRuntime`、`PolicyRuntime`、`PublishedModels`、`BusinessDataSource`、
   `MetaService`，以及注入到服务里的 `AuditReadConnection`；服务与控制器只通过构造器注入
@@ -159,5 +168,5 @@ Boot 4 的 web 层用 Jackson 3（`tools.jackson`），Cairn 的代码用 Jackso
   宽松绑定覆盖 yml（`CAIRN_JDBC_URL` → `cairn.jdbc.url`），既有部署方式不变
 - **审计查询 DTO 化**（2026-12-16）：`GET /api/v1/audit` 返回强类型
   `AuditPageResponse` / `AuditEntryView` / `AuditStatsView` / `AuditCountView`，
-  `AuditQuery` 与 `AuditSamples` 改为 Spring bean（`AdminBeans`），不再由服务里
+  `AuditQuery` 与 `AuditSamples` 改为 Spring bean（`CairnSpringConfig`），不再由服务里
   `new` 出来；`AuditSamples.availableCount` 等未使用方法已删除

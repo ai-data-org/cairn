@@ -67,11 +67,6 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
                         QueryPlan plan, List<Diagnostic> notes) {
             this(sql, params, executionPlan, plan, notes, null);
         }
-
-        /** 没有警告的便捷判断。 */
-        public boolean clean() {
-            return notes.isEmpty();
-        }
     }
 
     /**

@@ -64,10 +64,6 @@ public record Field(
                 type, null, null);
     }
 
-    public static Field time(String name, LogicalType type) {
-        return new Field(name, name, true, type, null, null);
-    }
-
     /**
      * Ossie 的逻辑类型。只保留编译需要的区分：
      * 数值能否聚合、时间能否截断、其他原样传递。

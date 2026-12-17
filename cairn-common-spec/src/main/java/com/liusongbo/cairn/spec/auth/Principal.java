@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.spec.auth;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 

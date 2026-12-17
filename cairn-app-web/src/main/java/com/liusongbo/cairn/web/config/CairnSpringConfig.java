@@ -1,23 +1,40 @@
 package com.liusongbo.cairn.web.config;
 
 import com.liusongbo.cairn.ontology.Ontology;
-import com.liusongbo.cairn.web.audit.AuditSink;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
-import com.liusongbo.cairn.web.GlobalExceptionHandler;
-import com.liusongbo.cairn.web.controller.CairnQueryController;
-import com.liusongbo.cairn.web.service.CairnQueryService;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
+import com.liusongbo.cairn.web.audit.AuditQuery;
+import com.liusongbo.cairn.web.audit.AuditSamples;
+import com.liusongbo.cairn.web.audit.AuditSink;
+import com.liusongbo.cairn.web.audit.LegacyAuditMigration;
+import com.liusongbo.cairn.web.audit.MybatisAuditSink;
+import com.liusongbo.cairn.web.http.GlobalExceptionHandler;
+import com.liusongbo.cairn.web.mapper.CairnAuditMapper;
+import com.liusongbo.cairn.web.service.CairnQueryService;
+import com.liusongbo.cairn.web.service.HealthWatch;
+import com.liusongbo.cairn.web.service.ModelProvider;
+import com.liusongbo.cairn.web.util.LocalMasterKeyCipher;
+import com.liusongbo.cairn.web.util.SchemaInitializer;
+import com.liusongbo.cairn.web.util.SecretCipher;
+import com.liusongbo.cairn.web.util.CairnSeed;
+import org.mybatis.spring.annotation.MapperScan;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
-import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+
+import javax.sql.DataSource;
+import java.util.Set;
 
 /**
  * 查询服务的 Spring 配置。
@@ -28,7 +45,7 @@ import org.mybatis.spring.annotation.MapperScan;
  *
  * <ol>
  *   <li><b>独立运行</b>（{@code cairn serve}）：由 {@link
- *       com.liusongbo.cairn.web.Main} 从环境变量造出模型、策略、数据源，
+ *       com.liusongbo.cairn.web.bootstrap.Main} 从环境变量造出模型、策略、数据源，
  *       再通过 {@code SpringApplicationBuilder} 的 initializer 注册成单例。</li>
  *   <li><b>嵌入</b>到别人的 Spring 应用里：对方已有自己的 ModelProvider /
  *       AccessPolicy / 数据源 bean，我们不该覆盖。</li>
@@ -42,15 +59,14 @@ import org.mybatis.spring.annotation.MapperScan;
 @EnableConfigurationProperties(CairnProperties.class)
 // 只扫 mapper 子包：扫到 service 接口会被 MyBatis 误注册成 Mapper
 @MapperScan({"com.liusongbo.cairn.web.mapper"})
-// **只扫查询端点**与全局异常处理。配置台的控制器/服务由 AdminSpringConfig 扫描，
-// 统一应用（CairnApplication）会同时导入两者；文件模式只需要本类。
-@Import({GlobalExceptionHandler.class, CairnAuditConfig.class})
-@ComponentScan(basePackageClasses = CairnQueryController.class,
-        useDefaultFilters = false,
-        includeFilters = @ComponentScan.Filter(
-                type = FilterType.ASSIGNABLE_TYPE,
-                classes = {CairnQueryController.class}))
+@Import({GlobalExceptionHandler.class})
+@ComponentScan(basePackages = {
+        "com.liusongbo.cairn.web.controller",
+        "com.liusongbo.cairn.web.service"
+})
 public class CairnSpringConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(CairnSpringConfig.class);
 
     /**
      * 查询服务本体：把模型来源、策略、执行器、审计与方言装在一起。
@@ -100,5 +116,104 @@ public class CairnSpringConfig {
     public Ontology ontology() {
         return Ontology.empty();
     }
+
+    /**
+     * 审计写入器：Cairn 统一库 {@code cairn_audit}（ADR-0035）。
+     *
+     * <p>写失败由 {@link MybatisAuditSink#record} 记日志，不阻断查询。
+     */
+    @Bean
+    @ConditionalOnMissingBean(AuditSink.class)
+    public AuditSink auditSink(CairnAuditMapper mapper, CairnProperties props) {
+        Set<String> fields = props.audit().sensitiveFieldSet();
+        log.info("审计写入 Cairn 统一库，脱敏字段：{}", fields);
+        return new MybatisAuditSink(mapper, fields);
+    }
+
+
+    // ── Cairn 统一库：主密钥 / 启动初始化 ──
+
+    @Bean
+    public HealthWatch healthWatch(
+            com.liusongbo.cairn.web.mapper.CairnHealthSnapshotMapper mapper) {
+        return new HealthWatch(mapper);
+    }
+
+    @Bean
+    public AuditQuery auditQuery(com.liusongbo.cairn.web.mapper.CairnAuditMapper mapper) {
+        return new AuditQuery(mapper);
+    }
+
+    @Bean
+    public AuditSamples auditSamples(com.liusongbo.cairn.web.mapper.CairnAuditMapper mapper) {
+        return new AuditSamples(mapper);
+    }
+
+    /**
+     * 启动时确保 Cairn 统一库的表结构就绪（含审计表，见 ADR-0035），
+     * 并补齐默认模型。
+     *
+     * <p>作为 ApplicationRunner 在任何请求进来之前执行；失败则启动失败 ——
+     * 库结构不对时继续启动只会让第一个请求拿到 500。
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public ApplicationRunner cairnSchemaInitializer(
+            DataSource dataSource,
+            com.liusongbo.cairn.web.mapper.CairnModelMapper models,
+            com.liusongbo.cairn.web.mapper.CairnModelVersionMapper versions) {
+        return args -> {
+            try {
+                SchemaInitializer.ensureSchema(dataSource);
+                CairnSeed.ensureDefaultModel(models, versions);
+                log.info("Cairn 库表结构已就绪");
+            } catch (Exception e) {
+                throw new IllegalStateException("初始化 Cairn 库表失败：" + e.getMessage(), e);
+            }
+        };
+    }
+
+    /**
+     * 旧独立审计库 → Cairn 统一库的一次性数据迁移（ADR-0035）。
+     *
+     * <p>配置了 {@code CAIRN_LEGACY_AUDIT_JDBC_URL}（及可选 USER / PASSWORD）
+     * 时启动自动迁移，按 trace_id 幂等去重。未配置时什么都不做。
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE + 10)
+    public ApplicationRunner cairnLegacyAuditMigration(DataSource dataSource) {
+        return args -> {
+            String url = System.getenv("CAIRN_LEGACY_AUDIT_JDBC_URL");
+            if (url == null || url.isBlank()) {
+                return;
+            }
+            String user = System.getenv("CAIRN_LEGACY_AUDIT_JDBC_USER");
+            String password = System.getenv("CAIRN_LEGACY_AUDIT_JDBC_PASSWORD");
+            try {
+                var result = LegacyAuditMigration.migrate(dataSource, url, user, password);
+                log.info("旧审计数据迁移：扫描 {}，迁入 {}，跳过 {}",
+                        result.scanned(), result.inserted(), result.skipped());
+            } catch (Exception e) {
+                // 迁移失败不阻止启动，但要响亮地报出来
+                log.error("旧审计数据迁移失败（源库 {}）：{}", url, e.getMessage(), e);
+            }
+        };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SecretCipher secretCipher(CairnProperties props) {
+        var s = props.secret();
+        var configured = s.masterKey().isBlank() && s.masterKeyFile().isBlank()
+                && System.getenv("CAIRN_MASTER_KEY") == null
+                && System.getenv("CAIRN_MASTER_KEY_FILE") == null;
+        if (configured) {
+            log.warn("未配置主密钥（CAIRN_MASTER_KEY / CAIRN_MASTER_KEY_FILE），"
+                    + "无法保存或解密数据源密码。数据源注册表只读可用。");
+        }
+        return LocalMasterKeyCipher.fromConfig(s.masterKey(), s.masterKeyFile());
+    }
+
+
 
 }

@@ -121,13 +121,36 @@ CREATE TABLE IF NOT EXISTS cairn_ontology_version (
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cairn_access_policy (
   id         INT          NOT NULL DEFAULT 1      COMMENT '固定为 1。单行表，防止插入第二份',
-  doc        LONGTEXT     NOT NULL                COMMENT '策略文档原文（YAML/JSON）。格式见 PolicyLoader',
+  doc        LONGTEXT     NOT NULL                COMMENT '最近一次导出/导入的 YAML 快照。运行时以 cairn_policy_rule 为准',
+  fallback   VARCHAR(16)  NULL DEFAULT 'deny'     COMMENT '没有规则命中时的默认判定：deny / allow',
   rev        INT          NOT NULL DEFAULT 1      COMMENT '乐观锁版本号。保存时提交读到的值，不匹配返回 409',
   updated_by VARCHAR(128) NULL                    COMMENT '最后修改人',
   updated_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
   PRIMARY KEY (id),
   CONSTRAINT ck_cairn_access_policy_single CHECK (id = 1)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限策略。单行表，全库只有一份生效策略';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限策略元数据。单行表；规则行存 cairn_policy_rule';
+
+-- ---------------------------------------------------------------------
+-- 权限策略规则。一行一条规则，position 决定匹配顺序（越小越先匹配）。
+--
+-- 为什么要拆表：一份 YAML 里维护几十条规则时，改一条要重写整份文档，
+-- 并发编辑冲突面大、也没法按规则检索。拆行后每条规则独立增删改，
+-- 运行时仍然按 position 排序编译成同一个 RuleBasedPolicy（语义不变）。
+-- roles / rows / mask 用 JSON 文本存：规则少、整条读取，不拆子表。
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cairn_policy_rule (
+  id         BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  position   INT          NOT NULL                COMMENT '匹配顺序。越小越先匹配；库存间隔（如 1000）',
+  name       VARCHAR(255) NOT NULL                COMMENT '规则名。审计与界面用它说明原因',
+  roles_json TEXT         NOT NULL                COMMENT '角色列表 JSON 数组；空数组 = 所有人',
+  metric     VARCHAR(128) NULL                    COMMENT '匹配的指标名；与 dataset 至少一个非空',
+  dataset    VARCHAR(128) NULL                    COMMENT '匹配的表名；与 metric 至少一个非空',
+  effect     VARCHAR(16)  NOT NULL                COMMENT 'allow / deny',
+  rows_json  TEXT         NULL                    COMMENT '行级条件 JSON 数组（field/operator/value）；空表示不限',
+  mask_json  TEXT         NULL                    COMMENT '脱敏列 JSON 数组；空表示不脱敏',
+  PRIMARY KEY (id),
+  KEY idx_cairn_policy_rule_position (position)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='权限策略规则。按 position 排序后编译为 RuleBasedPolicy';
 
 -- ---------------------------------------------------------------------
 -- 数据源注册。连接信息、连接池参数、加密后的密码都在这里。

@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web;
 
+import com.liusongbo.cairn.web.config.CairnProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +20,7 @@ class DialectResolutionTest {
     @Test
     @DisplayName("显式配置优先，且不标记为推断")
     void explicitWins() {
-        var r = Main.resolveDialect("mysql", "jdbc:postgresql://h/db");
+        var r = CairnProperties.resolveDialect("mysql", "jdbc:postgresql://h/db");
         assertThat(r.dialect().name()).isEqualTo("mysql");
         assertThat(r.inferred()).isFalse();
         assertThat(r.error()).isNull();
@@ -28,7 +29,7 @@ class DialectResolutionTest {
     @Test
     @DisplayName("从 MySQL URL 推断")
     void inferMysql() {
-        var r = Main.resolveDialect(null,
+        var r = CairnProperties.resolveDialect(null,
                 "jdbc:mysql://127.0.0.1:3306/db?useSSL=false");
         assertThat(r.dialect().name()).isEqualTo("mysql");
         assertThat(r.inferred()).isTrue();
@@ -37,28 +38,28 @@ class DialectResolutionTest {
     @Test
     @DisplayName("从 PostgreSQL URL 推断")
     void inferPostgres() {
-        assertThat(Main.resolveDialect(null, "jdbc:postgresql://h/db").dialect().name())
+        assertThat(CairnProperties.resolveDialect(null, "jdbc:postgresql://h/db").dialect().name())
                 .isEqualTo("postgresql");
     }
 
     @Test
     @DisplayName("从 Doris URL 推断")
     void inferDoris() {
-        assertThat(Main.resolveDialect(null, "jdbc:doris://h:9030/db").dialect().name())
+        assertThat(CairnProperties.resolveDialect(null, "jdbc:doris://h:9030/db").dialect().name())
                 .isEqualTo("doris");
     }
 
     @Test
     @DisplayName("URL 大小写不敏感")
     void caseInsensitive() {
-        assertThat(Main.resolveDialect(null, "JDBC:MySQL://h/db").dialect().name())
+        assertThat(CairnProperties.resolveDialect(null, "JDBC:MySQL://h/db").dialect().name())
                 .isEqualTo("mysql");
     }
 
     @Test
     @DisplayName("推断不出来时报错，不猜一个默认值")
     void unknownUrlIsError() {
-        var r = Main.resolveDialect(null, "jdbc:sqlserver://h/db");
+        var r = CairnProperties.resolveDialect(null, "jdbc:sqlserver://h/db");
         assertThat(r.dialect()).isNull();
         assertThat(r.error()).contains("CAIRN_JDBC_DIALECT");
     }
@@ -66,14 +67,14 @@ class DialectResolutionTest {
     @Test
     @DisplayName("显式配了不支持的方言也报错")
     void unsupportedConfigured() {
-        var r = Main.resolveDialect("oracle", "jdbc:mysql://h/db");
+        var r = CairnProperties.resolveDialect("oracle", "jdbc:mysql://h/db");
         assertThat(r.error()).contains("oracle");
     }
 
     @Test
     @DisplayName("没配数据源时不报错 —— 方言此时用不到")
     void noUrlIsFine() {
-        var r = Main.resolveDialect(null, null);
+        var r = CairnProperties.resolveDialect(null, null);
         assertThat(r.error()).isNull();
         assertThat(r.dialect()).isNotNull();
     }

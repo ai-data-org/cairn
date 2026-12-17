@@ -2,10 +2,6 @@ package com.liusongbo.cairn.exec;
 
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.util.List;
-import java.util.Map;
 
 /**
  * 一个可执行的数据源：连哪里、用什么方言、怎么连。

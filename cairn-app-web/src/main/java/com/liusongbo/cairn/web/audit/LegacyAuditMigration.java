@@ -1,7 +1,7 @@
 package com.liusongbo.cairn.web.audit;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.liusongbo.cairn.web.config.CairnDatabase;
+import com.liusongbo.cairn.web.util.CairnDatabase;
 import com.liusongbo.cairn.web.entity.CairnAudit;
 import com.liusongbo.cairn.web.mapper.CairnAuditMapper;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -11,6 +11,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.liusongbo.cairn.web.http.Result;
 
 /**
  * 把旧版独立审计库里的 {@code cairn_audit} 数据迁入合一后的 Cairn 库（ADR-0035）。

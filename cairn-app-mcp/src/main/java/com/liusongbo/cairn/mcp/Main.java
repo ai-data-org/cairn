@@ -3,17 +3,16 @@ package com.liusongbo.cairn.mcp;
 import com.liusongbo.cairn.exec.DataSources;
 import com.liusongbo.cairn.exec.QueryRunner;
 import com.liusongbo.cairn.web.config.CairnConfig;
-import com.liusongbo.cairn.web.config.CairnDatabase;
-import com.liusongbo.cairn.web.config.CairnModelRepository;
-import com.liusongbo.cairn.web.config.CairnOntologyRepository;
-import com.liusongbo.cairn.web.config.CairnPolicyRepository;
+import com.liusongbo.cairn.web.util.CairnDatabase;
+import com.liusongbo.cairn.web.util.CairnSeed;
 import com.liusongbo.cairn.web.config.CairnProperties;
-import com.liusongbo.cairn.web.config.SchemaInitializer;
-import com.liusongbo.cairn.web.config.StoreBackedProvider;
+import com.liusongbo.cairn.web.util.SchemaInitializer;
+import com.liusongbo.cairn.web.service.StoreBackedProvider;
 import com.liusongbo.cairn.web.mapper.CairnAccessPolicyMapper;
+import com.liusongbo.cairn.web.mapper.CairnPolicyRuleMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelMapper;
-import com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
+import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
@@ -105,23 +104,20 @@ public final class Main {
         var sessionFactory = CairnDatabase.sessionFactory(cairnDs);
         var session = new org.mybatis.spring.SqlSessionTemplate(sessionFactory);
         SchemaInitializer.ensureSchema(cairnDs);
-        var modelRepository = new CairnModelRepository(
-                session.getMapper(CairnModelMapper.class),
-                session.getMapper(CairnModelVersionMapper.class),
-                session.getMapper(CairnModelReleaseMapper.class));
-        modelRepository.ensureDefaultModel();
+        var modelMapper = session.getMapper(CairnModelMapper.class);
+        var modelVersionMapper = session.getMapper(CairnModelVersionMapper.class);
+        CairnSeed.ensureDefaultModel(modelMapper, modelVersionMapper);
 
         // 取「default」当前发布的版本。没有发布版本是正常状态 ——
         // 明确报错，不静默用草稿（ADR-0010）。
-        SemanticModel model = new StoreBackedProvider(modelRepository).current("default")
+        SemanticModel model = new StoreBackedProvider(modelMapper, modelVersionMapper).current("default")
                 .orElseThrow(() -> new IllegalStateException(
                         "模型「default」没有已发布的版本，无法提供 MCP 服务。"
                                 + "请在配置台发布一个版本。"));
 
-        var ontologyRepository = new CairnOntologyRepository(
+        var ontology = CairnConfig.activeOntology(
                 session.getMapper(CairnOntologyMapper.class),
-                session.getMapper(CairnOntologyVersionMapper.class));
-        var ontology = CairnConfig.activeOntology(ontologyRepository, props).ontology();
+                session.getMapper(CairnOntologyVersionMapper.class), props).ontology();
         SqlDialect dialect = props.jdbcDialect();
 
         AccessPolicy policy;
@@ -132,8 +128,9 @@ public final class Main {
             // 与 serve 一致：权限策略来自 Cairn 库里的 cairn_access_policy；
             // 读取失败或未配置时回退到全拒（ADR-0007）。
             try {
-                policy = new CairnPolicyRepository(
-                        session.getMapper(CairnAccessPolicyMapper.class)).load();
+                policy = CairnSeed.loadPolicy(
+                        session.getMapper(CairnAccessPolicyMapper.class),
+                        session.getMapper(CairnPolicyRuleMapper.class));
             } catch (Exception e) {
                 log.error("权限策略加载失败，回退到全拒：{}", e.getMessage());
                 policy = Policies.denyAll();

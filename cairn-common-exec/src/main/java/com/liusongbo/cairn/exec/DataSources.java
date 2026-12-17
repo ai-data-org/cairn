@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 数据源注册表：按名字取连接。
@@ -97,21 +96,8 @@ public class DataSources {
 
     /** 模型里引用了未配置的数据源。 */
     public static final class UnknownDatasourceException extends RuntimeException {
-        private final String requested;
-        private final java.util.Set<String> configured;
-
         public UnknownDatasourceException(String requested, java.util.Set<String> configured) {
             super("数据源「" + requested + "」没有配置。已配置的：" + configured);
-            this.requested = requested;
-            this.configured = java.util.Set.copyOf(configured);
-        }
-
-        public String requested() {
-            return requested;
-        }
-
-        public java.util.Set<String> configured() {
-            return configured;
         }
     }
 }

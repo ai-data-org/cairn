@@ -39,11 +39,5 @@
       <groupId>tools.jackson.dataformat</groupId>
       <artifactId>jackson-dataformat-yaml</artifactId>
     </dependency>
-    <!-- JSON Schema 校验：Ossie 自带 ossie-schema.json，用它比手写校验可靠 -->
-    <dependency>
-      <groupId>com.networknt</groupId>
-      <artifactId>json-schema-validator</artifactId>
-      <version>1.5.4</version>
-    </dependency>
   </dependencies>
 </project>

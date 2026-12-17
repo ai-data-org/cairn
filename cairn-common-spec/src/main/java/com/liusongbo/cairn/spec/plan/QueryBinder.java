@@ -91,26 +91,6 @@ public final class QueryBinder {
         public boolean ok() {
             return problems.isEmpty();
         }
-
-        /**
-         * 所有涉及的 dataset。不重复、保持稳定顺序 ——
-         * 顺序稳定是「同一份配置每次生成同样 SQL」的前提。
-         */
-        public Set<String> datasetsInvolved() {
-            Set<String> out = new LinkedHashSet<>();
-            for (BoundMetric m : metrics) {
-                if (m.dataset() != null) {
-                    out.add(m.dataset());
-                }
-            }
-            for (BoundDimension d : dimensions) {
-                out.add(d.dataset());
-            }
-            for (BoundDimension f : filters) {
-                out.add(f.dataset());
-            }
-            return out;
-        }
     }
 
     /**

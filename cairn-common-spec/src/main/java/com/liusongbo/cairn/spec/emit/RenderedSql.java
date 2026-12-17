@@ -1,8 +1,6 @@
 package com.liusongbo.cairn.spec.emit;
 
-import com.liusongbo.cairn.spec.ir.Filter;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
