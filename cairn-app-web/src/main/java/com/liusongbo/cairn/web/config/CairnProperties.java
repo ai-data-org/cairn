@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param audit    审计脱敏字段
  * @param ontology 本体文件
  * @param secret   密码加密主密钥
+ * @param iam      iam-platform 用户/组织/角色/账号体系接入
  */
 @ConfigurationProperties(prefix = "cairn")
 public record CairnProperties(
@@ -46,7 +47,8 @@ public record CairnProperties(
         @DefaultValue Pool pool,
         @DefaultValue Audit audit,
         @DefaultValue Ontology ontology,
-        @DefaultValue Secret secret) {
+        @DefaultValue Secret secret,
+        @DefaultValue Iam iam) {
 
     private static final Logger log = LoggerFactory.getLogger(CairnProperties.class);
 
@@ -59,6 +61,7 @@ public record CairnProperties(
         audit = audit == null ? Audit.empty() : audit;
         ontology = ontology == null ? new Ontology(null) : ontology;
         secret = secret == null ? Secret.empty() : secret;
+        iam = iam == null ? Iam.disabled() : iam;
     }
 
     /** 一组 JDBC 连接参数。 */
@@ -146,6 +149,76 @@ public record CairnProperties(
 
         public static Secret empty() {
             return new Secret("", "");
+        }
+    }
+
+    /**
+     * iam-platform 接入配置（ADR-0038）。
+     *
+     * <p>{@code enabled=false}（默认）时保留旧的 {@code X-Cairn-*} 头身份模式；
+     * 开启后 Bearer 内省与浏览器 OAuth2(PKCE) 登录成为唯一身份来源，
+     * 未认证请求一律 401，伪造的 header 被忽略。
+     *
+     * @param enabled               是否启用 IAM 认证
+     * @param baseUrl               IAM 服务地址（authorization/token/principal 端点前缀）
+     * @param appCode               上报/应用编码（iam_app.app_code）
+     * @param serviceClientId       服务客户端（client_credentials）id
+     * @param serviceClientSecret   服务客户端密钥（只从环境变量注入）
+     * @param webClientId           浏览器客户端（authorization_code + PKCE）id
+     * @param webClientSecret       浏览器客户端密钥（只从环境变量注入）
+     * @param redirectUri           浏览器回调地址（必须与 IAM 登记一致）
+     * @param introspectCacheSeconds 令牌内省缓存秒数
+     * @param sessionStore          会话存储：redis（默认）或 memory（测试用）
+     */
+    public record Iam(
+            @DefaultValue("false") boolean enabled,
+            @DefaultValue("http://127.0.0.1:9000") String baseUrl,
+            @DefaultValue("cairn") String appCode,
+            @DefaultValue("") String serviceClientId,
+            @DefaultValue("") String serviceClientSecret,
+            @DefaultValue("cairn-app") String webClientId,
+            @DefaultValue("") String webClientSecret,
+            @DefaultValue("http://127.0.0.1:18090/bff/callback") String redirectUri,
+            @DefaultValue("30") long introspectCacheSeconds,
+            @DefaultValue("redis") String sessionStore) {
+
+        public Iam {
+            baseUrl = trimTrailingSlash(baseUrl == null || baseUrl.isBlank()
+                    ? "http://127.0.0.1:9000" : baseUrl.trim());
+            appCode = appCode == null || appCode.isBlank() ? "cairn" : appCode.trim();
+            serviceClientId = serviceClientId == null ? "" : serviceClientId.trim();
+            serviceClientSecret = serviceClientSecret == null ? "" : serviceClientSecret;
+            webClientId = webClientId == null || webClientId.isBlank()
+                    ? "cairn-app" : webClientId.trim();
+            webClientSecret = webClientSecret == null ? "" : webClientSecret;
+            redirectUri = redirectUri == null || redirectUri.isBlank()
+                    ? "http://127.0.0.1:18090/bff/callback" : redirectUri.trim();
+            if (introspectCacheSeconds <= 0) {
+                introspectCacheSeconds = 30;
+            }
+            sessionStore = "memory".equalsIgnoreCase(sessionStore) ? "memory" : "redis";
+        }
+
+        public static Iam disabled() {
+            return new Iam(false, "http://127.0.0.1:9000", "cairn", "", "",
+                    "cairn-app", "", "http://127.0.0.1:18090/bff/callback", 30, "redis");
+        }
+
+        private static String trimTrailingSlash(String s) {
+            return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
+        }
+
+        /** 授权端点。写字面量避免启动期 discovery 失败。 */
+        public String authorizationUri() {
+            return baseUrl + "/oauth2/authorize";
+        }
+
+        public String tokenUri() {
+            return baseUrl + "/oauth2/token";
+        }
+
+        public String userInfoUri() {
+            return baseUrl + "/iam/principal";
         }
     }
 

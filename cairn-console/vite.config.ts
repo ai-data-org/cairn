@@ -9,6 +9,8 @@ export default defineConfig({
     // 开发时把 /api/v1 代理到配置管理服务
     proxy: {
       '/api/v1': { target: 'http://127.0.0.1:8080', changeOrigin: true },
+      '/bff': { target: 'http://127.0.0.1:18090', changeOrigin: true },
+      '/oauth2': { target: 'http://127.0.0.1:18090', changeOrigin: true },
     },
   },
   build: {

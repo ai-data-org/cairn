@@ -67,6 +67,37 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
+    <!--
+      IAM 接入（阶段 1/2）：资源服务器内省 + 浏览器授权码(PKCE) 登录 + Redis 会话。
+      默认 cairn.iam.enabled=false，不启用时 Security 链全放行，
+      行为与旧版 header 模式一致。
+      iam-client 是本地兄弟仓库 ~/selfProjects/iam-platform 的 SDK：
+        mvn -pl iam-client -am install -DskipTests
+    -->
+    <dependency>
+      <groupId>com.liusongboyy.iam</groupId>
+      <artifactId>iam-client</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-oauth2-client</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.session</groupId>
+      <artifactId>spring-session-data-redis</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

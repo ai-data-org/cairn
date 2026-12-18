@@ -22,7 +22,7 @@ public class MetaController {
 
     @GetMapping("/meta")
     public Result<MetaResponse> meta() {
-        return Result.ok(new MetaResponse(service.defaultDialect()));
+        return Result.ok(new MetaResponse(service.defaultDialect(), service.iamEnabled()));
     }
 
     @GetMapping("/concepts")

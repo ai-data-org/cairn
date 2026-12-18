@@ -438,7 +438,7 @@ export const api = {
    * 默认按 PostgreSQL 生成时，预览出来的 SQL 贴到库里是语法错，
    * 用户会以为引擎坏了。
    */
-  meta: () => http.get<{ dialect: string }>('/meta'),
+  meta: () => http.get<{ dialect: string; iamEnabled?: boolean }>('/meta'),
 
   /**
    * 列模型。

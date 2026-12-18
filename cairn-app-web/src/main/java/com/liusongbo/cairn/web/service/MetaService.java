@@ -16,19 +16,26 @@ import java.util.List;
 public class MetaService {
 
     private final String defaultDialect;
+    private final boolean iamEnabled;
     private final OntologyRuntime ontologyRuntime;
     private final PublishedModels publishedModels;
 
     public MetaService(@Value("${cairn.admin-dialect:postgresql}") String defaultDialect,
+                       @Value("${cairn.iam.enabled:false}") boolean iamEnabled,
                        OntologyRuntime ontologyRuntime,
                        PublishedModels publishedModels) {
         this.defaultDialect = defaultDialect;
+        this.iamEnabled = iamEnabled;
         this.ontologyRuntime = ontologyRuntime;
         this.publishedModels = publishedModels;
     }
 
     public String defaultDialect() {
         return defaultDialect;
+    }
+
+    public boolean iamEnabled() {
+        return iamEnabled;
     }
 
     public ConceptListResponse conceptList() {

@@ -8,6 +8,7 @@ package com.liusongbo.cairn.web.dto;
  * 让前端问服务端要，只有一处真相。
  *
  * @param dialect 默认 SQL 方言名（{@code mysql} / {@code postgresql} / …）
+ * @param iamEnabled 是否启用了 IAM 认证（前端据此显示登录态）
  */
-public record MetaResponse(String dialect) {
+public record MetaResponse(String dialect, boolean iamEnabled) {
 }

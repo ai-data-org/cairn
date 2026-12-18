@@ -1,7 +1,9 @@
 package com.liusongbo.cairn.web.controller;
 
 import com.liusongbo.cairn.spec.auth.Principal;
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.web.service.CairnQueryService;
+import org.springframework.beans.factory.annotation.Value;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -42,9 +44,12 @@ import com.liusongbo.cairn.web.http.Result;
 public class CairnQueryController {
 
     private final CairnQueryService service;
+    private final boolean iamEnabled;
 
-    public CairnQueryController(CairnQueryService service) {
+    public CairnQueryController(CairnQueryService service,
+                                @Value("${cairn.iam.enabled:false}") boolean iamEnabled) {
         this.service = service;
+        this.iamEnabled = iamEnabled;
     }
 
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -106,11 +111,25 @@ public class CairnQueryController {
     }
 
     /**
+     * 取身份。
+     *
+     * <p>IAM 开启时只认已认证主体（Bearer 内省或浏览器会话），
+     * 并**忽略** {@code X-Cairn-*} 头 —— 否则任何人都能伪造身份。
+     * IAM 关闭时保持旧的请求头读取行为。
+     */
+    Principal principalFrom(HttpServletRequest request) {
+        if (iamEnabled) {
+            return CairnIamSupport.currentPrincipal();
+        }
+        return legacyPrincipalFrom(request);
+    }
+
+    /**
      * 从请求头取身份。
      *
      * <p><b>不做认证</b> —— 信任上游网关注入的头。见类注释。
      */
-    static Principal principalFrom(HttpServletRequest request) {
+    static Principal legacyPrincipalFrom(HttpServletRequest request) {
         String user = request.getHeader("X-Cairn-User");
         if (user == null || user.isBlank()) {
             return Principal.anonymous();

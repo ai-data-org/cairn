@@ -2,6 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import CatalogSearch from './components/CatalogSearch.vue'
+import {
+  currentIdentity,
+  isAuthenticated,
+  isIamEnabled,
+  logout,
+} from './composables/useSession'
 
 /**
  * 配置台外壳：左侧固定导航 + 顶部上下文条 + 白色工作区。
@@ -18,6 +24,20 @@ import CatalogSearch from './components/CatalogSearch.vue'
  * 的类注释：它必须部署在内网或反向代理认证之后。
  */
 const route = useRoute()
+
+/** 登录页是独立壳（没有侧栏/顶栏）。 */
+const standalone = computed(() => route.name === 'login')
+
+/** 顶栏用户信息：IAM 模式且已登录时显示。 */
+const user = computed(() => currentIdentity.value)
+const roleLabel = computed(() => {
+  const roles = user.value?.roles ?? []
+  return roles.length ? roles.join(' · ') : '无角色'
+})
+
+async function onLogout(): Promise<void> {
+  await logout()
+}
 
 /**
  * 导航分组。分组标题是**小号全大写**——它是结构标记，不是内容，
@@ -87,7 +107,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell-drawer': menuOpen }">
+  <RouterView v-if="standalone" />
+  <div v-else class="shell" :class="{ 'shell-drawer': menuOpen }">
     <!-- 抽屉打开时的遮罩：点空白处关闭。桌面不显示。 -->
     <div
       v-if="menuOpen"
@@ -167,8 +188,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </nav>
 
       <div class="side-foot">
-        <span class="foot-dot" aria-hidden="true" />
-        <span>未配置登录 · 部署在内网之后</span>
+        <span class="foot-dot" :class="{ 'foot-dot-iam': isIamEnabled && isAuthenticated }"
+          aria-hidden="true" />
+        <span v-if="isIamEnabled && isAuthenticated">IAM 已登录</span>
+        <span v-else-if="isIamEnabled">未登录</span>
+        <span v-else>未启用登录 · 部署在内网之后</span>
       </div>
     </aside>
 
@@ -189,6 +213,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
         <div class="topbar-right">
           <CatalogSearch />
+          <template v-if="isIamEnabled && isAuthenticated && user">
+            <span class="user-chip" :title="user.username + ' · ' + roleLabel">
+              <span class="user-name">{{ user.displayName || user.username }}</span>
+              <span class="user-roles mono">{{ roleLabel }}</span>
+            </span>
+            <button class="btn btn-quiet btn-sm" type="button" @click="onLogout">
+              退出
+            </button>
+          </template>
           <span class="env-chip mono">CONFIG</span>
         </div>
       </header>
@@ -387,6 +420,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   font-weight: 500;
   letter-spacing: 0.08em;
   color: var(--ink-soft);
+}
+
+/* ── 用户信息（IAM 模式）── */
+.user-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 280px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+
+.user-chip .user-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-chip .user-roles {
+  font-size: 0.625rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.foot-dot-iam {
+  background: var(--accent);
 }
 
 /* ── 内容区 ──

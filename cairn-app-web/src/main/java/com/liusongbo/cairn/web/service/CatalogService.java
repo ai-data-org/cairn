@@ -2,6 +2,8 @@ package com.liusongbo.cairn.web.service;
 
 import com.liusongbo.cairn.spec.auth.Principal;
 import com.liusongbo.cairn.web.http.RequestValidationException;
+import com.liusongbo.cairn.web.security.CairnIamSupport;
+import org.springframework.beans.factory.annotation.Value;
 import com.liusongbo.cairn.web.mapper.CairnModelMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
 import com.liusongbo.cairn.web.dto.TryRequest;
@@ -24,12 +26,15 @@ public class CatalogService {
     private final CairnModelMapper models;
     private final CairnModelVersionMapper versions;
     private final CairnQueryService queryService;
+    private final boolean iamEnabled;
 
     public CatalogService(CairnModelMapper models, CairnModelVersionMapper versions,
-                          CairnQueryService queryService) {
+                          CairnQueryService queryService,
+                          @Value("${cairn.iam.enabled:false}") boolean iamEnabled) {
         this.models = models;
         this.versions = versions;
         this.queryService = queryService;
+        this.iamEnabled = iamEnabled;
     }
 
     // ── 搜索 ──
@@ -79,13 +84,22 @@ public class CatalogService {
             throw new RequestValidationException(400, "bad_request",
                     "缺 query（要试查的那次查询）");
         }
-        List<String> roles = req.roles() == null ? List.of() : req.roles();
-        Set<String> roleSet = new LinkedHashSet<>(roles);
-        Map<String, String> attrs = new LinkedHashMap<>();
-        if (req.attrs() != null) {
-            req.attrs().forEach((k, v) -> attrs.put(k, String.valueOf(v)));
+        List<String> roles;
+        Principal who;
+        if (iamEnabled) {
+            // IAM 模式：忽略请求体里的自填身份，强制使用已认证主体
+            who = CairnIamSupport.currentPrincipal();
+            user = who.userId();
+            roles = new ArrayList<>(who.roles());
+        } else {
+            roles = req.roles() == null ? List.of() : req.roles();
+            Set<String> roleSet = new LinkedHashSet<>(roles);
+            Map<String, String> attrs = new LinkedHashMap<>();
+            if (req.attrs() != null) {
+                req.attrs().forEach((k, v) -> attrs.put(k, String.valueOf(v)));
+            }
+            who = new Principal(user, roleSet, attrs);
         }
-        var who = new Principal(user, roleSet, attrs);
         var result = queryService.query(query, who);
 
         Map<String, Object> out = new LinkedHashMap<>();

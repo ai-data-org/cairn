@@ -173,7 +173,7 @@ class OntologyServiceTest {
                     TestDb.mapper(ds, com.liusongbo.cairn.web.mapper.CairnOntologyMapper.class),
                     TestDb.mapper(ds, com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper.class),
                     new com.liusongbo.cairn.web.config.CairnProperties(
-                            null, null, null, null, null));
+                            null, null, null, null, null, null));
             assertThat(latest.enabled()).isTrue();
             assertThat(latest.ontology().name()).isEqualTo("beta");
         }

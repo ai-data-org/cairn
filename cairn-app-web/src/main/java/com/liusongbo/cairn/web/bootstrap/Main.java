@@ -164,6 +164,7 @@ public final class Main {
             cfg.poolToClose = bizPool;
             cfg.adminDialect = dialect(props, storeSources).name();
             cfg.queryDialect = storeDialect;
+            cfg.iamEnabled = props.iam().enabled();
             if (storeSources != null && !storeSources.isEmpty()) {
                 cfg.businessOpen = name -> {
                     try {
@@ -237,6 +238,14 @@ public final class Main {
                   cairn serve [--port 8080] [--open]
 
                   --open   全放行策略（仅本地开发）。不加则使用库里的权限策略。
+
+                认证（iam-platform，默认关闭）:
+                  CAIRN_IAM_ENABLED=true 开启 Bearer 内省 + 浏览器登录（/bff/login）
+                  IAM_BASE_URL           IAM 地址（默认 http://127.0.0.1:9000）
+                  IAM_BFF_ID / IAM_BFF_SECRET        浏览器客户端（authorization_code + PKCE）
+                  IAM_RESOURCE_ID / IAM_RESOURCE_SECRET  服务客户端（client_credentials）
+                  IAM_BFF_REDIRECT_URI   回调地址（默认 http://127.0.0.1:18090/bff/callback）
+                  REDIS_HOST / REDIS_PORT / REDIS_PASSWORD  会话与内省缓存
 
                 配置（application.yml 与同名环境变量，环境变量优先）:
                   Cairn 库  spring.datasource.url / username / password

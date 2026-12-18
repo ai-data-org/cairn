@@ -59,7 +59,7 @@ import java.util.Set;
 @EnableConfigurationProperties(CairnProperties.class)
 // 只扫 mapper 子包：扫到 service 接口会被 MyBatis 误注册成 Mapper
 @MapperScan({"com.liusongbo.cairn.web.mapper"})
-@Import({GlobalExceptionHandler.class})
+@Import({GlobalExceptionHandler.class, CairnSecurityConfig.class, CairnIamConfig.class})
 @ComponentScan(basePackages = {
         "com.liusongbo.cairn.web.controller",
         "com.liusongbo.cairn.web.service"

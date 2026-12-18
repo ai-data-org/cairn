@@ -62,7 +62,8 @@ public class CairnApplication {
                         "cairn.default-dialect=" + cfg.queryDialect.name(),
                         "cairn.admin-dialect=" + cfg.adminDialect,
                         "cairn.concept-check-enabled=" + cfg.conceptCheckEnabled,
-                        "cairn.policy-enforced=" + cfg.policyEnforced)
+                        "cairn.policy-enforced=" + cfg.policyEnforced,
+                        "cairn.iam.enabled=" + cfg.iamEnabled)
                 .initializers(c -> {
                     // 显式启动参数（端口、方言、开关）优先级最高：
                     // application.yml 与外部配置里即使写了同名项，也以调用方传入为准。
@@ -72,6 +73,24 @@ public class CairnApplication {
                     startup.put("cairn.admin-dialect", cfg.adminDialect);
                     startup.put("cairn.concept-check-enabled", cfg.conceptCheckEnabled);
                     startup.put("cairn.policy-enforced", cfg.policyEnforced);
+                    startup.put("cairn.iam.enabled", cfg.iamEnabled);
+                    if (!cfg.iamEnabled) {
+                        // IAM 关闭（默认）：不建 Redis 连接与内省/OAuth 自动配置，
+                        // 也不生成默认内存用户；行为与旧版完全一致
+                        startup.put("spring.autoconfigure.exclude",
+                                "org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration,"
+                                        + "org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration,"
+                                        + "org.springframework.boot.security.autoconfigure.actuate.web.servlet.ManagementWebSecurityAutoConfiguration,"
+                                        + "org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerAutoConfiguration,"
+                                        + "org.springframework.boot.security.oauth2.server.resource.autoconfigure.web.OAuth2ResourceServerWebSecurityAutoConfiguration,"
+                                        + "org.springframework.boot.security.oauth2.client.autoconfigure.OAuth2ClientAutoConfiguration,"
+                                        + "org.springframework.boot.security.oauth2.client.autoconfigure.servlet.OAuth2ClientWebSecurityAutoConfiguration,"
+                                        + "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration,"
+                                        + "org.springframework.boot.data.redis.autoconfigure.health.DataRedisHealthContributorAutoConfiguration,"
+                                        + "org.springframework.boot.data.redis.autoconfigure.DataRedisReactiveAutoConfiguration,"
+                                        + "org.springframework.boot.data.redis.autoconfigure.health.DataRedisReactiveHealthContributorAutoConfiguration,"
+                                        + "org.springframework.boot.data.redis.autoconfigure.DataRedisRepositoriesAutoConfiguration");
+                    }
                     c.getEnvironment().getPropertySources().addFirst(
                             new org.springframework.core.env.MapPropertySource(
                                     "cairnStartupProperties", startup));
@@ -83,6 +102,10 @@ public class CairnApplication {
                         bf.registerSingleton("dataSource", cfg.dataSource);
                     }
                     bf.registerSingleton("cairnModelProvider", cfg.modelProvider);
+                    if (cfg.introspector != null) {
+                        // 测试/嵌入用：替换真实的 IamIntrospector
+                        bf.registerSingleton("iamIntrospector", cfg.introspector);
+                    }
                     bf.registerSingleton("cairnPolicy",
                             cfg.policy == null ? Policies.denyAll() : cfg.policy);
                     bf.registerSingleton("cairnOntology",
@@ -101,7 +124,11 @@ public class CairnApplication {
 
         log.info("Cairn 监听 :{}（查询 /compile /query /health 与配置台 /api/v1/** /console/**）",
                 running.port());
-        log.warn("本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。");
+        if (cfg.iamEnabled) {
+            log.info("IAM 认证已启用：Bearer 内省 + 浏览器 OAuth2(PKCE) 会话（/bff/login）");
+        } else {
+            log.warn("本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。");
+        }
         if (cfg.policy == Policies.open()) {
             log.warn("当前策略可能是全放行，仅适用于本地开发。");
         }
@@ -201,6 +228,10 @@ public class CairnApplication {
         public SqlDialect queryDialect = SqlDialect.POSTGRESQL;
         public Function<String, Connection> businessOpen;
         public Function<String, String> businessDialect;
+        /** 是否启用 iam-platform 认证（测试/嵌入可显式开关）。 */
+        public boolean iamEnabled;
+        /** 测试用：替换真实的 IamIntrospector。 */
+        public com.liusongboyy.iam.client.IamIntrospector introspector;
 
         /** 测试用：从一个已建好表的 H2 DataSource 启动完整应用。 */
         public static Config ofDataSource(DataSource dataSource, int port) {
@@ -236,6 +267,16 @@ public class CairnApplication {
 
         public Config runner(QueryRunner runner) {
             this.runner = runner;
+            return this;
+        }
+
+        public Config iamEnabled(boolean enabled) {
+            this.iamEnabled = enabled;
+            return this;
+        }
+
+        public Config introspector(com.liusongboyy.iam.client.IamIntrospector introspector) {
+            this.introspector = introspector;
             return this;
         }
     }

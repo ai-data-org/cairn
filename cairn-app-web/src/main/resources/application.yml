@@ -17,6 +17,14 @@ spring:
     name: cairn
   main:
     banner-mode: off
+  # ── Redis（IAM 会话 + 令牌内省缓存；仅 cairn.iam.enabled=true 时使用）──
+  # 等价环境变量：REDIS_HOST / REDIS_PORT / REDIS_PASSWORD
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
   datasource:
     # 等价环境变量：SPRING_DATASOURCE_URL / USERNAME / PASSWORD
     url: jdbc:mysql://127.0.0.1:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false
@@ -69,6 +77,24 @@ cairn:
   secret:
     master-key: ""
     master-key-file: ""
+
+  # ── iam-platform 用户/组织/角色/账号体系（ADR-0038）──
+  # 默认关闭：保持 X-Cairn-* 头模式（需部署在可信网关/内网之后）。
+  # 开启后所有查询/配置台接口要求认证（Bearer 或浏览器会话），伪造头被忽略。
+  iam:
+    enabled: ${CAIRN_IAM_ENABLED:false}
+    base-url: ${IAM_BASE_URL:http://127.0.0.1:9000}
+    app-code: ${CAIRN_IAM_APP_CODE:cairn}
+    # 服务客户端（client_credentials）：权限上报/目录/数据范围。密钥只从环境变量注入
+    service-client-id: ${IAM_RESOURCE_ID:}
+    service-client-secret: ${IAM_RESOURCE_SECRET:}
+    # 浏览器 BFF 客户端（authorization_code + PKCE）
+    web-client-id: ${IAM_BFF_ID:cairn-app}
+    web-client-secret: ${IAM_BFF_SECRET:}
+    redirect-uri: ${IAM_BFF_REDIRECT_URI:http://127.0.0.1:18090/bff/callback}
+    introspect-cache-seconds: ${CAIRN_IAM_INTROSPECT_CACHE_SECONDS:30}
+    # redis（默认，需要 Redis 6379）或 memory（测试/单机无 Redis）
+    session-store: ${CAIRN_IAM_SESSION_STORE:redis}
 
 # MyBatis-Plus：Mapper 注解在 com.liusongbo.cairn.web.mapper，SQL 由 BaseMapper/包装器生成
 mybatis-plus:

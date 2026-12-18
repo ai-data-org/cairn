@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, type ModelSummary, type TryResult } from '../api/admin'
 import { errorMessage } from '../api/http'
+import { currentIdentity, isIamEnabled } from '../composables/useSession'
 
 /**
  * 试查：用指定身份跑一次真实查询。
@@ -34,6 +35,13 @@ const loadError = ref('')
 const user = ref('alice')
 const roles = ref('sales')
 const attrs = ref('region=华东')
+
+/**
+ * IAM 模式下身份由服务端会话决定：隐藏手填输入框，只展示当前登录身份，
+ * 且请求体里的 user/roles/attrs 会被服务端忽略。
+ */
+const iamMode = computed(() => isIamEnabled.value)
+const sessionUser = computed(() => currentIdentity.value)
 
 // ── 查询 ──
 const model = ref('')
@@ -213,9 +221,13 @@ async function run(): Promise<void> {
   running.value = true
   try {
     result.value = await api.tryQuery({
-      user: user.value.trim() || 'anonymous',
-      roles: splitList(roles.value),
-      attrs: parseAttrs(attrs.value),
+      user: iamMode.value
+        ? (sessionUser.value?.username ?? '')
+        : (user.value.trim() || 'anonymous'),
+      roles: iamMode.value
+        ? [...(sessionUser.value?.roles ?? [])]
+        : splitList(roles.value),
+      attrs: iamMode.value ? {} : parseAttrs(attrs.value),
       query,
     })
   } catch (e: unknown) {
@@ -291,7 +303,22 @@ onMounted(loadModels)
       <!-- 左：身份 + 查询 -->
       <div class="panel">
         <h2 class="panel-title">以谁的身份</h2>
-        <div class="form">
+        <div v-if="iamMode" class="form">
+          <div class="note note-ok" v-if="sessionUser">
+            当前登录身份：<strong>{{ sessionUser.displayName || sessionUser.username }}</strong>
+            <span class="mono">（{{ sessionUser.username }}）</span>
+            <template v-if="sessionUser.roles.length">
+              · 角色 <span class="mono">{{ sessionUser.roles.join(', ') }}</span>
+            </template>
+            <template v-if="sessionUser.orgCodePath">
+              · 组织 <span class="mono">{{ sessionUser.orgCodePath }}</span>
+            </template>
+          </div>
+          <p class="field-note">
+            IAM 认证已启用：试查强制使用当前登录身份，不能手动填写 user / roles / attrs。
+          </p>
+        </div>
+        <div v-else class="form">
           <div class="two-col">
             <label class="field">
               <span class="label">用户</span>

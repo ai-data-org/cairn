@@ -75,7 +75,7 @@ final class ServiceTestSupport {
         var ontologyRuntime = new OntologyRuntime(query, Ontology.empty(), false);
         var policyRuntime = new PolicyRuntime(query, Policies.denyAll(), true);
         var published = new PublishedModels(models, versions, ontologyRuntime);
-        var business = new BusinessDataSource("postgresql", new CairnProperties(null, null, null, null, null));
+        var business = new BusinessDataSource("postgresql", new CairnProperties(null, null, null, null, null, null));
         var auditSamples = new AuditSamples(TestDb.mapper(ds, CairnAuditMapper.class));
         var healthWatch = new HealthWatch(TestDb.mapper(ds, CairnHealthSnapshotMapper.class));
         return new Wiring(ds, models, versions, releases, query, ontologyRuntime,

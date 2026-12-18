@@ -11,11 +11,15 @@ import AuditView from './views/AuditView.vue'
 import DataSourceView from './views/DataSourceView.vue'
 import TryQueryView from './views/TryQueryView.vue'
 import GovernanceView from './views/GovernanceView.vue'
+import LoginView from './views/LoginView.vue'
+import { checkSession, isAuthenticated, isIamEnabled, sessionChecked } from './composables/useSession'
 
 export const router = createRouter({
   history: createWebHistory('/console/'),
   routes: [
     { path: '/', redirect: '/models' },
+    // 登录页：IAM 模式下未登录时显示（带「使用 IAM 账号登录」按钮）
+    { path: '/login', name: 'login', component: LoginView },
     { path: '/models', name: 'models', component: ModelListView },
     { path: '/models/:name', name: 'model', component: ModelDetailView, props: true },
     // 血缘单独一页而不是详情页里的一个标签：它答的是另一个问题
@@ -62,4 +66,25 @@ export const router = createRouter({
       props: true,
     },
   ],
+})
+
+/**
+ * 全局守卫（阶段 2）：首次导航时向 /bff/me 确认会话。
+ * - IAM 启用且未登录：跳登录页（保留 returnTo 深链接）
+ * - IAM 关闭（/bff/me 404）：放行，保持旧的无登录模式
+ */
+router.beforeEach(async (to) => {
+  if (!sessionChecked.value) {
+    await checkSession()
+  }
+  if (!isIamEnabled.value) {
+    return true
+  }
+  if (!isAuthenticated.value && to.name !== 'login') {
+    return { name: 'login', query: { returnTo: to.fullPath } }
+  }
+  if (isAuthenticated.value && to.name === 'login') {
+    return { path: '/models' }
+  }
+  return true
 })
