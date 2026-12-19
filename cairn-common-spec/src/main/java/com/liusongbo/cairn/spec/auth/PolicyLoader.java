@@ -204,7 +204,7 @@ public final class PolicyLoader {
         } catch (IllegalArgumentException e) {
             throw new PolicyFormatException(
                     where + " 的 rows 里「" + field + "」的 operator「" + opText
-                            + "」不认识。可用：EQ NE GT GTE LT LTE IN NOT_IN IS_NULL（"
+                            + "」不认识。可用：EQ NE GT GTE LT LTE IN NOT_IN IS_NULL STARTS_WITH（"
                             + sourceName + "）");
         }
         JsonNode v = n.get("value");

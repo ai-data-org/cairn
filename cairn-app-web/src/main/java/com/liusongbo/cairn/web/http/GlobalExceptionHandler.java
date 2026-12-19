@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -65,6 +66,20 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Result<?>> invalidState(IllegalStateException e) {
         return json(409, Result.error("invalid_state", e.getMessage()));
+    }
+
+    /**
+     * 方法级权限拒绝（{@code @PreAuthorize} 抛 {@code AuthorizationDeniedException}，
+     * 是 {@code AccessDeniedException} 的子类）。
+     *
+     * <p>必须单独接住：落到下面的 {@code Exception} 兜底会被当成服务端 bug 返回
+     * 500，而真实原因是「当前账号没有这个功能权限」——界面会显示「服务器内部错误」。
+     * 这里返回 403 {@code forbidden}，与过滤链级的拒绝同一个封套。
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Result<?>> accessDenied(AccessDeniedException e) {
+        log.warn("权限拒绝：{}", e.getMessage());
+        return json(403, Result.error("forbidden", "没有权限执行此操作"));
     }
 
     // ── 请求解析 / 校验（Spring MVC 参数绑定）──

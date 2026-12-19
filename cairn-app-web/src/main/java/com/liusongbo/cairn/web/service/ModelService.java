@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.spec.Cairn;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;
@@ -180,7 +181,7 @@ public class ModelService {
         AdminSupport.requireText(description, "description");
         long id = createModel(name, description);
 
-        String actor = AdminSupport.textOr(by, "anonymous");
+        String actor = CairnIamSupport.actorOr(by, "anonymous");
         String initial = "version: \"0.3.0.dev0\"\n"
                 + "name: " + name + "\n"
                 + "description: " + AdminSupport.yamlScalar(description) + "\n"
@@ -233,7 +234,7 @@ public class ModelService {
         var model = findModelByName(modelName).orElseThrow(() ->
                 new RequestValidationException(404, "not_found", "模型不存在：" + modelName));
         AdminSupport.requireText(doc, "doc");
-        var v = createDraft(model.getId(), doc, AdminSupport.textOr(by, "anonymous"));
+        var v = createDraft(model.getId(), doc, CairnIamSupport.actorOr(by, "anonymous"));
         return versionView(v);
     }
 
@@ -247,7 +248,7 @@ public class ModelService {
         String doc = AdminSupport.requireText(req.doc(), "doc");
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
         var v = updateDraft(id, doc, rev,
-                AdminSupport.textOr(req.by(), "anonymous"));
+                CairnIamSupport.actorOr(req.by(), "anonymous"));
         return versionView(v);
     }
 
@@ -258,7 +259,7 @@ public class ModelService {
 
     @Transactional
     public Map<String, Object> publish(long id, PublishRequest req) {
-        String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
+        String by = req == null ? CairnIamSupport.actorOr(null, "anonymous") : CairnIamSupport.actorOr(req.by(), "anonymous");
         String note = req == null ? null : req.note();
 
         var version = versionById(id).orElseThrow(() ->

@@ -11,3 +11,7 @@ cairn-app-web/src/main/resources/console/
 
 # Playwright / 截图临时产物
 .playwright-mcp/
+
+# 本地环境变量与密钥（模板见 .env.example）
+.env
+.env.local

@@ -13,6 +13,7 @@
  * 路由守卫不拦截，界面保持旧的内网/反代模式。
  */
 import { readonly, ref } from 'vue'
+import { CAIRN_WILDCARD, SUPER_ADMIN_ROLE } from '../permissions'
 
 export interface Identity {
   username: string
@@ -109,9 +110,32 @@ export async function checkSession(): Promise<boolean> {
   }
 }
 
-/** 是否拥有某个功能权限码（阶段 3 使用）。identity 为空时一律 false。 */
+/** 是否拥有某个功能权限码。identity 为空时一律 false。 */
 export function hasPermission(code: string): boolean {
   return identity.value?.permissions.includes(code) ?? false
+}
+
+/**
+ * 界面能否展示/点击某个权限码对应的入口（阶段 3）。
+ *
+ * - IAM 关闭：全部可见（旧的无登录配置台没有权限体系）。
+ * - IAM 开启：与后端 `PermissionChecker` 同一判据——拥有该码，或持有
+ *   内置超管角色（`super_admin`），或持有 `cairn.*` 通配权限。
+ *   未登录/身份未就绪时 false（fail-closed，藏起按钮而不是显示一个点了会 403 的按钮）。
+ */
+export function can(code: string): boolean {
+  if (!iamEnabled.value) return true
+  const me = identity.value
+  if (!me) return false
+  if (me.roles.includes(SUPER_ADMIN_ROLE)) return true
+  if (me.permissions.includes(code)) return true
+  return code.startsWith('cairn.') && me.permissions.includes(CAIRN_WILDCARD)
+}
+
+/** 任一权限码即可（与被多个页面共用的读接口同一判据）。 */
+export function canAny(...codes: string[]): boolean {
+  if (!iamEnabled.value) return true
+  return codes.some((code) => can(code))
 }
 
 /** 登录入口：交给服务端的 /bff/login，它 302 到 /oauth2/authorization/iam。 */
@@ -126,8 +150,21 @@ export function csrfToken(): string | null {
 }
 
 /**
+ * 当前控制台内的路由路径（带 base），用于登录后回跳（returnTo）。
+ * 登录页本身不保留，避免登录后回到登录页。
+ */
+export function currentConsolePath(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const p = window.location.pathname + window.location.search
+  if (!p.startsWith('/console/') || p.startsWith('/console/login')) return undefined
+  return p
+}
+
+/**
  * 退出：清服务端会话后整页回到登录入口。
  *
+ * 服务端 `/bff/logout` 会同时注销 IAM SSO 会话（服务端代转 IAM 登出），
+ * 这样回到登录页时不会再被 IAM 静默重新登录。
  * 用整页跳转而不是 fetch + 前端路由：退出要让浏览器丢掉所有会话状态。
  */
 export async function logout(): Promise<void> {
@@ -143,5 +180,7 @@ export async function logout(): Promise<void> {
   }
   identity.value = null
   authenticated.value = false
-  window.location.replace(loginUrl())
+  // 落本地登录页而不是 /bff/login：IAM 会话若因故没清掉，/bff/login 会静默重登；
+  // 本地登录页让用户看清「已退出」，再手动点登录。
+  window.location.replace('/console/login')
 }

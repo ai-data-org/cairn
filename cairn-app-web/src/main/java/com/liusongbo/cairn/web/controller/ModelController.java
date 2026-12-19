@@ -12,6 +12,7 @@ import com.liusongbo.cairn.web.service.ModelService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,6 +34,7 @@ public class ModelController {
         this.service = service;
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try','cairn.page.lineage')")
     @GetMapping("/models")
     public Result<ModelListResponse> list(
             @RequestParam(required = false) String q,
@@ -42,6 +44,7 @@ public class ModelController {
         return Result.ok(service.listModels(q, status, page, size));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PostMapping("/models")
     public ResponseEntity<Result<CreateModelResponse>> create(
             @Valid @RequestBody CreateModelRequest req) {
@@ -49,16 +52,19 @@ public class ModelController {
                 .body(Result.created(service.createModel(req.name(), req.description(), req.by())));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.delete')")
     @DeleteMapping("/models/{name}")
     public Result<DeleteModelResponse> delete(@PathVariable String name) {
         return Result.ok(service.deleteModel(name));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try','cairn.page.lineage')")
     @GetMapping("/models/{name}/versions")
     public Result<VersionListResponse> versions(@PathVariable String name) {
         return Result.ok(service.listVersions(name));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PostMapping("/models/{name}/versions")
     public ResponseEntity<Result<ModelVersionView>> createDraft(
             @PathVariable String name,

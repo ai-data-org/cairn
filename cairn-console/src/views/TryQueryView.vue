@@ -681,9 +681,15 @@ onMounted(loadModels)
 }
 
 .result-placeholder {
-  min-height: 120px;
+  min-height: 140px;
   display: flex;
   align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--space-5);
+  border-style: dashed;
+  background: var(--surface);
+  color: var(--ink-faint);
 }
 
 .result-head {
@@ -694,19 +700,21 @@ onMounted(loadModels)
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
   border: 1px solid var(--line);
-  background: var(--surface-sunk);
+  border-left-width: 3px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
 }
 
 .result-head.tone-ok {
-  border-color: var(--ok);
+  border-left-color: var(--ok);
 }
 
 .result-head.tone-warn {
-  border-color: var(--warn);
+  border-left-color: var(--warn);
 }
 
 .result-head.tone-danger {
-  border-color: var(--danger);
+  border-left-color: var(--danger);
 }
 
 .result-meta {

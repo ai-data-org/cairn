@@ -158,7 +158,7 @@ public final class CairnMcpServer {
                                 "description", "维度名数组，如 [\"orders.region\"]"),
                         "filters", Map.of("type", "array",
                                 "description", "筛选条件数组。每项 {field, operator, value}。"
-                                        + "operator 可用 EQ NE GT GTE LT LTE IN NOT_IN IS_NULL，"
+                                        + "operator 可用 EQ NE GT GTE LT LTE IN NOT_IN IS_NULL STARTS_WITH，"
                                         + "以及层级筛选 IN_SUBTREE / IN_ANCESTORS —— "
                                         + "那两个要多给一个 hierarchyConcept（如 \"Dept\"），"
                                         + "value 是起点；子树按模型里声明的父子关系展开，"

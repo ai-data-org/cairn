@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.liusongbo.cairn.exec.DataSourceConfig;
@@ -489,7 +490,7 @@ public class DataSourceService {
         String dialect = AdminSupport.textOr(req.dialect(), "mysql");
         String user = AdminSupport.textOr(req.username(), "");
         String desc = AdminSupport.textOr(req.description(), "");
-        String by = AdminSupport.textOr(req.by(), "console");
+        String by = CairnIamSupport.actorOr(req.by(), "console");
         var pool = poolInput(req.poolMaxSize(), req.poolMinIdle(),
                 req.poolConnectionTimeoutMs(), req.poolIdleTimeoutMs(),
                 req.poolMaxLifetimeMs());
@@ -519,7 +520,7 @@ public class DataSourceService {
         String user = req.username() == null ? existing.username() : req.username();
         String desc = req.description() == null ? existing.description() : req.description();
         int rev = req.rev() == null ? existing.rev() : req.rev();
-        String by = AdminSupport.textOr(req.by(), "console");
+        String by = CairnIamSupport.actorOr(req.by(), "console");
         var pool = poolInput(req.poolMaxSize(), req.poolMinIdle(),
                 req.poolConnectionTimeoutMs(), req.poolIdleTimeoutMs(),
                 req.poolMaxLifetimeMs());

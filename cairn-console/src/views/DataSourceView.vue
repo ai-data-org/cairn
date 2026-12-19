@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, type DataSourceEntry } from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
+import { can, currentIdentity } from '../composables/useSession'
+import { P } from '../permissions'
 
 /**
  * 数据源注册：模型里的 dataset 通过 `source` 前缀引用这里的数据源。
@@ -21,6 +23,11 @@ import { ApiError, errorMessage } from '../api/http'
 const rows = ref<DataSourceEntry[]>([])
 const referenced = ref<Array<{ prefix: string; registered: boolean }>>([])
 const wildcardFallback = ref(false)
+const canManage = computed(() => can(P.ACTION_DATASOURCE_MANAGE))
+const canTest = computed(() => can(P.ACTION_DATASOURCE_TEST))
+/** 操作人：IAM 登录时用登录用户名（服务端也强制），否则保持 console。 */
+const actorName = computed(() => (currentIdentity.value?.username || 'console'))
+
 const loading = ref(false)
 const error = ref('')
 
@@ -143,13 +150,13 @@ async function save(): Promise<void> {
         ...base,
         password,
         rev: editing.value.rev,
-        by: 'console',
+        by: actorName.value,
       })
     } else {
       await api.createDataSource({
         ...base,
         password: form.value.password || undefined,
-        by: 'console',
+        by: actorName.value,
       })
     }
     showForm.value = false
@@ -207,7 +214,7 @@ onMounted(load)
           密码用主密钥加密保存，接口与页面只显示「是否已设置」。
         </p>
       </div>
-      <div class="head-actions">
+      <div v-if="canManage" class="head-actions">
         <button class="btn btn-primary" type="button" @click="openCreate">登记数据源</button>
       </div>
     </header>
@@ -251,14 +258,14 @@ onMounted(load)
 
     <div v-if="loading" class="note">加载中…</div>
 
-    <div v-else-if="rows.length === 0" class="note list-empty">
+    <div v-else-if="rows.length === 0" class="note list-empty empty-card">
       <p><strong>还没有登记数据源。</strong></p>
       <p>
         服务当前用的是环境变量里的通配数据源（<code class="code-inline">CAIRN_JDBC_URL</code>）。
         登记之后，每个数据源可以有<strong>自己的方言</strong> ——
         一个部署里同时连 MySQL 与 PG 时用得上。
       </p>
-      <button class="btn btn-quiet btn-sm" type="button" @click="openCreate">
+      <button v-if="canManage" class="btn btn-quiet btn-sm" type="button" @click="openCreate">
         登记第一个
       </button>
     </div>
@@ -280,14 +287,14 @@ onMounted(load)
             </span>
           </div>
           <div class="ds-actions">
-            <button class="btn btn-quiet btn-sm" type="button"
+            <button v-if="canTest" class="btn btn-quiet btn-sm" type="button"
               :disabled="testing === d.name" @click="test(d.name)">
               {{ testing === d.name ? '连接中…' : '试连' }}
             </button>
-            <button class="btn btn-quiet btn-sm" type="button" @click="openEdit(d)">
+            <button v-if="canManage" class="btn btn-quiet btn-sm" type="button" @click="openEdit(d)">
               编辑
             </button>
-            <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
+            <button v-if="canManage" class="btn btn-quiet btn-sm btn-danger-text" type="button"
               @click="pendingDelete = d">
               删除
             </button>
@@ -458,20 +465,31 @@ onMounted(load)
 </template>
 
 <style scoped>
+.empty-card {
+  background: var(--surface);
+  padding: var(--space-5) var(--space-5);
+  box-shadow: var(--shadow-xs);
+}
+
 .banner {
   margin-bottom: var(--space-4);
   padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   font-size: var(--text-sm);
   line-height: 1.6;
 }
 
 .banner-warn {
+  border-color: var(--warn-line);
+  border-left: 3px solid var(--warn);
   background: var(--warn-soft);
   color: var(--warn-ink);
 }
 
 .banner-danger {
+  border-color: var(--danger-line);
+  border-left: 3px solid var(--danger);
   background: var(--danger-soft);
   color: var(--danger-ink);
 }
@@ -501,10 +519,11 @@ onMounted(load)
 }
 
 .ds-card {
-  padding: var(--space-4);
+  padding: var(--space-4) var(--space-5);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 
 .ds-head {

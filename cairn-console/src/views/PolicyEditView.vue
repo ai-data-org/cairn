@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, type PolicyDoc, type PolicyRuleRow, type PolicyStructureInput } from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
+import { can, currentIdentity } from '../composables/useSession'
+import { P } from '../permissions'
+import RolePicker from '../components/RolePicker.vue'
 
 /**
  * 权限策略 · 编辑一条规则（或整个 YAML）。
@@ -28,6 +31,11 @@ import { ApiError, errorMessage } from '../api/http'
 
 const props = defineProps<{ index: string }>()
 const router = useRouter()
+
+/** 没有编辑权限时只能查看（后端的 PUT/POST 同样会 403）。 */
+const canEdit = computed(() => can(P.ACTION_POLICY_EDIT))
+/** 操作人：IAM 登录时用登录用户名（服务端也强制），否则保持 console。 */
+const actorName = computed(() => (currentIdentity.value?.username || 'console'))
 
 const isYamlMode = computed(() => props.index === 'yaml')
 const isNew = computed(() => props.index === 'new')
@@ -59,9 +67,14 @@ const rule = ref<PolicyStructureInput['rules'][number]>({
   metric: '',
 })
 
-const roleText = ref('')
 const selfId = ref(-1)
 const selfPosition = ref(0)
+
+/** 表单里的角色列表（RolePicker 双向绑定；保存时直接作为 roles 提交）。 */
+const ruleRoles = computed<string[]>({
+  get: () => rule.value.roles ?? [],
+  set: (v) => { rule.value.roles = v },
+})
 
 const isDraftForm = computed(() => !isYamlMode.value)
 
@@ -97,7 +110,6 @@ async function load(): Promise<void> {
 
     if (isNew.value) {
       rule.value = { name: '', roles: [], effect: 'allow', dataset: '', metric: '' }
-      roleText.value = ''
     } else if (!isYamlMode.value) {
       const existing = rules.value.find((r) => r.id === ruleId.value)
       if (!existing) {
@@ -116,17 +128,12 @@ async function load(): Promise<void> {
         rows: existing.rows?.map((x) => ({ ...x })),
         mask: existing.mask ? [...existing.mask] : undefined,
       }
-      roleText.value = existing.roles.join(', ')
     }
   } catch (e: unknown) {
     error.value = errorMessage(e)
   } finally {
     loading.value = false
   }
-}
-
-function parseRoles(raw: string): string[] {
-  return raw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
 }
 
 /**
@@ -136,6 +143,7 @@ function parseRoles(raw: string): string[] {
  * YAML 模式：整份文档走 `PUT /policy`（导入/全量替换）。
  */
 async function save(): Promise<void> {
+  if (!canEdit.value) return
   saveError.value = ''
   saveOk.value = ''
   if (!isYamlMode.value && !rule.value.name.trim()) {
@@ -145,23 +153,22 @@ async function save(): Promise<void> {
   saving.value = true
   try {
     if (isYamlMode.value) {
-      const res = await api.savePolicy(doc.value, rev.value, 'console')
+      const res = await api.savePolicy(doc.value, rev.value, actorName.value)
       saveOk.value = res.enforced === false
         ? `已保存（第 ${res.rev} 版，${res.ruleCount} 条规则）。服务以 --open 运行，查询侧仍全放行。`
         : `已保存（第 ${res.rev} 版，${res.ruleCount} 条规则）。查询侧已生效。`
       rev.value = res.rev
     } else {
-      const roles = parseRoles(roleText.value)
       const payload = {
         name: rule.value.name.trim(),
-        roles,
+        roles: [...(rule.value.roles ?? [])],
         effect: rule.value.effect,
         ...(rule.value.metric?.trim() ? { metric: rule.value.metric.trim() } : {}),
         ...(rule.value.dataset?.trim() ? { dataset: rule.value.dataset.trim() } : {}),
         ...(rule.value.rows?.length ? { rows: rule.value.rows } : {}),
         ...(rule.value.mask?.length ? { mask: rule.value.mask } : {}),
         rev: rev.value,
-        by: 'console',
+        by: actorName.value,
       }
       const res = isNew.value
         ? await api.createPolicyRule(payload)
@@ -183,12 +190,12 @@ async function save(): Promise<void> {
 
 /** 删除这条规则。编辑页里的删除比列表页更明确 —— 用户正看着它。 */
 async function remove(): Promise<void> {
-  if (isNew.value || isYamlMode.value) return
+  if (!canEdit.value || isNew.value || isYamlMode.value) return
   if (!confirm(`删除规则「${rule.value.name}」？`)) return
   saveError.value = ''
   busy.value = true
   try {
-    await api.deletePolicyRule(selfId.value, rev.value, 'console')
+    await api.deletePolicyRule(selfId.value, rev.value, actorName.value)
     void router.push('/policy')
   } catch (e: unknown) {
     saveError.value = errorMessage(e)
@@ -214,7 +221,7 @@ onMounted(load)
       </div>
       <div class="head-actions">
         <RouterLink class="btn btn-quiet" to="/policy">返回列表</RouterLink>
-        <button class="btn btn-primary" type="button" :disabled="saving" @click="save">
+        <button v-if="canEdit" class="btn btn-primary" type="button" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : '保存并生效' }}
         </button>
       </div>
@@ -233,25 +240,27 @@ onMounted(load)
           <label class="field">
             <span class="label">规则名</span>
             <input v-model="rule.name" class="input" placeholder="华东销售只看本区域"
-              aria-label="规则名" />
+              aria-label="规则名" :disabled="!canEdit" />
           </label>
 
-          <label class="field">
-            <span class="label">角色（逗号分隔，留空 = 所有人）</span>
-            <input v-model="roleText" class="input mono" placeholder="sales, analyst"
-              aria-label="角色" />
-          </label>
+          <div class="field">
+            <span class="label">角色（留空 = 所有人）</span>
+            <RolePicker v-model="ruleRoles" :disabled="!canEdit" />
+            <p class="field-note">
+              IAM 启用时从 IAM 角色目录选择；目录不可用时回退为逗号分隔的文本输入。
+            </p>
+          </div>
 
           <div class="two-col">
             <label class="field">
               <span class="label">表（dataset）</span>
               <input v-model="rule.dataset" class="input mono" placeholder="orders"
-                aria-label="表" />
+                aria-label="表" :disabled="!canEdit" />
             </label>
             <label class="field">
               <span class="label">指标（metric）</span>
               <input v-model="rule.metric" class="input mono" placeholder="revenue"
-                aria-label="指标" />
+                aria-label="指标" :disabled="!canEdit" />
             </label>
           </div>
           <p class="field-note">
@@ -260,7 +269,7 @@ onMounted(load)
 
           <label class="field">
             <span class="label">效果</span>
-            <select v-model="rule.effect" class="input" aria-label="效果">
+            <select v-model="rule.effect" class="input" aria-label="效果" :disabled="!canEdit">
               <option value="allow">allow（放行）</option>
               <option value="deny">deny（拒绝）</option>
             </select>
@@ -285,7 +294,7 @@ onMounted(load)
         </div>
 
         <div class="form-actions">
-          <button v-if="!isNew" class="btn btn-quiet danger-text" type="button"
+          <button v-if="!isNew && canEdit" class="btn btn-quiet danger-text" type="button"
             :disabled="busy" @click="remove">
             {{ busy ? '删除中…' : '删除这条规则' }}
           </button>
@@ -299,6 +308,7 @@ onMounted(load)
           v-model="doc"
           class="editor"
           spellcheck="false"
+          :readonly="!canEdit"
           aria-label="策略文档原文"
           placeholder="default: deny&#10;rules: []"
         />
@@ -307,6 +317,13 @@ onMounted(load)
           <code class="code-inline">$attr.region</code> 从调用方身份里取 ——
           <strong>取不到就拒绝</strong>，不会退化成「看全部」。
           保存前服务端会解析一遍，格式错会指到具体规则名与字段。
+        </p>
+        <p class="field-note">
+          IAM 组织范围：<code class="code-inline">operator: STARTS_WITH</code> 配
+          <code class="code-inline">value: $attr.org_code_paths</code>（按前缀匹配，多组织结构路径拆成 OR）；
+          或 <code class="code-inline">operator: IN</code> 配
+          <code class="code-inline">value: $attr.org_code_paths</code>（按逗号拆成多值列表）。
+          属性缺失或为空时整条规则按拒绝处理。
         </p>
       </div>
     </template>

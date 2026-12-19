@@ -65,6 +65,16 @@ jobs:
           java-version: '21'
           cache: maven
 
+      # 本仓库依赖 iam-platform 的 iam-client，它没有发布到 Maven 中央仓库，
+      # 所以要先从公开仓库装一次（ADR-0038）。匿名 clone，不带任何 secret ——
+      # 用 secret 的 workflow 在外来 fork 的 PR 上拿不到 secret，会一律报错。
+      - name: Install iam-client from iam-platform
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
+          cd /tmp/iam-platform
+          mvn -B -q -DskipTests install -pl iam-client -am
+
       - name: Build, test, verify coverage gates
         # verify 而不是 test：覆盖率门禁绑在 verify 阶段（见根 pom 的 jacoco check）。
         # 用 test 的话门禁不会执行 —— 那就变成了「配了但没用」。

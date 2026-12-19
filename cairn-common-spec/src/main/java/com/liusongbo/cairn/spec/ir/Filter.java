@@ -47,12 +47,38 @@ public record Filter(
                     ? field + "：" + operator + " 需要层级值（概念名 + 起点）"
                     : field + "：层级值只能配 IN_SUBTREE / IN_ANCESTORS 使用");
         }
+        // 前缀匹配只对文本有意义：数字/布尔的 LIKE 在库之间语义不一致。
+        // 多值（主体属性里的多组织路径）用列表表达，渲染成多个 OR。
+        if (operator == Operator.STARTS_WITH) {
+            if (value instanceof Value.Text) {
+                // ok
+            } else if (value instanceof Value.List list) {
+                for (Value item : list.items()) {
+                    if (!(item instanceof Value.Text)) {
+                        throw new IllegalArgumentException(
+                                "STARTS_WITH 的值必须是文本：" + field);
+                    }
+                }
+            } else {
+                throw new IllegalArgumentException(
+                        "STARTS_WITH 的值必须是文本或文本列表：" + field);
+            }
+        }
     }
 
     public enum Operator {
         EQ("="), NE("<>"), GT(">"), GTE(">="), LT("<"), LTE("<="),
         IN("IN"), NOT_IN("NOT IN"),
         IS_NULL("IS NULL"),
+        /**
+         * 前缀匹配（{@code col LIKE 'value%'}）。组织物化路径的正确语义：
+         * {@code /HQ/华东/} 覆盖其全部下级。值里的 {@code %}、{@code _} 与转义符
+         * 由渲染器转义并绑定参数，不拼进 SQL。
+         *
+         * <p>多值（例如主体属性 {@code $attr.org_code_paths} 里多个组织路径）
+         * 用 {@link Value.List} 表示，渲染成带括号的多个 LIKE OR。
+         */
+        STARTS_WITH("LIKE"),
         /**
          * 「这个值，以及它下面所有的」。见 {@link Value.Hierarchy}。
          *

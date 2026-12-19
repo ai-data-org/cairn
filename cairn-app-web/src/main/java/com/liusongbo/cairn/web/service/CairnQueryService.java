@@ -46,11 +46,21 @@ public class CairnQueryService {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private final com.liusongbo.cairn.web.service.ModelProvider modelProvider;
+    /** 有效策略：{@link #basePolicy} 经 {@link #policyDecorator} 包装后的结果。 */
     private volatile AccessPolicy policy;
+    /** 配置台存入/启动加载的原始策略，不含 IAM 数据范围包装。 */
+    private volatile AccessPolicy basePolicy;
+    /** 策略包装器（IAM DATA 维度桥接）。默认 null，IAM 关闭时始终为 null。 */
+    private volatile java.util.function.UnaryOperator<AccessPolicy> policyDecorator;
     private volatile com.liusongbo.cairn.ontology.Ontology ontology;
     private final com.liusongbo.cairn.exec.QueryRunner runner;
     private final AuditSink audit;
     private final SqlDialect defaultDialect;
+    /**
+     * 查询前的数据范围闸门（IAM DATA 维度桥接，阶段 4）。默认无闸门；
+     * 返回 null 表示允许编译/执行，返回非 null 表示拒绝（fail-closed）。
+     */
+    private volatile com.liusongbo.cairn.web.security.QueryGate queryGate;
 
     public CairnQueryService(com.liusongbo.cairn.web.service.ModelProvider modelProvider,
                              AccessPolicy policy,
@@ -59,7 +69,9 @@ public class CairnQueryService {
                              AuditSink audit,
                              SqlDialect defaultDialect) {
         this.modelProvider = modelProvider;
-        this.policy = policy == null ? com.liusongbo.cairn.spec.auth.Policies.denyAll() : policy;
+        AccessPolicy initial = policy == null ? com.liusongbo.cairn.spec.auth.Policies.denyAll() : policy;
+        this.basePolicy = initial;
+        this.policy = initial;
         this.ontology = ontology == null ? com.liusongbo.cairn.ontology.Ontology.empty() : ontology;
         this.runner = runner;
         this.audit = audit == null ? AuditSink.noop() : audit;
@@ -68,7 +80,22 @@ public class CairnQueryService {
 
     /** 换策略。配置台保存后由 {@code PolicyHotReload} 调。 */
     public void swapPolicy(AccessPolicy p) {
-        this.policy = p == null ? com.liusongbo.cairn.spec.auth.Policies.denyAll() : p;
+        AccessPolicy next = p == null ? com.liusongbo.cairn.spec.auth.Policies.denyAll() : p;
+        this.basePolicy = next;
+        var decorator = policyDecorator;
+        this.policy = decorator == null ? next : decorator.apply(next);
+    }
+
+    /**
+     * 安装/替换策略包装器（IAM DATA 维度桥接）。
+     *
+     * <p>包装器在每次 {@link #swapPolicy} 之后重新应用，所以配置台保存策略
+     * 不会把 IAM 数据范围覆盖掉。
+     */
+    public void setPolicyDecorator(java.util.function.UnaryOperator<AccessPolicy> decorator) {
+        this.policyDecorator = decorator;
+        AccessPolicy base = this.basePolicy;
+        this.policy = decorator == null ? base : decorator.apply(base);
     }
 
     /** 换本体。配置台发布后由 {@code OntologyHotReload} 调。 */
@@ -78,6 +105,31 @@ public class CairnQueryService {
 
     public AccessPolicy policy() {
         return policy;
+    }
+
+    /** 设置/清除查询前闸门（IAM 数据范围桥接）。{@code null} = 不检查。 */
+    public void setQueryGate(com.liusongbo.cairn.web.security.QueryGate gate) {
+        this.queryGate = gate;
+    }
+
+    public com.liusongbo.cairn.web.security.QueryGate queryGate() {
+        return queryGate;
+    }
+
+    /**
+     * 跑一次闸门。通过返回 null；拒绝返回错误体（附带原因）。
+     */
+    private ObjectNode gateReject(SemanticModel model, MetricQuery query, Principal who) {
+        var gate = queryGate;
+        if (gate == null) {
+            return null;
+        }
+        try {
+            return gate.check(model, query, who);
+        } catch (RuntimeException e) {
+            log.error("数据范围闸门异常 principal={}", who.userId(), e);
+            return error("scope_unavailable", "数据范围校验失败，查询被拒绝");
+        }
     }
 
     public SqlDialect defaultDialect() {
@@ -119,6 +171,13 @@ public class CairnQueryService {
             model = requireModel(textOr(body, "model", "default"));
         } catch (NoPublishedModelException e) {
             return new Result(409, error("model_not_published", e.getMessage()));
+        }
+
+        ObjectNode gateDenied = gateReject(model, query, who);
+        if (gateDenied != null) {
+            auditRecord(traceId, who, AuditRecord.Outcome.REJECTED, query,
+                    null, null, "SCOPE_DENIED", null, false, elapsedMs(start), null);
+            return new Result(403, gateDenied);
         }
 
         CompileResult result;
@@ -175,6 +234,13 @@ public class CairnQueryService {
             model = requireModel(textOr(body, "model", "default"));
         } catch (NoPublishedModelException e) {
             return new Result(409, error("model_not_published", e.getMessage()));
+        }
+
+        ObjectNode gateDenied = gateReject(model, query, who);
+        if (gateDenied != null) {
+            auditRecord(traceId, who, AuditRecord.Outcome.REJECTED, query,
+                    null, null, "SCOPE_DENIED", null, false, elapsedMs(start), null);
+            return new Result(403, gateDenied);
         }
 
         CompileResult result;

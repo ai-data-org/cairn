@@ -40,6 +40,7 @@ class IamLoginFlowTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private HttpServer fakeIam;
+    private FakeIam fake;
     private CairnApplication.Running server;
     private HttpClient http;
     private String authenticatorBase;
@@ -49,6 +50,8 @@ class IamLoginFlowTest {
         final AtomicReference<String> lastAuthorizeQuery = new AtomicReference<>();
         final AtomicReference<String> lastTokenBody = new AtomicReference<>();
         final AtomicReference<String> lastUserInfoAuth = new AtomicReference<>();
+        final AtomicReference<String> lastLogoutCookie = new AtomicReference<>();
+        final AtomicReference<String> lastLogoutXsrf = new AtomicReference<>();
         String issuerBase;
 
         void handle(HttpExchange ex) throws IOException {
@@ -78,6 +81,13 @@ class IamLoginFlowTest {
                 ex.close();
                 return;
             }
+            if (path.equals("/iam/auth/logout")) {
+                lastLogoutCookie.set(ex.getRequestHeaders().getFirst("Cookie"));
+                lastLogoutXsrf.set(ex.getRequestHeaders().getFirst("X-XSRF-TOKEN"));
+                ex.sendResponseHeaders(204, -1);
+                ex.close();
+                return;
+            }
             if (path.equals("/iam/principal")) {
                 lastUserInfoAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
                 String json = """
@@ -85,7 +95,7 @@ class IamLoginFlowTest {
                          "orgId":7,"orgCode":"east","orgPath":"/1/7","orgPaths":["/1/7"],
                          "orgCodePath":"/HQ/east","orgCodePaths":["/HQ/east"],
                          "roles":["analyst","zone_manager"],
-                         "permissions":["cairn.page.models","cairn.action.policy.edit"],
+                         "permissions":["cairn.page.models","cairn.action.model.edit","cairn.action.policy.edit"],
                          "scope":[],"clientId":"cairn-app","tokenVersion":1}
                         """;
                 ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -123,7 +133,7 @@ class IamLoginFlowTest {
 
     @BeforeEach
     void start() throws Exception {
-        FakeIam fake = new FakeIam();
+        fake = new FakeIam();
         fakeIam = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fakeIam.createContext("/", ex -> {
             try {
@@ -232,7 +242,7 @@ class IamLoginFlowTest {
         assertThat(me.get("displayName").asText()).isEqualTo("Alice");
         assertThat(me.get("roles").toString()).contains("analyst", "zone_manager");
         assertThat(me.get("permissions").toString()).contains("cairn.page.models",
-                "cairn.action.policy.edit");
+                "cairn.action.model.edit", "cairn.action.policy.edit");
         assertThat(me.get("orgCodePath").asText()).isEqualTo("/HQ/east");
 
         // 6. 会话访问 /api/v1/models 需要 CSRF（先 GET 拿 XSRF-TOKEN）
@@ -272,5 +282,100 @@ class IamLoginFlowTest {
                 .header("Accept", "application/json").GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(r10.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    @DisplayName("深链接回跳：/bff/login?returnTo=/console/policy 登录后回到 /console/policy")
+    void returnToDeepLinkAfterLogin() throws Exception {
+        var r1 = http.send(HttpRequest.newBuilder(URI.create(
+                        authenticatorBase + "/bff/login?returnTo=/console/policy"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(r1.statusCode()).isIn(302, 303, 307);
+
+        var r2 = http.send(HttpRequest.newBuilder(URI.create(
+                        authenticatorBase + "/oauth2/authorization/iam"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        String authorizeUrl = r2.headers().firstValue("Location").orElse("");
+        var r3 = http.send(HttpRequest.newBuilder(URI.create(authorizeUrl))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        String callbackUrl = r3.headers().firstValue("Location").orElse("");
+        var r4 = http.send(HttpRequest.newBuilder(URI.create(callbackUrl))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(r4.statusCode()).as("body=" + r4.body()).isIn(302, 303);
+        assertThat(r4.headers().firstValue("Location").orElse("")).endsWith("/console/policy");
+    }
+
+    @Test
+    @DisplayName("深链接回跳：非站内 returnTo（//evil.com、/\\evil）被忽略，落默认页")
+    void unsafeReturnToIgnored() throws Exception {
+        for (String bad : List.of("//evil.com/x", "/console/\\evil.com", "/policy", "/api/v1/models")) {
+            var c = HttpClient.newBuilder()
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .cookieHandler(new java.net.CookieManager())
+                    .build();
+            var r1 = c.send(HttpRequest.newBuilder(URI.create(authenticatorBase
+                            + "/bff/login?returnTo=" + java.net.URLEncoder.encode(bad, StandardCharsets.UTF_8)))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(r1.statusCode()).isIn(302, 303, 307);
+            var r2 = c.send(HttpRequest.newBuilder(URI.create(
+                            authenticatorBase + "/oauth2/authorization/iam"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            String authorizeUrl = r2.headers().firstValue("Location").orElse("");
+            var r3 = c.send(HttpRequest.newBuilder(URI.create(authorizeUrl))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            String callbackUrl = r3.headers().firstValue("Location").orElse("");
+            var r4 = c.send(HttpRequest.newBuilder(URI.create(callbackUrl))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(r4.headers().firstValue("Location").orElse(""))
+                    .as("bad returnTo=" + bad)
+                    .endsWith("/console/models");
+        }
+    }
+
+    @Test
+    @DisplayName("登出同时注销 IAM SSO 会话：带 IAM_SESSION + IAM-XSRF-TOKEN 时服务端代转 POST /iam/auth/logout")
+    void logoutRelaysIamSsoLogout() throws Exception {
+        // 先完成登录拿到 Cairn 会话
+        var r1 = http.send(HttpRequest.newBuilder(URI.create(authenticatorBase + "/bff/login"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        var r2 = http.send(HttpRequest.newBuilder(URI.create(
+                        authenticatorBase + "/oauth2/authorization/iam"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        var r3 = http.send(HttpRequest.newBuilder(URI.create(
+                        r2.headers().firstValue("Location").orElse("")))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        var r4 = http.send(HttpRequest.newBuilder(URI.create(
+                        r3.headers().firstValue("Location").orElse("")))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(r4.statusCode()).isIn(302, 303);
+
+        // 浏览器同时持有 IAM 会话 Cookie（同主机部署时随 /bff/logout 一起带上）
+        var store = ((java.net.CookieManager) http.cookieHandler().orElseThrow()).getCookieStore();
+        var iamSession = new java.net.HttpCookie("IAM_SESSION", "iam-session-value");
+        iamSession.setPath("/");
+        iamSession.setDomain("127.0.0.1");
+        var iamXsrf = new java.net.HttpCookie("IAM-XSRF-TOKEN", "iam-xsrf-value");
+        iamXsrf.setPath("/");
+        iamXsrf.setDomain("127.0.0.1");
+        store.add(URI.create(authenticatorBase), iamSession);
+        store.add(URI.create(authenticatorBase), iamXsrf);
+
+        var r5 = http.send(HttpRequest.newBuilder(URI.create(authenticatorBase + "/api/v1/models"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(r5.statusCode()).isEqualTo(200);
+        String xsrf = store.getCookies().stream()
+                .filter(c -> c.getName().equals("XSRF-TOKEN"))
+                .map(java.net.HttpCookie::getValue).findFirst().orElse("");
+        assertThat(xsrf).isNotBlank();
+
+        var r6 = http.send(HttpRequest.newBuilder(URI.create(authenticatorBase + "/bff/logout"))
+                .header("X-XSRF-TOKEN", xsrf)
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(r6.statusCode()).isEqualTo(204);
+        assertThat(fake.lastLogoutXsrf.get()).as("X-XSRF-TOKEN 头").isEqualTo("iam-xsrf-value");
+        assertThat(fake.lastLogoutCookie.get()).as("Cookie")
+                .contains("IAM_SESSION=iam-session-value")
+                .contains("IAM-XSRF-TOKEN=iam-xsrf-value");
     }
 }

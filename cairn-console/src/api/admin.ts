@@ -838,6 +838,41 @@ export const api = {
    */
   structurePolicy: (parsed: PolicyStructureInput) =>
     http.post<{ doc: string }>('/policy/structure', { parsed }),
+
+  // ── IAM 目录（阶段 4）：策略编辑器的角色 / 用户选择器 ──
+  // IAM 未启用时返回 {enabled:false}；前端回退为纯文本输入。
+
+  iamRoles: () => http.get<IamRoleList>('/iam/roles'),
+
+  iamUsers: (keyword = '', limit = 20) =>
+    http.get<IamUserList>(
+      `/iam/users?keyword=${encodeURIComponent(keyword)}&limit=${limit}`,
+    ),
+}
+
+/** IAM 角色目录项。`code` 是规则里要填的角色码。 */
+export interface IamRole {
+  code: string
+  name?: string | null
+  category?: string | null
+  enabled: boolean
+}
+
+export interface IamRoleList {
+  enabled: boolean
+  roles: IamRole[]
+}
+
+/** IAM 用户目录项。`username` 是责任人等字段里要填的值。 */
+export interface IamUser {
+  username: string
+  displayName?: string | null
+  status?: string | null
+}
+
+export interface IamUserList {
+  enabled: boolean
+  users: IamUser[]
 }
 
 /** 角色权限矩阵（只读视图）。 */

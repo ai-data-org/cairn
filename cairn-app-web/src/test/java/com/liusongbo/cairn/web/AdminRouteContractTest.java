@@ -294,6 +294,18 @@ class AdminRouteContractTest {
     }
 
     @Test
+    @DisplayName("/api/v1/iam/roles、/users：GET 200（IAM 关闭时 enabled=false）、其余 405 method")
+    void iamDirectoryEndpoints() throws Exception {
+        expect("/api/v1/iam/roles", new String[][]{
+                st(200), st(405, "method"), st(405, "method"), st(405, "method")});
+        expect("/api/v1/iam/users", new String[][]{
+                st(200), st(405, "method"), st(405, "method"), st(405, "method")});
+
+        var r = call("GET", "/api/v1/iam/roles", null);
+        assertThat(JSON.readTree(r.body()).get("data").get("enabled").asBoolean()).isFalse();
+    }
+
+    @Test
     @DisplayName("/admin/policy/check：POST 200（只填默认身份即可试算）、其余 405 method")
     void policyCheck() throws Exception {
         expect("/admin/policy/check", new String[][]{

@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.ontology.OntologyDocumentTree;
 import com.liusongbo.cairn.spec.ossie.ConceptReferences;
 import com.liusongbo.cairn.web.http.RequestValidationException;
@@ -96,7 +97,7 @@ public class OntologyService {
         String name = AdminSupport.requireText(req.name(), "name");
         String description = req.description();
         long id = createOntology(name, description);
-        String by = AdminSupport.textOr(req.by(), "anonymous");
+        String by = CairnIamSupport.actorOr(req.by(), "anonymous");
         String initial = "name: " + name + "\n"
                 + (description == null ? "" : "description: "
                         + AdminSupport.yamlScalar(description) + "\n")
@@ -144,7 +145,7 @@ public class OntologyService {
                 new RequestValidationException(404, "not_found", "本体不存在：" + name));
         AdminSupport.requireText(doc, "doc");
         var v = createDraft(o.getId(), doc,
-                AdminSupport.textOr(by, "anonymous"));
+                CairnIamSupport.actorOr(by, "anonymous"));
         return ontologyVersionBody(v);
     }
 
@@ -159,7 +160,7 @@ public class OntologyService {
         int rev = req.rev() == null ? Integer.MIN_VALUE : req.rev();
         String doc = AdminSupport.requireText(req.doc(), "doc");
         var v = updateDraft(id, doc, rev,
-                AdminSupport.textOr(req.by(), "anonymous"));
+                CairnIamSupport.actorOr(req.by(), "anonymous"));
         return ontologyVersionBody(v);
     }
 
@@ -298,7 +299,7 @@ public class OntologyService {
 
     @Transactional
     public Map<String, Object> publish(long id, PublishRequest req) {
-        String by = req == null ? "anonymous" : AdminSupport.textOr(req.by(), "anonymous");
+        String by = req == null ? CairnIamSupport.actorOr(null, "anonymous") : CairnIamSupport.actorOr(req.by(), "anonymous");
         publishVersion(id, by);
         var v = versionById(id).orElseThrow();
 

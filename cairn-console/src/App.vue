@@ -3,11 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import CatalogSearch from './components/CatalogSearch.vue'
 import {
+  can,
   currentIdentity,
   isAuthenticated,
   isIamEnabled,
   logout,
 } from './composables/useSession'
+import { P } from './permissions'
 
 /**
  * 配置台外壳：左侧固定导航 + 顶部上下文条 + 白色工作区。
@@ -43,26 +45,41 @@ async function onLogout(): Promise<void> {
  * 导航分组。分组标题是**小号全大写**——它是结构标记，不是内容，
  * 视觉上必须弱于导航项本身。
  */
-const NAV_GROUPS = [
+const ALL_NAV_GROUPS = [
   {
     label: '语义层',
     items: [
-      { path: '/models', label: '模型', icon: 'cube' },
-      { path: '/ontologies', label: '本体', icon: 'tree' },
-      { path: '/lineage', label: '血缘', icon: 'link' },
-      { path: '/try', label: '试查', icon: 'play' },
+      { path: '/models', label: '模型', icon: 'cube', permission: P.PAGE_MODELS },
+      { path: '/ontologies', label: '本体', icon: 'tree', permission: P.PAGE_ONTOLOGIES },
+      { path: '/lineage', label: '血缘', icon: 'link', permission: P.PAGE_LINEAGE },
+      { path: '/try', label: '试查', icon: 'play', permission: P.PAGE_TRY },
     ],
   },
   {
     label: '治理',
     items: [
-      { path: '/policy', label: '权限策略', icon: 'shield' },
-      { path: '/audit', label: '审计', icon: 'list' },
-      { path: '/governance', label: '治理', icon: 'heart' },
-      { path: '/datasources', label: '数据源', icon: 'database' },
+      { path: '/policy', label: '权限策略', icon: 'shield', permission: P.PAGE_POLICY },
+      { path: '/audit', label: '审计', icon: 'list', permission: P.PAGE_AUDIT },
+      { path: '/governance', label: '治理', icon: 'heart', permission: P.PAGE_GOVERNANCE },
+      { path: '/datasources', label: '数据源', icon: 'database', permission: P.PAGE_DATASOURCES },
     ],
   },
 ] as const
+
+/**
+ * 按权限过滤后的导航分组（阶段 3）。
+ *
+ * 与后端上报给 IAM 的 `CairnPermissions.NAV` 同一判据：没有页面权限的入口
+ * 不显示，而不是显示后点进去 403。IAM 关闭时 `can()` 恒为 true，全部显示。
+ */
+const NAV_GROUPS = computed(() =>
+  ALL_NAV_GROUPS
+    .map((g) => ({
+      label: g.label,
+      items: g.items.filter((it) => can(it.permission)),
+    }))
+    .filter((g) => g.items.length > 0),
+)
 
 /**
  * 当前项的判定要做**逐段**前缀匹配，不能只是 startsWith。
@@ -77,7 +94,7 @@ function isActive(path: string): boolean {
 
 /** 顶栏左侧的那句话：当前在哪一节。 */
 const sectionLabel = computed(() => {
-  for (const g of NAV_GROUPS) {
+  for (const g of NAV_GROUPS.value) {
     for (const it of g.items) {
       if (isActive(it.path)) return it.label
     }
@@ -209,20 +226,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <span class="menu-bar" :class="{ 'menu-bar-open': menuOpen }" />
         </button>
 
-        <span class="topbar-title">{{ sectionLabel }}</span>
+        <nav class="topbar-crumbs" aria-label="当前位置">
+          <span class="topbar-brand">Cairn</span>
+          <span class="topbar-sep" aria-hidden="true">/</span>
+          <span class="topbar-title">{{ sectionLabel }}</span>
+        </nav>
 
         <div class="topbar-right">
           <CatalogSearch />
           <template v-if="isIamEnabled && isAuthenticated && user">
+            <span class="topbar-divider" aria-hidden="true" />
             <span class="user-chip" :title="user.username + ' · ' + roleLabel">
-              <span class="user-name">{{ user.displayName || user.username }}</span>
-              <span class="user-roles mono">{{ roleLabel }}</span>
+              <span class="avatar" aria-hidden="true">{{ (user.displayName || user.username).slice(0, 1).toUpperCase() }}</span>
+              <span class="user-text">
+                <span class="user-name">{{ user.displayName || user.username }}</span>
+                <span class="user-roles mono">{{ roleLabel }}</span>
+              </span>
             </span>
             <button class="btn btn-quiet btn-sm" type="button" @click="onLogout">
               退出
             </button>
           </template>
-          <span class="env-chip mono">CONFIG</span>
         </div>
       </header>
 
@@ -241,7 +265,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   min-height: 100dvh;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  background: var(--surface);
+  background: var(--paper);
 }
 
 .main-col {
@@ -249,6 +273,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   min-width: 0;
   min-height: 100dvh;
+  /* 画布底色带一点极淡的径向冷光，避免大片纯灰显得“空” */
+  background:
+    radial-gradient(1200px 480px at 70% -160px, rgba(99, 102, 241, 0.06), transparent 70%),
+    var(--paper);
 }
 
 /* ── 侧栏 ── */
@@ -256,7 +284,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-4) 14px var(--space-3);
   background: var(--surface);
   border-right: 1px solid var(--line);
   /* 侧栏自身滚动：导航项变多时不该把整页撑高 */
@@ -269,8 +297,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .side-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: var(--space-2) var(--space-2) var(--space-4);
+  gap: 11px;
+  padding: var(--space-1) 6px var(--space-4);
   border-bottom: 1px solid var(--line);
 }
 
@@ -279,11 +307,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--accent);
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, var(--accent-bright), var(--accent-deep));
   color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 8px rgba(67, 56, 202, 0.32);
 }
 
 .brand-text {
@@ -294,16 +325,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .wordmark {
   font-family: var(--font-display);
-  font-size: 0.9375rem;
+  font-size: 1rem;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   color: var(--ink);
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .brand-sub {
   font-size: 0.6875rem;
   color: var(--ink-faint);
+  letter-spacing: 0.01em;
   line-height: 1.4;
 }
 
@@ -321,23 +353,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 /* 分组标题：全大写、极小、极淡。它是结构标记，不是内容。 */
 .nav-group-label {
-  padding: 0 var(--space-2) var(--space-1);
+  padding: 0 10px var(--space-2);
   font-size: 0.625rem;
-  font-weight: 600;
-  letter-spacing: var(--track-label);
+  font-weight: 650;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink-faint);
 }
 
 .side-link {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
+  padding: 8px 10px;
+  border-radius: 10px;
   font-size: 0.875rem;
   font-weight: 500;
-  color: var(--ink);
+  color: var(--ink-soft);
   text-decoration: none;
   transition:
     background-color var(--duration-fast) var(--ease-out),
@@ -345,14 +378,28 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .side-link:hover {
-  background: var(--surface-sunk);
+  background: var(--surface-hover);
+  color: var(--ink);
 }
 
-/* 当前项：淡靛蓝底 + 靛蓝字。与参考站同一套（indigo-50 / indigo-800）。 */
-.side-link-active {
-  background: var(--accent-soft);
+/* 当前项：淡靛蓝底 + 靛蓝字 + 左侧 3px 指示条。与参考站同一套（indigo-50 / indigo-800）。 */
+.side-link-active,
+.side-link-active:hover {
+  background: linear-gradient(90deg, var(--accent-soft), #f5f6ff);
   color: var(--accent-ink);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.side-link-active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
 }
 
 .side-icon {
@@ -368,9 +415,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .side-foot {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   margin-top: auto;
-  padding: var(--space-3) var(--space-2) var(--space-1);
+  padding: var(--space-3) 8px var(--space-2);
   border-top: 1px solid var(--line);
   font-size: 0.6875rem;
   color: var(--ink-faint);
@@ -378,65 +425,109 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .foot-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
 }
 
-/* ── 顶栏 ── */
+/* ── 顶栏 ──
+ * 半透明白 + 毛玻璃：滚动时内容从下方穿过，不把画布割成硬邦邦的一条。 */
 .topbar {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   min-height: var(--topbar-h);
   padding: 0 var(--space-5);
-  background: var(--surface);
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: saturate(1.4) blur(10px);
   border-bottom: 1px solid var(--line);
   position: sticky;
   top: 0;
   z-index: 10;
 }
 
+.topbar-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.topbar-brand {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.topbar-sep {
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
 .topbar-title {
   font-size: 0.875rem;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-right {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
 }
 
-.env-chip {
-  padding: 3px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunk);
-  font-size: 0.625rem;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  color: var(--ink-soft);
+.topbar-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
 }
 
 /* ── 用户信息（IAM 模式）── */
 .user-chip {
   display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   max-width: 280px;
-  padding: 3px 9px;
+  padding: 3px 12px 3px 4px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunk);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
   font-size: 0.75rem;
   color: var(--ink);
 }
 
+.avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--accent-bright), var(--accent-deep));
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.user-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
 .user-chip .user-name {
+  font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -445,7 +536,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .user-chip .user-roles {
   font-size: 0.625rem;
-  color: var(--ink-soft);
+  color: var(--ink-faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -453,6 +544,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .foot-dot-iam {
   background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* ── 内容区 ──
@@ -462,7 +554,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   width: 100%;
   max-width: var(--content-max);
   margin: 0 auto;
-  padding: var(--space-6) var(--space-5) var(--space-7);
+  padding: var(--space-6) var(--space-6) var(--space-7);
   min-width: 0;
 }
 
@@ -584,7 +676,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     padding: var(--space-4) var(--space-3) var(--space-5);
   }
 
-  .env-chip {
+  .topbar-brand,
+  .topbar-sep {
+    display: none;
+  }
+
+  .user-roles {
     display: none;
   }
 }

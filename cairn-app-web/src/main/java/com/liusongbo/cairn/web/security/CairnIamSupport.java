@@ -29,6 +29,46 @@ public final class CairnIamSupport {
     }
 
     /**
+     * 操作人（版本 createdBy/updatedBy、策略 updatedBy、评论 author 等）。
+     *
+     * <p>IAM 已认证时**以登录用户名为准**，忽略客户端传来的 {@code by}/{@code author}：
+     * 否则任何人都能自报身份，审计记录不可信。IAM 未认证（IAM 关闭的旧模式）时
+     * 沿用客户端给出的值，缺失用 {@code fallback}。
+     */
+    public static String actorOr(String requested, String fallback) {
+        if (isAuthenticated()) {
+            Principal p = currentPrincipal();
+            if (p != null && p.userId() != null && !p.userId().isBlank()
+                    && !"<anonymous>".equals(p.userId())) {
+                return p.userId();
+            }
+        }
+        return requested == null ? fallback : requested;
+    }
+
+    /** 控制台 SPA 的路径前缀：登录后只允许回到这里。 */
+    public static final String CONSOLE_PREFIX = "/console";
+
+    /**
+     * 校验登录后回跳地址：只接受控制台（{@code /console/...}）的站内绝对路径。
+     *
+     * <p>拒绝 {@code //host}、反斜杠（浏览器会把 {@code /\host} 当成协议相对地址）
+     * 与控制字符，防止开放重定向；也不允许跳到 {@code /api/**} 等非页面路径。
+     */
+    public static String safeReturnTo(String returnTo) {
+        if (returnTo == null || returnTo.isEmpty()
+                || !returnTo.startsWith(CONSOLE_PREFIX)
+                || (returnTo.length() > CONSOLE_PREFIX.length()
+                        && returnTo.charAt(CONSOLE_PREFIX.length()) != '/')
+                || returnTo.startsWith("//")
+                || returnTo.contains("\\")
+                || returnTo.indexOf('\r') >= 0 || returnTo.indexOf('\n') >= 0) {
+            return null;
+        }
+        return returnTo;
+    }
+
+    /**
      * 旧模式：从 {@code X-Cairn-*} 头读取身份。
      * 仅当 {@code cairn.iam.enabled=false} 时使用。
      */

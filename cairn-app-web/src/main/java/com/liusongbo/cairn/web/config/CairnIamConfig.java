@@ -1,6 +1,12 @@
 package com.liusongbo.cairn.web.config;
 
+import com.liusongboyy.iam.client.IamDataScopeClient;
 import com.liusongboyy.iam.client.IamIntrospector;
+import com.liusongboyy.iam.client.IamPermissionReporter;
+import com.liusongbo.cairn.web.security.IamDataScopeGate;
+import com.liusongbo.cairn.web.service.CairnQueryService;
+import com.liusongbo.cairn.web.controller.BffController;
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.web.security.CairnSecurityJson;
 import com.liusongbo.cairn.web.security.IamAuthorities;
 import com.liusongbo.cairn.web.security.IamPrincipalMapper;
@@ -15,6 +21,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.oauth2.client.OAuth2LoginConfigurer;
@@ -37,6 +44,7 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.user.DefaultOAuth2User;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -53,7 +61,8 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * iam-platform 接入的安全配置（阶段 1：Bearer 资源服务器；阶段 2：浏览器 BFF 登录）。
+ * iam-platform 接入的安全配置（阶段 1：Bearer 资源服务器；阶段 2：浏览器 BFF 登录；
+ * 阶段 3：功能权限）。
  *
  * <h2>只在 {@code cairn.iam.enabled=true} 时生效</h2>
  *
@@ -74,6 +83,16 @@ import java.util.List;
  * <p>不用 {@code issuer-uri}/discovery：IAM 未启动时启动期拉取失败会让应用起不来。
  * 四个端点直接来自 {@code cairn.iam.base-url}。
  *
+ * <h2>功能权限（阶段 3）</h2>
+ *
+ * <p>{@code @EnableMethodSecurity} 只在本配置生效时开启：控制器上的
+ * {@code @PreAuthorize("@perm.has('cairn.…')")} 判定走
+ * {@link com.liusongbo.cairn.web.security.PermissionChecker}，读内省注入的
+ * {@code PERM_*} authority（与 IAM 侧 {@code /iam/principal} 同源）。
+ * 新权限码由 {@code CairnPermissionReporter} 启动时上报；上报用的
+ * {@link IamPermissionReporter} 需要服务客户端密钥，缺失时返回 {@code null}，
+ * 上报器会跳过（不让本地无 IAM 场景多出告警）。
+ *
  * <h2>{@link IamIntrospector} 返回具体类型</h2>
  *
  * <p>Boot 4 的 reactive 内省自动配置按 {@code OpaqueTokenIntrospector} 接口类型
@@ -83,6 +102,7 @@ import java.util.List;
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = "cairn.iam.enabled", havingValue = "true")
 @EnableWebSecurity
+@EnableMethodSecurity
 @Import({IamSessionConfiguration.RedisSessionConfig.class, IamSessionConfiguration.MemorySessionConfig.class})
 public class CairnIamConfig {
 
@@ -105,6 +125,47 @@ public class CairnIamConfig {
                 iam.baseUrl(), iam.introspectCacheSeconds(), redis != null);
         return new IamIntrospector(iam.baseUrl(), redis,
                 Duration.ofSeconds(iam.introspectCacheSeconds()));
+    }
+
+    /**
+     * 权限上报客户端（阶段 3）：只在本配置生效（IAM 开启）且配了服务客户端密钥时创建。
+     *
+     * <p>密钥缺失返回 {@code null}（与 guarddata 同一个做法）：本地只跑配置台、
+     * 不连 IAM 是正常场景，不该因为「没配上报密钥」让启动日志里多一条告警。
+     * {@code CairnPermissionReporter} 用 {@code ObjectProvider} 取它，拿不到就跳过。
+     */
+    /**
+     * IAM DATA 权限维度桥接（阶段 4，默认关闭）：只配了
+     * {@code cairn.iam.data-sources} 且服务客户端密钥非空时创建。
+     *
+     * <p>创建时立即装到 {@link CairnQueryService} 上：查询前闸门 + 策略包装。
+     * 配置台保存策略走 {@code swapPolicy}，包装器会被重新应用。
+     */
+    @Bean
+    public IamDataScopeGate iamDataScopeGate(CairnProperties props,
+                                             CairnQueryService queryService) {
+        var iam = props.iam();
+        if (iam.serviceClientSecret() == null || iam.serviceClientSecret().isBlank()
+                || iam.dataSources().isEmpty()) {
+            return null;
+        }
+        var client = new IamDataScopeClient(iam.baseUrl(),
+                iam.serviceClientId(), iam.serviceClientSecret());
+        var gate = new IamDataScopeGate(client, iam.dataSources());
+        queryService.setQueryGate(gate);
+        queryService.setPolicyDecorator(gate.decorate());
+        log.info("IAM 数据范围桥接已启用：{}", iam.dataSources().keySet());
+        return gate;
+    }
+
+    @Bean
+    public IamPermissionReporter iamPermissionReporter(CairnProperties props) {
+        var iam = props.iam();
+        if (iam.serviceClientSecret() == null || iam.serviceClientSecret().isBlank()) {
+            return null;
+        }
+        return new IamPermissionReporter(iam.baseUrl(), iam.appCode(), "Cairn 语义层",
+                iam.serviceClientId(), iam.serviceClientSecret());
     }
 
     @Bean
@@ -159,6 +220,7 @@ public class CairnIamConfig {
     @Bean
     public SecurityFilterChain iamSecurityFilterChain(
             HttpSecurity http,
+            CairnProperties props,
             IamIntrospector iamIntrospector,
             ClientRegistrationRepository clientRegistrationRepository,
             OAuth2AuthorizationRequestResolver authorizationRequestResolver,
@@ -166,6 +228,32 @@ public class CairnIamConfig {
 
         var entryPoint = new CairnSecurityJson.EntryPoint();
         var deniedHandler = new CairnSecurityJson.Denied();
+
+        // 登录成功：回到 /bff/login?returnTo= 记下的站内深链接；没有就落默认页。
+        // defaultSuccessUrl(..., false) 只会跳到固定页，深链接永远回不去。
+        var successHandler = new SavedRequestAwareAuthenticationSuccessHandler() {
+            @Override
+            public void onAuthenticationSuccess(HttpServletRequest request,
+                                                HttpServletResponse response,
+                                                org.springframework.security.core.Authentication authentication)
+                    throws java.io.IOException, jakarta.servlet.ServletException {
+                var session = request.getSession(false);
+                Object attr = session == null ? null
+                        : session.getAttribute(BffController.RETURN_TO_ATTR);
+                String target = CairnIamSupport.safeReturnTo(
+                        attr == null ? null : String.valueOf(attr));
+                if (session != null) {
+                    session.removeAttribute(BffController.RETURN_TO_ATTR);
+                }
+                if (target != null) {
+                    clearAuthenticationAttributes(request);
+                    response.sendRedirect(request.getContextPath() + target);
+                    return;
+                }
+                super.onAuthenticationSuccess(request, response, authentication);
+            }
+        };
+        successHandler.setDefaultTargetUrl(BffController.DEFAULT_LANDING);
 
         CsrfTokenRequestAttributeHandler csrfHandler = new CsrfTokenRequestAttributeHandler();
         csrfHandler.setCsrfRequestAttributeName(null);
@@ -188,7 +276,7 @@ public class CairnIamConfig {
                         .authorizationEndpoint(a -> a.authorizationRequestResolver(authorizationRequestResolver))
                         .redirectionEndpoint(r -> r.baseUri(CALLBACK_URL))
                         .userInfoEndpoint(u -> u.userService(cairnOAuth2UserService))
-                        .defaultSuccessUrl("/console/models", false)
+                        .successHandler(successHandler)
                         .loginPage(LOGIN_URL))
                 .oauth2ResourceServer(rs -> rs
                         .opaqueToken(opaque -> opaque.introspector(iamIntrospector))
@@ -205,6 +293,7 @@ public class CairnIamConfig {
                                 HttpMethod.POST, "/bff/logout"))
                         .invalidateHttpSession(true)
                         .deleteCookies(IamSessionConfiguration.COOKIE_NAME, "XSRF-TOKEN")
+                        .addLogoutHandler(new com.liusongbo.cairn.web.security.IamLogoutRelay(props.iam().baseUrl()))
                         .logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint(entryPoint)

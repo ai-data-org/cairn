@@ -169,6 +169,9 @@ public record CairnProperties(
      * @param redirectUri           浏览器回调地址（必须与 IAM 登记一致）
      * @param introspectCacheSeconds 令牌内省缓存秒数
      * @param sessionStore          会话存储：redis（默认）或 memory（测试用）
+     * @param dataSources           IAM DATA 权限维度桥接：模型数据集名 → IAM 维度码
+     *                              （如 {@code orders: order.data.orgScope}）。
+     *                              为空表示不启用（默认关闭），由策略自身表达数据范围。
      */
     public record Iam(
             @DefaultValue("false") boolean enabled,
@@ -180,7 +183,8 @@ public record CairnProperties(
             @DefaultValue("") String webClientSecret,
             @DefaultValue("http://127.0.0.1:18090/bff/callback") String redirectUri,
             @DefaultValue("30") long introspectCacheSeconds,
-            @DefaultValue("redis") String sessionStore) {
+            @DefaultValue("redis") String sessionStore,
+            @DefaultValue java.util.Map<String, String> dataSources) {
 
         public Iam {
             baseUrl = trimTrailingSlash(baseUrl == null || baseUrl.isBlank()
@@ -197,11 +201,21 @@ public record CairnProperties(
                 introspectCacheSeconds = 30;
             }
             sessionStore = "memory".equalsIgnoreCase(sessionStore) ? "memory" : "redis";
+            java.util.LinkedHashMap<String, String> cleaned = new java.util.LinkedHashMap<>();
+            if (dataSources != null) {
+                dataSources.forEach((k, v) -> {
+                    if (k != null && !k.isBlank() && v != null && !v.isBlank()) {
+                        cleaned.put(k.trim(), v.trim());
+                    }
+                });
+            }
+            dataSources = java.util.Map.copyOf(cleaned);
         }
 
         public static Iam disabled() {
             return new Iam(false, "http://127.0.0.1:9000", "cairn", "", "",
-                    "cairn-app", "", "http://127.0.0.1:18090/bff/callback", 30, "redis");
+                    "cairn-app", "", "http://127.0.0.1:18090/bff/callback", 30, "redis",
+                    java.util.Map.of());
         }
 
         private static String trimTrailingSlash(String s) {

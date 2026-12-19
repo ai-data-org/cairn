@@ -429,7 +429,7 @@ MCP 已是 agent 接语义层的事实标准：
 | CLI | `cairn load/lint/plan/serve/mcp` | 调试与 CI |
 
 JDBC 是一个长期的集成面，第一版先用 REST + MCP，JDBC 排在后面。
-服务本身不做认证，信任网关/反向代理注入的身份头；必须部署在可信网关之后。
+默认模式（`cairn.iam.enabled=false`）服务本身不做认证，信任网关/反向代理注入的身份头；必须部署在可信网关之后。启用 iam-platform 集成（`CAIRN_IAM_ENABLED=true`，ADR-0038）后，改为 Bearer 不透明令牌内省 + 浏览器 OAuth2(PKCE) 会话，`X-Cairn-*` 头被忽略。
 
 ### 6.2 权限
 
@@ -537,7 +537,7 @@ CI 里跑:
 
 1. **是否要自带一个 UI？** 已落地：配置台（`cairn-console` + `/api/v1/**`）与查询端点
    在同一个 Spring MVC 应用、同一个端口里；Ossie 文本仍可用任何编辑器 + Git 管理。
-   配置台当前没有认证，定位是内网工具。
+   配置台默认无认证（定位内网工具）；可选接入 iam-platform（ADR-0038），开启后走 IAM 登录与功能权限，默认关闭。
 2. **预聚合要不要做？** Cube 靠这个做性能差异。Cairn 第一版不做，
    但 IR 要预留「物化」的位置
 3. **多租户？** 第一版单租户。但 `Principal` 模型要留好扩展点

@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, type PolicyDoc, type PolicyRuleRow, type PolicyRuleView } from '../api/admin'
 import { errorMessage } from '../api/http'
+import { can, currentIdentity } from '../composables/useSession'
+import { P } from '../permissions'
 import Pager from '../components/Pager.vue'
 import PolicyMatrix from '../components/PolicyMatrix.vue'
 
@@ -27,6 +29,11 @@ import PolicyMatrix from '../components/PolicyMatrix.vue'
  */
 
 const router = useRouter()
+
+/** 编辑策略（新增 / 改 / 排序 / YAML）的按钮显隐；IAM 关闭时恒为 true。 */
+const canEdit = computed(() => can(P.ACTION_POLICY_EDIT))
+/** 操作人：IAM 登录时用登录用户名（服务端也强制），否则保持 console。 */
+const actorName = computed(() => (currentIdentity.value?.username || 'console'))
 
 const loading = ref(false)
 const error = ref('')
@@ -143,7 +150,7 @@ function toWritePayload(r: PolicyRuleView, rev: number) {
     ...(r.rows?.length ? { rows: r.rows } : {}),
     ...(r.mask?.length ? { mask: r.mask } : {}),
     rev,
-    by: 'console',
+    by: actorName.value,
   }
 }
 
@@ -179,7 +186,7 @@ async function moveRule(index: number, delta: -1 | 1): Promise<void> {
   actionOk.value = ''
   busy.value = true
   try {
-    await api.reorderPolicyRules(ids, policy.value.rev, 'console')
+    await api.reorderPolicyRules(ids, policy.value.rev, actorName.value)
     await load()
     actionOk.value = `已${delta < 0 ? '上移' : '下移'}「${ruleRows.value[index].name}」`
   } catch (e: unknown) {
@@ -203,7 +210,7 @@ onMounted(load)
           保存后立即对查询侧生效，不需要重启。
         </p>
       </div>
-      <div class="head-actions">
+      <div v-if="canEdit" class="head-actions">
         <button class="btn btn-primary" type="button" @click="create">
           ＋ 新增规则
         </button>
@@ -257,6 +264,7 @@ onMounted(load)
       <p v-if="actionError" class="note note-danger" role="alert">{{ actionError }}</p>
       <p v-if="actionOk" class="note note-ok" role="status">{{ actionOk }}</p>
 
+      <div class="toolbar-card">
       <div class="toolbar">
         <input
           v-model="search"
@@ -301,9 +309,10 @@ onMounted(load)
         <span class="toolbar-count">
           {{ matchedRules.length }} / {{ allRules.length }}
         </span>
-        <RouterLink class="btn btn-quiet btn-sm toolbar-yaml" to="/policy/rules/yaml">
+        <RouterLink v-if="canEdit" class="btn btn-quiet btn-sm toolbar-yaml" to="/policy/rules/yaml">
           编辑 YAML
         </RouterLink>
+      </div>
       </div>
 
       <p v-if="allRules.length === 0" class="note">
@@ -363,25 +372,30 @@ onMounted(load)
                   <template v-if="!item.rule.rows?.length && !item.rule.mask?.length">—</template>
                 </td>
                 <td class="col-actions" data-label="操作">
-                  <button class="btn btn-quiet btn-sm" type="button"
-                    :disabled="busy || item.index === 0"
-                    title="上移（更早匹配）"
-                    @click="moveRule(item.index, -1)">
-                    ↑
-                  </button>
-                  <button class="btn btn-quiet btn-sm" type="button"
-                    :disabled="busy || item.index === allRules.length - 1"
-                    title="下移（更晚匹配）"
-                    @click="moveRule(item.index, 1)">
-                    ↓
-                  </button>
-                  <button class="btn btn-quiet btn-sm" type="button" @click="edit(item.index)">
-                    编辑
-                  </button>
-                  <button class="btn btn-quiet btn-sm" type="button"
-                    :disabled="busy" title="复制为一条新规则" @click="copyRule(item.index)">
-                    复制
-                  </button>
+                  <template v-if="canEdit">
+                    <button class="btn btn-quiet btn-sm" type="button"
+                      :disabled="busy || item.index === 0"
+                      title="上移（更早匹配）"
+                      @click="moveRule(item.index, -1)">
+                      ↑
+                    </button>
+                    <button class="btn btn-quiet btn-sm" type="button"
+                      :disabled="busy || item.index === allRules.length - 1"
+                      title="下移（更晚匹配）"
+                      @click="moveRule(item.index, 1)">
+                      ↓
+                    </button>
+                    <button class="btn btn-quiet btn-sm" type="button" @click="edit(item.index)">
+                      编辑
+                    </button>
+                    <button class="btn btn-quiet btn-sm" type="button"
+                      :disabled="busy" title="复制为一条新规则" @click="copyRule(item.index)">
+                      复制
+                    </button>
+                  </template>
+                  <RouterLink v-else class="btn btn-quiet btn-sm" :to="`/policy/rules/${ruleRows[item.index]?.id ?? item.index}`">
+                    查看
+                  </RouterLink>
                 </td>
               </tr>
             </tbody>
@@ -435,11 +449,17 @@ onMounted(load)
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  margin-bottom: 0;
+  border-bottom: none;
+  padding: 12px 14px;
+}
+
+.toolbar-card {
   margin-bottom: var(--space-3);
 }
 
-.search-input { flex: 1 1 240px; min-width: 0; }
-.kind-select { flex: none; width: 120px; }
+.search-input { flex: 1 1 220px; min-width: 0; height: 38px; }
+.kind-select { flex: none; width: 128px; height: 38px; }
 .toolbar-count {
   flex: none;
   font-size: var(--text-xs);
@@ -464,4 +484,23 @@ onMounted(load)
 .small { font-size: var(--text-xs); }
 
 .rule-name-cell + .tag { margin-left: var(--space-2); }
+
+/* 手机卡片模式：首列是序号 #，不应该被当成卡片标题。隐藏它，
+   把规则名那一列当标题（与其它列表页的首列当标题一致）。 */
+@media (max-width: 640px) {
+  .policy-table td.col-no {
+    display: none;
+  }
+
+  .policy-table td:nth-child(2) {
+    display: block;
+    padding: 0.7rem 0.9rem 0.45rem;
+    text-align: left;
+    font-size: 0.9375rem;
+  }
+
+  .policy-table td:nth-child(2)::before {
+    display: none;
+  }
+}
 </style>

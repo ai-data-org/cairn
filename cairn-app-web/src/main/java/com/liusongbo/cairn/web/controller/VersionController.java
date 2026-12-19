@@ -8,6 +8,7 @@ import com.liusongbo.cairn.web.dto.PreviewRequest;
 import com.liusongbo.cairn.web.dto.PublishRequest;
 import com.liusongbo.cairn.web.dto.UpdateDraftRequest;
 import com.liusongbo.cairn.web.service.ModelService;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,11 +31,13 @@ public class VersionController {
         this.service = service;
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try','cairn.page.lineage')")
     @GetMapping
     public Result<ModelVersionView> get(@PathVariable long id) {
         return Result.ok(service.getVersion(id));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PutMapping
     public Result<ModelVersionView> update(@PathVariable long id,
                                            @RequestBody(required = false) UpdateDraftRequest req) {
@@ -42,6 +45,7 @@ public class VersionController {
                 req == null ? new UpdateDraftRequest(null, null, null) : req));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PostMapping("/publish")
     public Result<Map<String, Object>> publish(
             @PathVariable long id,
@@ -49,11 +53,13 @@ public class VersionController {
         return Result.ok(service.publish(id, req));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try')")
     @PostMapping("/lint")
     public Result<Map<String, Object>> lint(@PathVariable long id) {
         return Result.ok(service.lint(id));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try')")
     @PostMapping("/preview")
     public Result<Map<String, Object>> preview(
             @PathVariable long id,
@@ -62,6 +68,7 @@ public class VersionController {
                 req == null ? new PreviewRequest(null, null, null) : req));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.lineage')")
     @GetMapping("/impact")
     public Result<Map<String, Object>> impact(
             @PathVariable long id,
@@ -70,11 +77,13 @@ public class VersionController {
         return Result.ok(service.impact(id, days, limit));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.try')")
     @GetMapping("/structure")
     public Result<Map<String, Object>> structureGet(@PathVariable long id) {
         return Result.ok(service.modelStructureGet(id));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PostMapping("/structure")
     public Result<Map<String, Object>> structurePost(
             @PathVariable long id,
@@ -83,6 +92,7 @@ public class VersionController {
                 req == null ? new ModelStructureRequest(null, null, null, null, null) : req));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.model.edit')")
     @PostMapping("/concepts")
     public Result<Map<String, Object>> concepts(
             @PathVariable long id,
@@ -91,6 +101,7 @@ public class VersionController {
                 req == null ? new EditConceptsRequest(null) : req));
     }
 
+    @PreAuthorize("@perm.hasAny('cairn.page.models','cairn.page.lineage')")
     @GetMapping("/lineage")
     public Result<Map<String, Object>> lineage(
             @PathVariable long id,

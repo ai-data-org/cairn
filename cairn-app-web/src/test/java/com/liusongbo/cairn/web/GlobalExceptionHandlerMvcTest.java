@@ -75,6 +75,11 @@ class GlobalExceptionHandlerMvcTest {
             throw new RuntimeException("secret internal detail");
         }
 
+        @GetMapping("/denied")
+        String denied() {
+            throw new org.springframework.security.access.AccessDeniedException("Access Denied");
+        }
+
         @GetMapping("/ok")
         Map<String, Object> ok() {
             return Map.of("dialect", "mysql");
@@ -178,6 +183,16 @@ class GlobalExceptionHandlerMvcTest {
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith("application/json"))
                 .andExpect(jsonPath("$.code").value("not_found"));
+    }
+
+    @Test
+    @DisplayName("方法级权限拒绝（AccessDeniedException / AuthorizationDeniedException）→ 403 forbidden，不是 500")
+    void accessDenied() throws Exception {
+        mvc.perform(get("/denied"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.code").value("forbidden"))
+                .andExpect(jsonPath("$.message").value("没有权限执行此操作"));
     }
 
     @Test

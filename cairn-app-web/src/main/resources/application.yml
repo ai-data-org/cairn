@@ -95,6 +95,16 @@ cairn:
     introspect-cache-seconds: ${CAIRN_IAM_INTROSPECT_CACHE_SECONDS:30}
     # redis（默认，需要 Redis 6379）或 memory（测试/单机无 Redis）
     session-store: ${CAIRN_IAM_SESSION_STORE:redis}
+    # IAM DATA 权限维度桥接（阶段 4，默认关闭）：模型数据集名 → IAM 维度码。
+    # 例：orders: order.data.orgScope（需服务客户端有 iam.data.scope scope）。
+    # 配置后查询会向 IAM 问当前用户在该维度下的组织范围；IAM 403/异常一律拒绝查询（fail-closed）。
+    # 数据集里的字段与 IAM 返回的 field 按名称/表达式匹配（如 org_code_path）。
+    # YAML 写法：
+    #   data-sources:
+    #     orders: order.data.orgScope
+    # 环境变量写法注意：Spring 把下划线换成点，所以键名要去掉 data-sources 里的连字符——
+    # 变量名是 CAIRN_IAM_DATASOURCES_ORDERS（不是 CAIRN_IAM_DATA_SOURCES_ORDERS），
+    # 后者会被绑定成 cairn.iam.data.sources.orders 而静默不生效。
 
 # MyBatis-Plus：Mapper 注解在 com.liusongbo.cairn.web.mapper，SQL 由 BaseMapper/包装器生成
 mybatis-plus:

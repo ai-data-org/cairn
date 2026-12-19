@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { api, type ModelSummary } from '../api/admin'
 import { errorMessage, ApiError } from '../api/http'
 import Pager from '../components/Pager.vue'
+import { can } from '../composables/useSession'
+import { P } from '../permissions'
 
 /**
  * 模型列表。
@@ -11,6 +13,9 @@ import Pager from '../components/Pager.vue'
  * 一个模型建了但没发布，它在配置台里看得见，但查询端用不了。
  * 不标出来的话，用户会以为是查询出了问题。
  */
+const canEdit = computed(() => can(P.ACTION_MODEL_EDIT))
+const canDelete = computed(() => can(P.ACTION_MODEL_DELETE))
+
 const models = ref<ModelSummary[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -210,7 +215,7 @@ onMounted(load)
           草稿不会影响正在跑的查询。
         </p>
       </div>
-      <button class="btn btn-primary" type="button" @click="showCreate = true">
+      <button v-if="canEdit" class="btn btn-primary" type="button" @click="showCreate = true">
         新建模型
       </button>
     </header>
@@ -294,12 +299,12 @@ onMounted(load)
       </div>
 
       <!-- 空态要分两种：一条都没有 vs 筛完没结果 -->
-      <div v-if="models.length === 0 && !hasFilter" class="note list-empty">
+      <div v-if="models.length === 0 && !hasFilter" class="note list-empty empty-card">
         <p><strong>还没有模型。</strong></p>
         <p>点右上角「新建模型」开始 —— 一个模型是一份 Ossie 文档。</p>
       </div>
 
-      <div v-else-if="models.length === 0 && hasFilter" class="note list-empty">
+      <div v-else-if="models.length === 0 && hasFilter" class="note list-empty empty-card">
         <p><strong>没有匹配的模型。</strong></p>
         <p>当前条件：{{ filterSummary }}。试试换个关键字，或清空筛选。</p>
         <button class="btn btn-quiet btn-sm" type="button" @click="resetFilters">
@@ -359,7 +364,7 @@ onMounted(load)
                   >
                     血缘
                   </RouterLink>
-                  <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
+                  <button v-if="canDelete" class="btn btn-quiet btn-sm btn-danger-text" type="button"
                     :disabled="deleting === m.name"
                     @click="askDelete(m)">
                     {{ deleting === m.name ? '删除中…' : '删除' }}
@@ -450,3 +455,11 @@ onMounted(load)
     </div>
   </section>
 </template>
+
+<style scoped>
+.empty-card {
+  background: var(--surface);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-xs);
+}
+</style>

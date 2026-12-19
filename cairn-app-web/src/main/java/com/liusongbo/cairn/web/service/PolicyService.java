@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.PolicyLoader;
 import com.liusongbo.cairn.spec.auth.Principal;
@@ -135,7 +136,7 @@ public class PolicyService {
     public Map<String, Object> savePolicy(SavePolicyRequest req) {
         String doc = AdminSupport.requireText(req.doc(), "doc（策略文档原文）");
         int rev = req.rev() == null ? 0 : req.rev();
-        String by = AdminSupport.textOr(req.by(), "unknown");
+        String by = CairnIamSupport.actorOr(req.by(), "unknown");
 
         int next;
         RuleBasedPolicy loaded;
@@ -586,7 +587,7 @@ public class PolicyService {
     public Map<String, Object> createRule(PolicyRuleSaveRequest req) {
         PolicyStore.migrateLegacyDocIfNeeded(accessPolicies, policyRules);
         int expectedRev = req.rev() == null ? 0 : req.rev();
-        String by = AdminSupport.textOr(req.by(), "unknown");
+        String by = CairnIamSupport.actorOr(req.by(), "unknown");
         RuleBasedPolicy.Rule rule = parseRuleRequest(req);
         var meta = PolicyStore.currentMeta(accessPolicies);
         if (meta.rev() != expectedRev) {
@@ -617,7 +618,7 @@ public class PolicyService {
     public Map<String, Object> updateRule(long id, PolicyRuleSaveRequest req) {
         PolicyStore.migrateLegacyDocIfNeeded(accessPolicies, policyRules);
         int expectedRev = req.rev() == null ? 0 : req.rev();
-        String by = AdminSupport.textOr(req.by(), "unknown");
+        String by = CairnIamSupport.actorOr(req.by(), "unknown");
         RuleBasedPolicy.Rule rule = parseRuleRequest(req);
         var meta = PolicyStore.currentMeta(accessPolicies);
         if (meta.rev() != expectedRev) {
@@ -660,7 +661,7 @@ public class PolicyService {
         }
         policyRules.deleteById(id);
         int nextRev = expectedRev + 1;
-        bumpMetaOrConflict(meta, expectedRev, nextRev, AdminSupport.textOr(by, "unknown"));
+        bumpMetaOrConflict(meta, expectedRev, nextRev, CairnIamSupport.actorOr(by, "unknown"));
         RuleBasedPolicy loaded = PolicyStore.compile(accessPolicies, policyRules);
         policyRuntime.applySaved(loaded);
         return AdminSupport.map("rev", nextRev,
@@ -672,7 +673,7 @@ public class PolicyService {
     public Map<String, Object> reorderRules(PolicyReorderRequest req) {
         PolicyStore.migrateLegacyDocIfNeeded(accessPolicies, policyRules);
         int expectedRev = req.rev() == null ? 0 : req.rev();
-        String by = AdminSupport.textOr(req.by(), "unknown");
+        String by = CairnIamSupport.actorOr(req.by(), "unknown");
         if (req.ids() == null) {
             throw new RequestValidationException(400, "bad_request", "缺少 ids（全部规则 id 的顺序列表）");
         }

@@ -410,10 +410,11 @@ onMounted(load)
 }
 
 .audit-stat-card {
-  padding: 14px 16px;
+  padding: 16px 18px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
   min-width: 0;
 }
 
@@ -421,9 +422,12 @@ onMounted(load)
   display: flex;
   flex-wrap: wrap;
   gap: 4px 8px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
 .outcome-bars {
@@ -455,6 +459,15 @@ onMounted(load)
   gap: var(--space-2);
   font-size: var(--text-xs);
 }
+
+.top-list { gap: 2px; }
+
+.top-list li {
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.top-list li:last-child { border-bottom: none; }
 
 .top-key {
   min-width: 0;

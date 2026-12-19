@@ -681,6 +681,29 @@ public final class SqlRenderer {
                     predicates.add(col + " " + f.operator().symbol() + " ("
                             + String.join(", ", marks) + ")");
                 }
+                case STARTS_WITH -> {
+                    // 转义符用 '!' 而不是反斜杠：反斜杠在 MySQL（默认把 \ 当字符串转义）
+                    // 与 PostgreSQL（standard_conforming_strings=on 时不转义）里的字面量
+                    // 写法不同，`ESCAPE '\'` 在一边能跑、另一边语法错；'!' 两边一致。
+                    List<Filter.Value> items = f.value() instanceof Filter.Value.List list
+                            ? list.items() : List.of(f.value());
+                    if (items.isEmpty()) {
+                        throw new IllegalStateException("STARTS_WITH 需要非空列表：" + f.field());
+                    }
+                    List<String> likes = new ArrayList<>();
+                    for (Filter.Value v : items) {
+                        if (!(v instanceof Filter.Value.Text t)) {
+                            throw new IllegalStateException(
+                                    "STARTS_WITH 只接受文本值：" + f.field());
+                        }
+                        likes.add(col + " LIKE " + dialect.placeholder()
+                                + " ESCAPE '" + LIKE_ESCAPE + "'");
+                        params.add(escapeLike(t.value()) + "%");
+                    }
+                    predicates.add(likes.size() == 1
+                            ? likes.get(0)
+                            : "(" + String.join(" OR ", likes) + ")");
+                }
                 default -> {
                     predicates.add(col + " " + f.operator().symbol() + " " + dialect.placeholder());
                     params.add(rawValue(f.value()));
@@ -788,6 +811,22 @@ public final class SqlRenderer {
             parts.add(dialect.quote(p));
         }
         return String.join(".", parts);
+    }
+
+    /** LIKE 的转义符。见 {@link #appendFilters} 里 STARTS_WITH 分支的说明。 */
+    private static final char LIKE_ESCAPE = '!';
+
+    /** 把文本里的 LIKE 通配符与转义符本身转义，供 `LIKE ? ESCAPE '!'` 使用。 */
+    private static String escapeLike(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length() + 8);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == LIKE_ESCAPE || c == '%' || c == '_') {
+                sb.append(LIKE_ESCAPE);
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     /** 把类型化的值转成 JDBC 能绑定的 Java 值。 */

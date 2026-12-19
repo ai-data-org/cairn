@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.controller;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.web.security.IamPrincipalMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -36,13 +37,18 @@ import java.util.Map;
 public class BffController {
 
     /** 登录入口：直接跳到 Spring Security 的授权重定向过滤器。 */
+    /** 会话里保存登录后回跳地址的属性名；由 {@code CairnIamConfig} 的登录成功处理器读取。 */
+    public static final String RETURN_TO_ATTR = "cairn.bff.returnTo";
+    /** 默认落地页（没有合法 returnTo 时）。 */
+    public static final String DEFAULT_LANDING = "/console/models";
+
     @GetMapping("/login")
     public ResponseEntity<Void> login(HttpServletRequest request, HttpServletResponse response)
             throws IOException {
-        // 保留深链接的 returnTo（若调用方显式带上），否则由 Security 的 RequestCache 处理
-        String returnTo = request.getParameter("returnTo");
-        if (returnTo != null && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
-            request.getSession(true).setAttribute("cairn.bff.returnTo", returnTo);
+        // 保留深链接的 returnTo（仅站内路径；拒绝 //host 与反斜杠，防开放重定向）
+        String returnTo = CairnIamSupport.safeReturnTo(request.getParameter("returnTo"));
+        if (returnTo != null) {
+            request.getSession(true).setAttribute(RETURN_TO_ATTR, returnTo);
         }
         response.sendRedirect(request.getContextPath() + "/oauth2/authorization/iam");
         return null;

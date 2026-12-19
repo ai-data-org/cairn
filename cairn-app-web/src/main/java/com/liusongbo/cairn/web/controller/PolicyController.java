@@ -8,6 +8,7 @@ import com.liusongbo.cairn.web.dto.SavePolicyRequest;
 import com.liusongbo.cairn.web.service.PolicyService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,11 +33,13 @@ public class PolicyController {
         this.service = service;
     }
 
+    @PreAuthorize("@perm.has('cairn.page.policy')")
     @GetMapping
     public Result<Map<String, Object>> get() {
         return Result.ok(service.getPolicy());
     }
 
+    @PreAuthorize("@perm.has('cairn.action.policy.edit')")
     @PutMapping
     public Result<Map<String, Object>> save(
             @RequestBody(required = false) SavePolicyRequest req) {
@@ -44,17 +47,20 @@ public class PolicyController {
                 ? new SavePolicyRequest(null, null, null) : req));
     }
 
+    @PreAuthorize("@perm.has('cairn.page.policy')")
     @GetMapping("/matrix")
     public Result<Map<String, Object>> matrix(
             @RequestParam(required = false) String model) {
         return Result.ok(service.matrix(model));
     }
 
+    @PreAuthorize("@perm.has('cairn.page.policy')")
     @GetMapping("/rules")
     public Result<Map<String, Object>> listRules() {
         return Result.ok(service.listRules());
     }
 
+    @PreAuthorize("@perm.has('cairn.action.policy.edit')")
     @PostMapping("/rules")
     public ResponseEntity<Result<Map<String, Object>>> createRule(
             @RequestBody(required = false) PolicyRuleSaveRequest req) {
@@ -64,6 +70,7 @@ public class PolicyController {
                         null, null, null) : req)));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.policy.edit')")
     @PutMapping("/rules/{id}")
     public Result<Map<String, Object>> updateRule(
             @PathVariable long id,
@@ -73,6 +80,7 @@ public class PolicyController {
                 null, null, null) : req));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.policy.edit')")
     @DeleteMapping("/rules/{id}")
     public Result<Map<String, Object>> deleteRule(
             @PathVariable long id,
@@ -81,6 +89,7 @@ public class PolicyController {
         return Result.ok(service.deleteRule(id, rev, by));
     }
 
+    @PreAuthorize("@perm.has('cairn.action.policy.edit')")
     @PostMapping("/rules/reorder")
     public Result<Map<String, Object>> reorderRules(
             @RequestBody(required = false) PolicyReorderRequest req) {
@@ -100,6 +109,7 @@ public class PolicyController {
                 .body(Result.error("method", "只支持 POST"));
     }
 
+    @PreAuthorize("@perm.has('cairn.page.policy')")
     @PostMapping("/structure")
     public Result<Map<String, Object>> structure(
             @RequestBody(required = false) JsonNode body) {
@@ -107,6 +117,7 @@ public class PolicyController {
         return Result.ok(service.structure(parsed));
     }
 
+    @PreAuthorize("@perm.has('cairn.page.policy')")
     @PostMapping("/check")
     public Result<Map<String, Object>> check(
             @RequestBody(required = false) PolicyCheckRequest req) {

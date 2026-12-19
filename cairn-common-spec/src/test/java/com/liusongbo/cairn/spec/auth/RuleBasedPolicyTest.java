@@ -299,6 +299,182 @@ class RuleBasedPolicyTest {
     }
 
     @Nested
+    @DisplayName("IAM 数据范围对齐：多值属性 + 前缀匹配")
+    class IamScope {
+
+        private Principal withOrgPaths(String paths) {
+            return new Principal("alice", Set.of("sales"),
+                    paths == null ? Map.of() : Map.of("org_code_paths", paths));
+        }
+
+        @Test
+        @DisplayName("IN + $attr：逗号分隔的多值拆成 Filter.Value.List")
+        void inAttrSplitsOnComma() {
+            var p = policy("""
+                    rules:
+                      - name: 只看自己组织
+                        roles: [sales]
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: IN
+                            value: $attr.org_code_paths
+                    """);
+
+            var scope = (RowScope.Restricted) p.rowScope(
+                    withOrgPaths("/HQ/华东/, /HQ/华南/"), model, ds("orders"));
+            var f = scope.filters().get(0);
+            assertThat(f.operator()).isEqualTo(Filter.Operator.IN);
+            assertThat(f.value()).isInstanceOf(Filter.Value.List.class);
+            var list = ((Filter.Value.List) f.value()).items();
+            assertThat(list).hasSize(2);
+            assertThat(((Filter.Value.Text) list.get(0)).value()).isEqualTo("/HQ/华东/");
+            assertThat(((Filter.Value.Text) list.get(1)).value()).isEqualTo("/HQ/华南/");
+        }
+
+        @Test
+        @DisplayName("IN + $attr：单值也包成 1 元素列表（渲染器要求 IN 右边是列表）")
+        void inAttrSingleValueIsList() {
+            var p = policy("""
+                    rules:
+                      - name: 只看自己组织
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: IN
+                            value: $attr.org_code_paths
+                    """);
+
+            var scope = (RowScope.Restricted) p.rowScope(
+                    withOrgPaths("/HQ/华东/"), model, ds("orders"));
+            var list = (Filter.Value.List) scope.filters().get(0).value();
+            assertThat(list.items()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("IN + $attr：属性为空串 / 全是空白 → 拒绝（空列表不能被当成不过滤）")
+        void inAttrBlankDenies() {
+            var p = policy("""
+                    rules:
+                      - name: 只看自己组织
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: IN
+                            value: $attr.org_code_paths
+                    """);
+
+            assertThat(p.rowScope(withOrgPaths(""), model, ds("orders")).deniesEverything()).isTrue();
+            assertThat(p.rowScope(withOrgPaths(" , , "), model, ds("orders")).deniesEverything()).isTrue();
+        }
+
+        @Test
+        @DisplayName("IN + $attr：属性缺失 → 拒绝")
+        void inAttrMissingDenies() {
+            var p = policy("""
+                    rules:
+                      - name: 只看自己组织
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: IN
+                            value: $attr.org_code_paths
+                    """);
+
+            assertThat(p.rowScope(withOrgPaths(null), model, ds("orders")).deniesEverything()).isTrue();
+        }
+
+        @Test
+        @DisplayName("NOT_IN + $attr：同样拆成多值列表")
+        void notInAttrSplitsOnComma() {
+            var p = policy("""
+                    rules:
+                      - name: 排除自己组织
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: NOT_IN
+                            value: $attr.org_code_paths
+                    """);
+
+            var scope = (RowScope.Restricted) p.rowScope(
+                    withOrgPaths("/HQ/华东/,/HQ/华北/"), model, ds("orders"));
+            var list = (Filter.Value.List) scope.filters().get(0).value();
+            assertThat(list.items()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("STARTS_WITH + $attr：单值 → 文本；多值 → 文本列表；缺失 → 拒绝")
+        void startsWithAttr() {
+            var p = policy("""
+                    rules:
+                      - name: 组织路径前缀
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: STARTS_WITH
+                            value: $attr.org_code_paths
+                    """);
+
+            var single = (RowScope.Restricted) p.rowScope(
+                    withOrgPaths("/HQ/华东/"), model, ds("orders"));
+            assertThat(single.filters().get(0).operator()).isEqualTo(Filter.Operator.STARTS_WITH);
+            assertThat(single.filters().get(0).value())
+                    .isEqualTo(Filter.Value.text("/HQ/华东/"));
+
+            var multi = (RowScope.Restricted) p.rowScope(
+                    withOrgPaths("/HQ/华东/, /HQ/华南/"), model, ds("orders"));
+            var list = (Filter.Value.List) multi.filters().get(0).value();
+            assertThat(list.items()).hasSize(2);
+
+            assertThat(p.rowScope(withOrgPaths(null), model, ds("orders")).deniesEverything()).isTrue();
+            assertThat(p.rowScope(withOrgPaths("  "), model, ds("orders")).deniesEverything()).isTrue();
+        }
+
+        @Test
+        @DisplayName("STARTS_WITH 字面量：保留原文本，即使看起来像数字")
+        void startsWithLiteralStaysText() {
+            var p = policy("""
+                    rules:
+                      - name: 前缀 12
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: STARTS_WITH
+                            value: "12"
+                    """);
+
+            var scope = (RowScope.Restricted) p.rowScope(director(), model, ds("orders"));
+            assertThat(scope.filters().get(0).value()).isEqualTo(Filter.Value.text("12"));
+        }
+
+        @Test
+        @DisplayName("PolicyLoader 能解析小写 starts_with，文档串大小写不敏感")
+        void loaderParsesStartsWith() {
+            var p = policy("""
+                    rules:
+                      - name: 前缀
+                        dataset: orders
+                        effect: allow
+                        rows:
+                          - field: orders.region
+                            operator: starts_with
+                            value: /HQ/华东/
+                    """);
+
+            assertThat(p.rules().get(0).rows().get(0).operator())
+                    .isEqualTo(Filter.Operator.STARTS_WITH);
+        }
+    }
+
+    @Nested
     @DisplayName("按指标收窄")
     class MetricScoped {
 

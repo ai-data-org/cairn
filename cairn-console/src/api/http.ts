@@ -47,9 +47,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data: unknown = text ? JSON.parse(text) : null
 
   if (res.status === 401 && !path.startsWith('/meta')) {
-    // 会话失效：统一送回登录入口（IAM 未启用时 /bff/login 404，不干扰旧模式）
+    // 会话失效：统一送回登录入口，并带上当前页作为 returnTo（登录后回到原处）。
+    // IAM 未启用时 /bff/login 404，不干扰旧模式。
     if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/console/login')) {
-      window.location.assign('/bff/login')
+      const here = window.location.pathname + window.location.search
+      const back = here.startsWith('/console/') ? `?returnTo=${encodeURIComponent(here)}` : ''
+      window.location.assign(`/bff/login${back}`)
     }
   }
 

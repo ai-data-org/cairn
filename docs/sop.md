@@ -107,6 +107,7 @@ Cairn 库表结构已就绪
 Cairn 监听 :8080（查询 /compile /query /health 与配置台 /api/v1/** /console/**）
 本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。
 ```
+（开启 `CAIRN_IAM_ENABLED=true` 时最后一行换成 `IAM 认证已启用：Bearer 内省 + 浏览器 OAuth2(PKCE) 会话（/bff/login）`，详见下文 5.3 与 ADR-0038。）
 
 查询端点与配置台是**同一个 Spring 应用、同一个上下文、同一个端口**（默认 8080）：
 `/compile`、`/query`、`/health`、`/models` 是数据面，`/api/v1/**`、`/console/**`
@@ -342,7 +343,7 @@ curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' 
 
 ### 5.3 带权限身份
 
-服务本身**不做认证**，信任网关注入的头：
+**默认模式（`CAIRN_IAM_ENABLED=false`）**：服务本身不做认证，信任网关注入的头：
 
 ```bash
 curl -X POST http://127.0.0.1:8080/query \
@@ -354,6 +355,20 @@ curl -X POST http://127.0.0.1:8080/query \
 
 > 属性值要用 URL 编码：HTTP 头只能是 ASCII。
 > **必须把这个服务放在可信网关后面** —— 否则任何人伪造 `X-Cairn-*` 就是越权。
+
+**IAM 模式（`CAIRN_IAM_ENABLED=true`）**：`X-Cairn-*` 头被完全忽略，只认
+`Authorization: Bearer <IAM opaque token>`（经 IAM `/iam/principal` 内省）：
+
+```bash
+curl -X POST http://127.0.0.1:18090/query \
+  -H 'Authorization: Bearer <IAM opaque token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
+```
+
+- 无令牌/无效令牌 → 401；无功能权限 → 403；IAM 不可用 → 503 `iam_unavailable`（不返回数据）。
+- 浏览器打开 `/console/` 会跳 IAM 登录页（授权码 + PKCE），登录身份自动用于试查与审计。
+- 权限码清单、应用/客户端登记与本地联调步骤见 [ADR-0038](decisions/0038-iam-integration.md)。
 
 ### 5.4 拒绝长什么样
 
@@ -413,6 +428,11 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 - [ ] 审计表与业务数据不在同一个业务库（合库后审计在 Cairn 统一库里，见 ADR-0035）
 - [ ] 服务端口（8080）不暴露公网、或加反向代理认证
 - [ ] 查询服务（8080）放在可信网关之后
+- [ ] 启用 IAM 时：`CAIRN_IAM_ENABLED=true`，`IAM_BASE_URL`、`IAM_BFF_ID/SECRET`、
+      `IAM_RESOURCE_ID/SECRET`、`IAM_BFF_REDIRECT_URI`、Redis 均通过环境变量注入
+      （不写进配置文件/仓库）；IAM 侧已登记 `cairn` 应用与 `cairn-resource-server`
+      服务客户端，且 `cairn.*` 权限码已审核并分配到角色
+- [ ] 不启用 IAM 时：明确知道配置台无登录，仅部署在可信内网/反代认证之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
 
 日常：
@@ -430,7 +450,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 
 说清楚比藏着强：
 
-- **配置台没有认证**。它的定位是内网工具。
+- **配置台认证取决于 `CAIRN_IAM_ENABLED`**：默认关闭时没有认证、定位是内网工具；
+  开启后走 IAM 登录与功能权限（ADR-0038）。MCP（stdio）不在 IAM 认证范围内。
 - **概念归属的表单只做「设置/清除一个字段的归属」**。改指标表达式、加字段还是手写 YAML。
 - **`derived_by` 字符串不解析**（ADR-0029）：层级从关系上的
   `nonportable_extensions: {hierarchy: Dept}` 声明，用 `IN_SUBTREE` /
@@ -458,6 +479,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 > `/api/v1/**` 的响应统一是 `{code, message, data}`（成功 `code=200`），
 > 错误是 `{code, message, details}`（字符串语义码，无 `status` 字段）。
 > `/health`、`/compile`、`/query`、`/models` 是查询端点的既有形状，不套这个封套。
+> 开启 IAM 时，除 `/health` 外的请求都要带 `Authorization: Bearer <token>` 或浏览器会话，
+> 未认证会返回 401 JSON（不是上面的业务码）。
 
 ```bash
 # 1. 服务活着

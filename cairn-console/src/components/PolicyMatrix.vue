@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, type PolicyMatrix, type PolicyMatrixCell } from '../api/admin'
+import { api, type IamRole, type PolicyMatrix, type PolicyMatrixCell } from '../api/admin'
 import { errorMessage } from '../api/http'
 
 /**
@@ -18,11 +18,29 @@ const loading = ref(false)
 const error = ref('')
 const matrix = ref<PolicyMatrix | null>(null)
 
+/** IAM 角色目录（可选增强）：矩阵列头显示「角色码 · 显示名」。拿不到静默忽略。 */
+const iamRoleNames = ref<Record<string, string>>({})
+
+async function loadRoleNames(): Promise<void> {
+  try {
+    const res = await api.iamRoles()
+    if (!res.enabled) return
+    const map: Record<string, string> = {}
+    for (const r of res.roles as IamRole[]) {
+      if (r.name) map[r.code] = r.name
+    }
+    iamRoleNames.value = map
+  } catch {
+    // 目录是可选增强，不可用不影响矩阵本身
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
     matrix.value = await api.getPolicyMatrix()
+    void loadRoleNames()
   } catch (e: unknown) {
     error.value = errorMessage(e)
   } finally {
@@ -35,7 +53,16 @@ onMounted(load)
 const roles = computed(() => matrix.value?.roles ?? [])
 
 function roleLabel(role: string): string {
-  return role === '__anonymous__' ? '无角色' : role
+  if (role === '__anonymous__') return '无角色'
+  const n = iamRoleNames.value[role]
+  return n ? `${role} · ${n}` : role
+}
+
+/** 矩阵列头提示：角色码是规则里引用的值，显示名来自 IAM 目录。 */
+function roleTitle(role: string): string {
+  if (role === '__anonymous__') return '未匹配任何角色的主体'
+  const n = iamRoleNames.value[role]
+  return n ? `${role}（IAM：${n}）` : `${role}（IAM 目录中未找到，可能是手工填写的角色码）`
 }
 
 function cellOf(cells: Record<string, PolicyMatrixCell>, role: string): PolicyMatrixCell | undefined {
@@ -78,7 +105,8 @@ function filterText(cell: PolicyMatrixCell): string {
               <thead>
                 <tr>
                   <th class="col-resource">表</th>
-                  <th v-for="r in roles" :key="r" class="col-role" :class="{ 'col-anon': r === '__anonymous__' }">
+                  <th v-for="r in roles" :key="r" class="col-role" :class="{ 'col-anon': r === '__anonymous__' }"
+                    :title="roleTitle(r)">
                     {{ roleLabel(r) }}
                   </th>
                 </tr>
@@ -117,7 +145,8 @@ function filterText(cell: PolicyMatrixCell): string {
               <thead>
                 <tr>
                   <th class="col-resource">指标</th>
-                  <th v-for="r in roles" :key="r" class="col-role" :class="{ 'col-anon': r === '__anonymous__' }">
+                  <th v-for="r in roles" :key="r" class="col-role" :class="{ 'col-anon': r === '__anonymous__' }"
+                    :title="roleTitle(r)">
                     {{ roleLabel(r) }}
                   </th>
                 </tr>
@@ -158,12 +187,23 @@ function filterText(cell: PolicyMatrixCell): string {
 .banner {
   margin-bottom: var(--space-3);
   padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   font-size: var(--text-sm);
   line-height: 1.6;
 }
-.banner-warn { background: var(--warn-soft); color: var(--warn-ink); }
-.banner-info { background: var(--accent-soft); color: var(--accent-ink); }
+.banner-warn {
+  border-color: var(--warn-line);
+  border-left: 3px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.banner-info {
+  border-color: var(--accent-line);
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
 
 .matrix-model { margin-bottom: var(--space-5); }
 .matrix-model-title {

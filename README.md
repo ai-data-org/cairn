@@ -179,6 +179,12 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 三条出口同一结构：`/query` 的 `evidence`、MCP 的 `query_metrics`、试查页的
 「这个数字凭什么对」面板（ADR-0031）。
 
+**账号与权限体系对接 iam-platform（可选，默认关闭）**：开启 `CAIRN_IAM_ENABLED=true` 后，
+浏览器走 IAM 授权码 + PKCE（BFF 会话，令牌不出服务端），脚本/服务走
+`Authorization: Bearer` 不透明令牌内省；IAM 的角色/组织/权限映射为 Cairn 的权限码、
+行级策略 `$attr` 与审计身份。权限码与导航启动时上报 IAM，控制台按权限显隐。
+关闭时保持旧的头模式与无登录配置台（ADR-0038）。
+
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
 ./bin/cairn lint examples/tpcds.yaml          # 找出会让查询被拒的配置缺失
@@ -314,6 +320,10 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [ADR 0028](docs/decisions/0028-governance-m8.md) —— 治理：确定性健康度、只在结论变化时通知、责任人、追加式评论
 - [ADR 0033](docs/decisions/0033-spring-boot-migration.md) —— 迁到 Spring Boot 4.1.0：模块三段式命名、随后全量迁到 Spring MVC + Jackson 3、单一应用单端口
 - [ADR 0034](docs/decisions/0034-lineage-full-graph.md) —— 血缘画全模型：只画有血缘的字段、按数据集收起、收起后汇总成一条边
+- [ADR 0035](docs/decisions/0035-unified-cairn-database.md) —— Cairn 统一库：配置、审计与业务数据源注册合库，密码加密落库
+- [ADR 0036](docs/decisions/0036-mybatis-plus-persistence.md) —— 持久化改用 MyBatis-Plus + Lombok
+- [ADR 0037](docs/decisions/0037-policy-rules-table.md) —— 权限策略规则拆表存储，YAML 作为导入/导出
+- [ADR 0038](docs/decisions/0038-iam-integration.md) —— 接入 iam-platform：Bearer 内省、BFF(PKCE) 登录、功能权限与数据范围对齐
 
 ## 本体层
 
@@ -514,6 +524,53 @@ rules:
 `CAIRN_LEGACY_AUDIT_JDBC_URL`（及可选 `_USER` / `_PASSWORD`）启动时会按 `trace_id`
 幂等迁移；也可用 `scripts/migrate-legacy-audit.sql` 手工迁移。确认迁完后移除这些变量。
 
+### 接入 IAM（iam-platform，可选）
+
+默认 `cairn.iam.enabled=false`：行为与旧版一致 —— `X-Cairn-*` 身份头、配置台无登录，
+**必须部署在内网/反向代理认证之后**。开启后：
+
+- **浏览器**：`/console/**` 未登录跳 `/bff/login` → IAM 登录（授权码 + PKCE）→
+  回调 `/bff/callback`，令牌只留服务端，浏览器只有 `CAIRN_SESSION` 会话 Cookie
+  （存 Redis）；顶栏显示 IAM 显示名/角色，退出会清本地会话（同主机反代时同时注销 IAM SSO）。
+- **脚本/服务**：`Authorization: Bearer <IAM opaque token>` 经 `IAM /iam/principal` 内省；
+  `X-Cairn-*` 头与试查请求体里的 `user/roles/attrs` 被**完全忽略**。
+- **权限**：8 个页面码与 9 个操作码（`cairn.page.*` / `cairn.action.*`）启动时上报 IAM，
+  审核后分配给角色；`super_admin` 角色与 `PERM_cairn.*` 通配自动放行。
+  接口用 `@PreAuthorize("@perm.has(...)")` 做 fail-closed 校验，控制台按权限显隐导航与按钮。
+- **数据范围**：`org_code_paths` 等组织属性进入 `Principal.attrs`，策略可用
+  `operator: STARTS_WITH, value: $attr.org_code_paths`；可选 `cairn.iam.data-sources`
+  把模型数据集映射到 IAM DATA 维度（IAM 返回 403/异常时拒绝查询，不退化成不过滤）。
+- **失败绝不降级为放行**：无令牌 401、无权限 403、IAM 不可用 503 `iam_unavailable`。
+
+前置：`iam-client` 不在 Maven 中央仓库，首次构建先从兄弟仓库安装（CI 已自动执行）：
+
+```bash
+git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
+cd /tmp/iam-platform && mvn -B -q -DskipTests install -pl iam-client -am
+```
+
+在 IAM 管理台登记两个客户端后，用环境变量启动（**密钥不要写进仓库或命令行历史**）：
+
+| 环境变量 | 说明 |
+|---|---|
+| `CAIRN_IAM_ENABLED` | `true` 开启；默认 `false` |
+| `IAM_BASE_URL` | IAM 地址，默认 `http://127.0.0.1:9000` |
+| `IAM_BFF_ID` / `IAM_BFF_SECRET` | 网页应用（`cairn-app`，WEB_APP，PKCE）的 clientId / secret |
+| `IAM_BFF_REDIRECT_URI` | 默认 `http://127.0.0.1:18090/bff/callback`（需与 IAM 登记一致） |
+| `IAM_RESOURCE_ID` / `IAM_RESOURCE_SECRET` | 服务客户端（`cairn-resource-server`，SERVICE，scopes `iam.permission.report`、`iam.principal`、`iam.data.scope`） |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | 会话与内省缓存；无 Redis 可临时 `CAIRN_IAM_SESSION_STORE=memory` |
+
+```bash
+CAIRN_IAM_ENABLED=true IAM_BASE_URL=http://127.0.0.1:9000 \
+IAM_BFF_ID=cairn-app IAM_BFF_SECRET=... IAM_RESOURCE_ID=cairn-resource-server IAM_RESOURCE_SECRET=... \
+bin/cairn serve --port 18090
+```
+
+完整的本地联调步骤（Redis + IAM 9000 + 登记 + 启动 + 浏览器登录 + Bearer 验收）见
+[ADR-0038](docs/decisions/0038-iam-integration.md) 与 [docs/local-dev.md](docs/local-dev.md)。
+仓库根目录的 [`.env.example`](.env.example) 只列变量名与占位符，可复制到被 gitignore 的
+`.env` 后填入真实值。MCP（stdio）不经过 IAM，见 ADR-0038「MCP」一节。
+
 ### Docker
 
 ```bash
@@ -522,6 +579,8 @@ docker compose up -d
 ```
 
 compose 起一个 MySQL（Cairn 统一库 `cairn` + 零售演示库 `cairn_retail`）加一个 Cairn。
+compose 里 IAM 默认关闭（配置台无登录，仅限本地）；要接 IAM 时按上文「接入 IAM」注入环境变量
+（容器内需能访问 `IAM_BASE_URL` 与 Redis，并把 `IAM_BFF_REDIRECT_URI` 改成浏览器实际访问的地址）。
 首次启动**什么都不能查** —— 没有已发布模型，也没有权限策略。去配置台
 发布一个模型、配一条策略，然后才查得到。
 

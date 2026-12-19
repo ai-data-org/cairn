@@ -178,23 +178,92 @@ public final class RuleBasedPolicy implements AccessPolicy {
         /**
          * 用主体的属性解析成 {@link Filter}。
          *
-         * @return 解析结果。属性缺失时返回 null —— 调用方必须据此**拒绝**。
+         * <h2>多值属性（IAM 组织 / 兼岗）</h2>
+         *
+         * <p>IAM 映射进 {@code Principal.attrs} 的 {@code org_code_paths} /
+         * {@code org_paths} 是按英文逗号拼接的多值。{@code IN} / {@code NOT_IN}
+         * 与 {@code STARTS_WITH} 遇到 {@code $attr.xxx} 时按逗号拆开：
+         *
+         * <ul>
+         *   <li>{@code IN} / {@code NOT_IN} → {@link Filter.Value.List}（单值也是
+         *       1 元素列表，因为渲染器要求 IN 的右侧是列表）</li>
+         *   <li>{@code STARTS_WITH} → 单个文本，或多个文本组成的列表
+         *       （渲染成多个前缀的 OR）</li>
+         * </ul>
+         *
+         * @return 解析结果。属性缺失、为空、或拆出来是空列表时返回 null ——
+         *         调用方必须据此**拒绝**（空列表不能被当成「不过滤」）
          */
         public Filter resolve(Principal p) {
-            Filter.Value v;
+            if (operator == Filter.Operator.IS_NULL) {
+                return new Filter(field, operator, new Filter.Value.Null());
+            }
+            boolean multiOp = operator == Filter.Operator.IN
+                    || operator == Filter.Operator.NOT_IN;
             if (isAttrRef()) {
                 String raw = p.attr(attrName());
-                if (raw == null) {
+                if (raw == null || raw.isBlank()) {
                     return null;
                 }
-                v = Filter.Value.text(raw);
-            } else {
-                v = literal(value);
+                if (multiOp) {
+                    // 属性值始终按文本比较：IAM 组织路径/编码是字符串，
+                    // "001" 被转成数字会让 etc. 的比较语义悄悄变化
+                    List<Filter.Value> items = new ArrayList<>();
+                    for (String part : splitAttr(raw)) {
+                        items.add(Filter.Value.text(part));
+                    }
+                    if (items.isEmpty()) {
+                        return null;
+                    }
+                    return new Filter(field, operator, new Filter.Value.List(items));
+                }
+                if (operator == Filter.Operator.STARTS_WITH) {
+                    List<String> parts = splitAttr(raw);
+                    if (parts.isEmpty()) {
+                        return null;
+                    }
+                    if (parts.size() == 1) {
+                        return new Filter(field, operator, Filter.Value.text(parts.get(0)));
+                    }
+                    List<Filter.Value> items = new ArrayList<>(parts.size());
+                    for (String part : parts) {
+                        items.add(Filter.Value.text(part));
+                    }
+                    return new Filter(field, operator, new Filter.Value.List(items));
+                }
+                return new Filter(field, operator, Filter.Value.text(raw));
             }
-            if (operator == Filter.Operator.IS_NULL) {
-                v = new Filter.Value.Null();
+            if (operator == Filter.Operator.STARTS_WITH) {
+                // 前缀永远是文本：数字字面量交给 LIKE 在库之间行为不一致
+                return new Filter(field, operator, Filter.Value.text(value));
             }
-            return new Filter(field, operator, v);
+            if (multiOp) {
+                // 字面量 IN 同样按逗号拆：`value: "华东,华南"` 是自然写法
+                List<Filter.Value> items = new ArrayList<>();
+                for (String part : splitAttr(value)) {
+                    items.add(literal(part));
+                }
+                if (items.isEmpty()) {
+                    return null;
+                }
+                return new Filter(field, operator, new Filter.Value.List(items));
+            }
+            return new Filter(field, operator, literal(value));
+        }
+
+        /** 按英文逗号拆多值属性，去空白、丢空项。空输入返回空列表。 */
+        private static List<String> splitAttr(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return List.of();
+            }
+            List<String> out = new ArrayList<>();
+            for (String part : raw.split(",")) {
+                String t = part.trim();
+                if (!t.isEmpty()) {
+                    out.add(t);
+                }
+            }
+            return out;
         }
 
         /**

@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.web.service;
 
+import com.liusongbo.cairn.web.security.CairnIamSupport;
 import com.liusongbo.cairn.spec.tool.ModelHealth;
 import com.liusongbo.cairn.web.http.RequestValidationException;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -259,7 +260,7 @@ public class GovernanceService {
                 AdminSupport.optionalText(req.backup()),
                 AdminSupport.optionalText(req.sla()),
                 req.reviewDays(), AdminSupport.optionalText(req.description()),
-                req.rev(), AdminSupport.textOr(req.by(), "anonymous"));
+                req.rev(), CairnIamSupport.actorOr(req.by(), "anonymous"));
         return ownerJson(saved);
     }
 
@@ -291,7 +292,7 @@ public class GovernanceService {
         String subject = AdminSupport.requireText(req.subject(), "subject");
         String body = AdminSupport.requireText(req.body(), "body");
         var saved = saveComment(subject, body,
-                AdminSupport.textOr(req.author(), "anonymous"));
+                CairnIamSupport.actorOr(req.author(), "anonymous"));
         return commentJson(saved);
     }
 

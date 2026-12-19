@@ -227,6 +227,53 @@ class SqlRendererTest {
         }
 
         @Test
+        @DisplayName("STARTS_WITH：LIKE ? ESCAPE '!'，通配符与转义符本身被转义后进参数")
+        void startsWithEscapesWildcards() {
+            var q = new MetricQuery(List.of("revenue"), List.of(),
+                    List.of(new Filter("customers.region", Filter.Operator.STARTS_WITH,
+                            Filter.Value.text("50%_a!b\\c"))),
+                    TimeGrain.DAY, null);
+
+            var rendered = render(q, SqlDialect.POSTGRESQL);
+
+            assertThat(rendered.sql()).contains("LIKE ? ESCAPE '!'");
+            assertThat(rendered.sql()).doesNotContain("50%");
+            assertThat(rendered.params()).containsExactly("50!%!_a!!b\\c%");
+        }
+
+        @Test
+        @DisplayName("STARTS_WITH 多值：多个前缀渲染成带括号的 OR，参数顺序一致")
+        void startsWithMultiValueOred() {
+            var q = new MetricQuery(List.of("revenue"), List.of(),
+                    List.of(new Filter("customers.region", Filter.Operator.STARTS_WITH,
+                            new Filter.Value.List(List.of(
+                                    Filter.Value.text("/HQ/华东/"),
+                                    Filter.Value.text("/HQ/华南/"))))),
+                    TimeGrain.DAY, null);
+
+            var mysql = render(q, SqlDialect.MYSQL);
+            assertThat(mysql.sql()).contains("(`t2`.`region` LIKE ? ESCAPE '!' OR `t2`.`region` LIKE ? ESCAPE '!')");
+            assertThat(mysql.params()).containsExactly("/HQ/华东/%", "/HQ/华南/%");
+
+            var pg = render(q, SqlDialect.POSTGRESQL);
+            assertThat(pg.sql()).contains("(\"t2\".\"region\" LIKE ? ESCAPE '!' OR \"t2\".\"region\" LIKE ? ESCAPE '!')");
+        }
+
+        @Test
+        @DisplayName("STARTS_WITH 的值不进 SQL 字符串 —— 单引号注入无效")
+        void startsWithInjectionIsImpossible() {
+            var q = new MetricQuery(List.of("revenue"), List.of(),
+                    List.of(new Filter("customers.region", Filter.Operator.STARTS_WITH,
+                            Filter.Value.text("华东' OR '1'='1"))),
+                    TimeGrain.DAY, null);
+
+            var rendered = render(q, SqlDialect.POSTGRESQL);
+
+            assertThat(rendered.sql()).doesNotContain("OR '1'='1");
+            assertThat(rendered.params()).containsExactly("华东' OR '1'='1%");
+        }
+
+        @Test
         @DisplayName("IS NULL 不带占位符")
         void isNull() {
             var q = new MetricQuery(List.of("revenue"), List.of(),

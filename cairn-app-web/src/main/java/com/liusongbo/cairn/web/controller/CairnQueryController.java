@@ -27,12 +27,14 @@ import com.liusongbo.cairn.web.http.Result;
  *
  * <h2>身份从哪里来</h2>
  *
- * <p>本服务**不做认证**。它信任调用方传来的身份头
+ * <p>默认模式（{@code cairn.iam.enabled=false}）本服务**不做认证**，信任调用方传来的身份头
  * （{@code X-Cairn-User}、{@code X-Cairn-Roles}、{@code X-Cairn-Attr-*}）。
- *
- * <p>这是刻意的：认证是网关的职责，语义层不该重新发明一套。
+ * 这是刻意的：认证是网关的职责，语义层不该重新发明一套。
  * 但**部署时必须把它放在可信网关之后** —— 否则任何人都能伪造身份头。
  * 启动时会打一条 WARN 说明这一点。
+ *
+ * <p>开启 iam-platform 集成（{@code CAIRN_IAM_ENABLED=true}，ADR-0038）后，
+ * 身份只来自已认证主体（Bearer 内省或浏览器会话），{@code X-Cairn-*} 头被完全忽略。
  *
  * <h2>为什么状态码由 Service 决定</h2>
  *
@@ -127,7 +129,7 @@ public class CairnQueryController {
     /**
      * 从请求头取身份。
      *
-     * <p><b>不做认证</b> —— 信任上游网关注入的头。见类注释。
+     * <p>仅在 IAM 关闭时使用：<b>不做认证</b> —— 信任上游网关注入的头。见类注释。
      */
     static Principal legacyPrincipalFrom(HttpServletRequest request) {
         String user = request.getHeader("X-Cairn-User");
