@@ -16,12 +16,12 @@ Cairn 原先用 JDK 自带的 `com.sun.net.httpserver`，模块是 `cairn-spec` 
    滚动发布脚本管理。
 
 2. **路由与序列化的维护成本**。配置台长到 27 条路由、50 个 handler，
-   每个都要手写「判方法 → 读 body → 写响应头」。而项目里已经有一套
-   Spring Boot 的实践（`chatdata-agent`），维护两套心智模型是不必要的。
+   每个都要手写「判方法 → 读 body → 写响应头」。迁到 Spring Boot 后可以
+   直接使用参数绑定、统一异常处理与标准配置体系，不再维护手写 HTTP 层。
 
 ## 决策
 
-### 一、技术栈对齐 `chatdata-agent`
+### 一、技术栈
 
 | 组件 | 版本 |
 |------|------|
@@ -109,7 +109,6 @@ Boot 4 的 web 层用 Jackson 3（`tools.jackson`），Cairn 的代码用 Jackso
 **好的**：
 
 - 企业部署路径打通：actuator、外部化配置、优雅停机、可执行 jar
-- 与 `chatdata-agent` 共享运维经验与部署脚本
 - 配置台的 27 条路由与错误契约一行未改，测试全部沿用
 
 **代价**：

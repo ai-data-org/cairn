@@ -59,7 +59,7 @@ Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要�
 
 ### 1. 每个关系必须声明基数
 
-现有实现（包括作者之前的项目）里，表关联只记 `LEFT JOIN` / `INNER JOIN`，
+很多现有实现里，表关联只记 `LEFT JOIN` / `INNER JOIN`，
 **不记一对多还是多对一**。BFS 找最短路径把表接起来，然后就聚合 —— 这正是 fan trap 的成因。
 
 Cairn 的 join 边必须带基数：
@@ -116,15 +116,20 @@ cairn/
 ├── cairn-common-exec/        SQL 执行、连接池、差分测试。内核不依赖数据库驱动，
 │                             驱动只在这个模块里
 ├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源
-└── cairn-app-mcp/            MCP server（stdio）：8 个工具，含 lineage / field_impact /
-                              join_paths；query_metrics 带回证据包
+├── cairn-app-mcp/            MCP server（stdio）：8 个工具，含 lineage / field_impact /
+│                             join_paths；query_metrics 带回证据包
+├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
+├── examples/                 可运行示例：零售、便利店（建表/种子/本体/模型/校验）、TPC-DS
+├── docs/                     设计文档、SOP、本地开发指南与 ADR
+├── bin/                      启动与辅助脚本（cairn / doris-up / check-docs）
+└── scripts/                  旧版审计库迁移 SQL
 ```
 
 **模块命名**：`common-*` 是可以被别的服务直接依赖的库，`app-*` 是应用入口。
 这条边界是硬的 —— `common-*` 不引 Spring Web，所以嵌进别人的 Spring 应用时
 不会带进第二个内嵌容器。
 
-**技术栈**（与 `chatdata-agent` 对齐）：
+**技术栈**：
 
 | 组件 | 版本 |
 |------|------|
@@ -138,8 +143,7 @@ cairn/
 在同一个 Spring 上下文里，默认都跑在 8080。模型、本体、策略、数据源注册表与审计
 都存放在同一个 Cairn 库（`spring.datasource.*`，由 `spring-boot-starter-jdbc` 自动配置
 Hikari 连接池）；不再有文件模型模式与独立审计库（ADR-0035）。所有 `/api/v1/**` 都是
-真正的 `@RestController` + 强类型 record DTO + `Result<T>` 封套；
-`ModelAdminServer` / `AdminServer` / `CairnServer` / `AdminContext` 等旧实现已全部删除。
+真正的 `@RestController` + 强类型 record DTO + `Result<T>` 封套。
 
 第一版覆盖全部五个模块，但**深度递进**：spec 的内核要能过正确性测试，
 web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
@@ -283,47 +287,15 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 
 需要 Java 21。首次运行会自动编译。
 
+文档入口：
+
+- [文档索引](docs/README.md) —— 按读者角色整理的全部文档
 - [设计稿](docs/design.md) —— 完整架构与取舍
-- [与 Datus-agent 的对比](docs/datus-comparison.md) —— 同一条赛道，两种正确性立场
-- [Agent 路线](docs/agent-roadmap.md) —— 从「能对数字负责」到「agent 用得对」
-- [端点迁移计划](docs/plans/endpoint-to-spring-mvc.md) —— 阶段 0–5 全部完成：手写分派 → Spring MVC 控制器 + 单应用单端口
-- [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
-- [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
-- [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
-- [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
-- [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真库而不是 H2
-- [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
-- [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
-- [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
-- [ADR 0009](docs/decisions/0009-audit-intent-not-results.md) —— 审计为什么只记意图不记数据
-- [ADR 0010](docs/decisions/0010-web-config-store.md) —— 配置存库、版本不可变、草稿不出数据
-- [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
-- [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
-- [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
-- [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
-- [ADR 0030](docs/decisions/0030-closure-table.md) —— 预先物化的层级闭包表：Doris 上的绕法，发布前探一次
-- [ADR 0031](docs/decisions/0031-evidence-pack.md) —— 数字的证据包：「凭什么对」要能核对
-- [ADR 0032](docs/decisions/0032-window-groupby-aliasing.md) —— 窗口函数与 GROUP BY 的三处对不上：裸名、名≠列名、时间粒度
-- [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
-- [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
-- [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
-- [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
-- [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
-- [ADR 0020](docs/decisions/0020-active-ontology-selection.md) —— 多个本体并存时，最近发布的那个生效
-- [ADR 0021](docs/decisions/0021-form-and-yaml-dual-mode.md) —— 表单与 YAML 双模式编辑，接受注释损失
-- [ADR 0022](docs/decisions/0022-preview-metric-defaults.md) —— 预览时指标自动填上，编译按钮不再是灰的
-- [ADR 0023](docs/decisions/0023-lineage-in-console.md) —— 血缘进配置台：指标读什么、改一列影响谁
-- [ADR 0024](docs/decisions/0024-cross-model-lineage.md) —— 跨模型血缘：三类连接，强弱分明
-- [ADR 0025](docs/decisions/0025-policy-as-data.md) —— 权限策略是数据不是代码，带试算
-- [ADR 0026](docs/decisions/0026-datasource-registry.md) —— 数据源注册，密码不落库
-- [ADR 0027](docs/decisions/0027-scale-search-try-paging.md) —— 规模化：跨模型搜索、试查、服务端分页
-- [ADR 0028](docs/decisions/0028-governance-m8.md) —— 治理：确定性健康度、只在结论变化时通知、责任人、追加式评论
-- [ADR 0033](docs/decisions/0033-spring-boot-migration.md) —— 迁到 Spring Boot 4.1.0：模块三段式命名、随后全量迁到 Spring MVC + Jackson 3、单一应用单端口
-- [ADR 0034](docs/decisions/0034-lineage-full-graph.md) —— 血缘画全模型：只画有血缘的字段、按数据集收起、收起后汇总成一条边
-- [ADR 0035](docs/decisions/0035-unified-cairn-database.md) —— Cairn 统一库：配置、审计与业务数据源注册合库，密码加密落库
-- [ADR 0036](docs/decisions/0036-mybatis-plus-persistence.md) —— 持久化改用 MyBatis-Plus + Lombok
-- [ADR 0037](docs/decisions/0037-policy-rules-table.md) —— 权限策略规则拆表存储，YAML 作为导入/导出
-- [ADR 0038](docs/decisions/0038-iam-integration.md) —— 接入 iam-platform：Bearer 内省、BFF(PKCE) 登录、功能权限与数据范围对齐
+- [Apache Ossie 入门](docs/ossie-primer.html) —— 模型格式导读
+- [SOP](docs/sop.md) —— 从零到一个能查的语义模型
+- [本地开发](docs/local-dev.md) —— 真库差分测试、IAM 联调与 CI
+- [示例](examples/) —— 零售、便利店 Demo 与 TPC-DS 模型
+- [决策记录（ADR）](docs/decisions/README.md) —— 38 条设计决策的索引
 
 ## 本体层
 
@@ -542,7 +514,7 @@ rules:
   把模型数据集映射到 IAM DATA 维度（IAM 返回 403/异常时拒绝查询，不退化成不过滤）。
 - **失败绝不降级为放行**：无令牌 401、无权限 403、IAM 不可用 503 `iam_unavailable`。
 
-前置：`iam-client` 不在 Maven 中央仓库，首次构建先从兄弟仓库安装（CI 已自动执行）：
+前置：`iam-client` 不在 Maven 中央仓库，首次构建先从上游仓库安装（CI 已自动执行）：
 
 ```bash
 git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
@@ -641,4 +613,7 @@ export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 
 ## 许可
 
-Apache License 2.0
+本项目采用 [Apache License 2.0](LICENSE) 许可。你可以自由使用、修改和分发，
+包括商业用途；分发时请保留版权与许可声明，并参见 [NOTICE](NOTICE) 中的第三方归属说明。
+
+提交 Pull Request 即表示你同意以 Apache License 2.0 许可贡献你的代码（inbound = outbound）。

@@ -54,7 +54,7 @@
     </dependency>
     <!--
       Spring JDBC：Cairn 自有库由 Spring Boot 的 DataSource 自动配置（Hikari）统一管理。
-      MyBatis-Plus 3.5.17（spring-boot4-starter，与 chatdata-agent 一致）承载 Cairn
+      MyBatis-Plus 3.5.17（spring-boot4-starter）承载 Cairn
       库的 CRUD，替代手写 JDBC 样板；starter 本身传递依赖 spring-boot-starter-jdbc。
     -->
     <dependency>
@@ -71,8 +71,9 @@
       IAM 接入（阶段 1/2）：资源服务器内省 + 浏览器授权码(PKCE) 登录 + Redis 会话。
       默认 cairn.iam.enabled=false，不启用时 Security 链全放行，
       行为与旧版 header 模式一致。
-      iam-client 是本地兄弟仓库 ~/selfProjects/iam-platform 的 SDK：
+      iam-client 由 iam-platform 仓库构建，未发布到 Maven 中央仓库；首次构建前先安装：
         mvn -pl iam-client -am install -DskipTests
+      见 README「接入 IAM」与 ADR-0038。
     -->
     <dependency>
       <groupId>com.liusongboyy.iam</groupId>

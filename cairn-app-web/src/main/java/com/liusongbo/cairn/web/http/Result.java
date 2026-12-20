@@ -20,7 +20,7 @@ import java.util.Map;
  *
  * <ul>
  *   <li><b>成功响应</b>需要携带 {@code data}，并沿用一个通用的成功码。
- *       参考项目 chatdata-agent 用的是 {@code {code:200, message:"success", data}}。
+ *       沿用既有习惯：{@code {code:200, message:"success", data}}。
  *       成功时 HTTP 状态码已经说明了状态，{@code code} 只是封套的一部分。</li>
  *
  *   <li><b>失败响应</b>的 {@code code} 是**机器可读的语义码**

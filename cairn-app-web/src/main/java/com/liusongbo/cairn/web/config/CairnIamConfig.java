@@ -128,13 +128,6 @@ public class CairnIamConfig {
     }
 
     /**
-     * 权限上报客户端（阶段 3）：只在本配置生效（IAM 开启）且配了服务客户端密钥时创建。
-     *
-     * <p>密钥缺失返回 {@code null}（与 guarddata 同一个做法）：本地只跑配置台、
-     * 不连 IAM 是正常场景，不该因为「没配上报密钥」让启动日志里多一条告警。
-     * {@code CairnPermissionReporter} 用 {@code ObjectProvider} 取它，拿不到就跳过。
-     */
-    /**
      * IAM DATA 权限维度桥接（阶段 4，默认关闭）：只配了
      * {@code cairn.iam.data-sources} 且服务客户端密钥非空时创建。
      *
@@ -158,6 +151,13 @@ public class CairnIamConfig {
         return gate;
     }
 
+    /**
+     * 权限上报客户端（阶段 3）：只在本配置生效（IAM 开启）且配了服务客户端密钥时创建。
+     *
+     * <p>密钥缺失返回 {@code null}：本地只跑配置台、不连 IAM 是正常场景，
+     * 不该因为「没配上报密钥」让启动日志里多一条告警。
+     * {@code CairnPermissionReporter} 用 {@code ObjectProvider} 取它，拿不到就跳过。
+     */
     @Bean
     public IamPermissionReporter iamPermissionReporter(CairnProperties props) {
         var iam = props.iam();

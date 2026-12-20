@@ -1,0 +1,18 @@
+Cairn
+Copyright 2026 The Cairn Authors
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for details.
+
+Third-party notices:
+
+- Test fixtures derived from Apache Ossie (https://github.com/apache/ossie),
+  licensed under the Apache License, Version 2.0:
+  - cairn-common-spec/src/test/resources/ossie/
+  - cairn-common-ontology/src/test/resources/*.ontology.yaml
+  - examples/minimal.yaml, examples/tpcds.yaml
+  Apache Ossie is an Apache Software Foundation project; those files retain
+  their original Apache Software Foundation license headers.
+
+- Maven and npm dependencies are distributed under their respective
+  licenses; see the dependency manifests and lockfiles for details.

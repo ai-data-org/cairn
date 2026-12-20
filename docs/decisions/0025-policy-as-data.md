@@ -2,7 +2,7 @@
 
 - 状态：接受
 - 日期：2026-12-13
-- 相关：[ADR-0007](0007-default-deny.md)（默认拒绝）、[ADR-0009](0009-audit.md)（审计）
+- 相关：[ADR-0007](0007-permissions-at-compile-time.md)（默认拒绝）、[ADR-0009](0009-audit-intent-not-results.md)（审计）
 
 ## 背景
 

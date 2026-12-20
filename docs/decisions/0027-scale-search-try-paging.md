@@ -3,7 +3,7 @@
 - 状态：接受
 - 日期：2026-12-13
 - 相关：[ADR-0008](0008-execute-compiled-only.md)（无 SQL 旁路）、
-  [ADR-0009](0009-audit.md)（审计）、[ADR-0025](0025-policy-as-data.md)（权限策略）
+  [ADR-0009](0009-audit-intent-not-results.md)（审计）、[ADR-0025](0025-policy-as-data.md)（权限策略）
 
 ## 背景
 

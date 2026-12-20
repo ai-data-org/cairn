@@ -113,7 +113,7 @@ public record Target(String label, SqlDialect dialect, Connector connector,
 
     public static Target mysql() {
         String url = System.getProperty("cairn.test.mysql.jdbc",
-                "jdbc:mysql://127.0.0.1:3306/chatdata_eval?allowPublicKeyRetrieval=true&useSSL=false");
+                "jdbc:mysql://127.0.0.1:3306/cairn_test?allowPublicKeyRetrieval=true&useSSL=false");
         String user = System.getProperty("cairn.test.mysql.user", "root");
         String pass = System.getProperty("cairn.test.mysql.password", "root");
         return new Target("MySQL", SqlDialect.MYSQL,

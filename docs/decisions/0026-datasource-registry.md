@@ -2,8 +2,8 @@
 
 - 状态：被 [ADR-0035](0035-unified-cairn-database.md) 部分取代（密码改为主密钥加密落库、连接池参数进表）
 - 日期：2026-12-13
-- 相关：[ADR-0008](0008-no-sql-passthrough.md)（数据源凭据只在服务端）、
-  [ADR-0009](0009-audit.md)（审计分库）
+- 相关：[ADR-0008](0008-execute-compiled-only.md)（数据源凭据只在服务端）、
+  [ADR-0009](0009-audit-intent-not-results.md)（审计分库）
 
 ## 背景
 

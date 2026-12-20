@@ -60,7 +60,7 @@ INSERT INTO orders VALUES
 ### 1.4 构建
 
 ```bash
-cd ~/selfProjects/cairn
+cd /path/to/cairn   # 换成你的 Cairn 仓库目录
 mvn -q clean install -DskipTests
 
 # 配置台前端（只有改了前端才需要重跑）

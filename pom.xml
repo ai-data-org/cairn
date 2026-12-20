@@ -13,8 +13,7 @@
     只 import BOM 的话，这些都要自己再配一遍，而且容易与 Boot 期望的
     插件版本对不上 —— 表现是「本地能跑、打包出来的 jar 起不来」。
 
-    版本与 chatdata-agent 保持一致（4.1.0 / Java 21），便于两边共用
-    运维经验与部署脚本。
+    版本固定为 4.1.0 / Java 21，与项目其余模块和 CI 保持一致。
   -->
   <parent>
     <groupId>org.springframework.boot</groupId>
@@ -62,7 +61,7 @@
     <junit.version>5.11.4</junit.version>
     <assertj.version>3.27.0</assertj.version>
     <mcp.sdk.version>0.17.2</mcp.sdk.version>
-    <!-- IAM SDK（本地兄弟仓库 ~/selfProjects/iam-platform 安装到 ~/.m2） -->
+    <!-- IAM SDK（由 iam-platform 仓库构建并安装到本地 ~/.m2，见 ADR-0038） -->
     <iam-client.version>0.1.0-SNAPSHOT</iam-client.version>
     <!-- 覆盖率门槛。见 ADR-0001：正确性是本项目的卖点，测试是唯一证据 -->
     <jacoco.line.coverage>0.80</jacoco.line.coverage>

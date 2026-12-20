@@ -4,7 +4,7 @@
 --   先用 mysql -uroot -p < 01-tables.sql 建表
 --   再 mysql -uroot -p < 02-seed.sql
 --
--- 数据规模：6 家门店 × 45 天 × 约 60 个 SKU。
+-- 数据规模：6 家门店 × 45 天 × 36 个 SKU（约 17.5 万行）。
 -- 真实规模是 200 店 × 2500 SKU，但演示不需要那么大 ——
 -- 本文件要验证的是**语义正确性**（fan trap 拦不拦、层级展不展开、
 -- 库存能不能跨天加），不是性能。
@@ -85,7 +85,7 @@ SELECT category_id, category_id, 0 FROM dim_category;
 INSERT INTO dim_category_closure (ancestor_id, descendant_id, depth)
 SELECT parent_id, category_id, 1 FROM dim_category WHERE parent_id IS NOT NULL;
 
--- ── 商品：45 个 SKU，覆盖鲜食与常规 ──
+-- ── 商品：36 个 SKU，覆盖鲜食与常规 ──
 -- shelf_life_hours 只有鲜食有；自有品牌集中在鲜食与咖啡（毛利高）
 -- standard_cost 按「售价 × 成本率」定：鲜食 62%、水 60%、咖啡 32%、烟草 88%、其余 72%。
 -- 与售价一起写死，避免两处口径漂移。

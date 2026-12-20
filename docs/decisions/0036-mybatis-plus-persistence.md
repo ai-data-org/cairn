@@ -3,7 +3,7 @@
 - 状态：接受
 - 日期：2026-12-17
 - 关联：[ADR-0035](0035-unified-cairn-database.md)（统一 Cairn 库）、
-  [ADR-0010](0010-versioned-model-store.md)（模型版本与乐观锁）
+  [ADR-0010](0010-web-config-store.md)（模型版本与乐观锁）
 
 ## 背景
 
@@ -17,7 +17,7 @@
 ## 决策
 
 1. **引入 MyBatis-Plus**：`com.baomidou:mybatis-plus-spring-boot4-starter:3.5.17`
-   （与 chatdata-agent 一致，Spring Boot 4 starter）。
+   （Spring Boot 4 starter）。
 2. **实体与 Mapper**：`com.liusongbo.cairn.web.entity` 下每张表一个实体
    （`@Data` + `@TableName` + `@TableId`，Lombok 生成 getter/setter）；
    `com.liusongbo.cairn.web.mapper` 下每个实体一个 `BaseMapper<T>` 接口（`@Mapper`）。

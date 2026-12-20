@@ -1,7 +1,9 @@
 # 产品规划：从「跑得通」到「企业能交付」
 
-> 写于 2026-12-13。基于 Datus Studio 工作台的对照（`docs/datus-comparison.md`）
-> 与当前代码盘点。配套阅读：[agent-roadmap.md](agent-roadmap.md)（能力路线）。
+> 写于 2026-12-13 的阶段性规划记录。其中 M6–M8 已全部落地，
+> 当前能力与运行方式以 [README](../README.md) 与 [docs/README.md](README.md) 为准。
+> 基于 Datus Studio 工作台的对照（`docs/datus-comparison.md`），
+> 配套阅读：[agent-roadmap.md](agent-roadmap.md)（能力路线）。
 
 ---
 

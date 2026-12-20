@@ -87,6 +87,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/api/v1/meta >/dev/null || exit 1
 
-# 默认用配置库模式。**不加 --open** —— 那个开关只该在本地开发时出现，
+# 默认从 Cairn 统一库加载已发布模型。**不加 --open** —— 那个开关只该在本地开发时出现，
 # 而镜像的默认值会被直接搬进生产。
-ENTRYPOINT ["/app/bin/cairn", "serve", "--store"]
+ENTRYPOINT ["/app/bin/cairn", "serve"]

@@ -2,7 +2,7 @@
 
 - 状态：接受
 - 日期：2026-12-13
-- 关联：[ADR-0001](0001-reject-not-error.md)（拒绝是正常结果）、
+- 关联：[ADR-0001](0001-correctness-first.md)（拒绝是正常结果）、
   [ADR-0031](0031-evidence-pack.md)（证据包）、[ADR-0006](0006-self-join-roles.md)（自关联角色）
 
 ## 背景

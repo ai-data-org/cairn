@@ -2,8 +2,7 @@
 
 - 状态：已采纳（阶段 1–5 全部完成）
 - 日期：2026-12-18（2026-12-19 补齐阶段 5 文档、CI 与配置说明）
-- 关联：`~/selfProjects/iam-platform`（OAuth 2.1 不透明令牌 + `/iam/principal` 富内省）、
-  `~/selfProjects/guarddata-agent`（参考接入）
+- 关联：[iam-platform](https://github.com/ai-data-org/iam-platform)（OAuth 2.1 不透明令牌 + `/iam/principal` 富内省）
 
 ## 背景
 
@@ -193,7 +192,7 @@ Redis 用 `spring.data.redis.*`（`REDIS_HOST/REDIS_PORT/REDIS_PASSWORD`）。
 
 ### 10. 构建前置与 CI
 
-- `iam-client` 由兄弟仓库 `iam-platform` 构建，未发布到 Maven 中央仓库。
+- `iam-client` 由上游 `iam-platform` 仓库构建，未发布到 Maven 中央仓库。
   本地新机器 / CI 首次构建前需先装一次（匿名 clone，不需要凭据）：
   ```bash
   git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
@@ -216,12 +215,12 @@ Redis 用 `spring.data.redis.*`（`REDIS_HOST/REDIS_PORT/REDIS_PASSWORD`）。
 ## 本地联调步骤
 
 > 以下以本机 `127.0.0.1` 为例：Redis 6379、MySQL 3306、IAM 9000、Cairn 18090。
-> 不要用 18081（本机常被其他服务占用）。
+> 端口可按需调整；`IAM_BFF_REDIRECT_URI` 必须与 IAM 登记一致。
 
 1. **前置**：Redis 6379、MySQL 8 3306、Java 21。IAM 侧建库并灌本地种子
-   （完整步骤见 `~/selfProjects/iam-platform/docs/local-dev.md`）：
+   （完整步骤见 iam-platform 仓库的 `docs/local-dev.md`）：
    ```bash
-   cd ~/selfProjects/iam-platform
+   cd /tmp/iam-platform
    cp .env.example .env && set -a && . ./.env && set +a   # 填数据库密码；IAM_ISSUER=http://127.0.0.1:9000
    mysql -uroot -p -e "CREATE DATABASE IF NOT EXISTS iam_platform DEFAULT CHARSET utf8mb4"
    for f in sql/*.sql; do mysql -uroot -p iam_platform < "$f"; done  # 02-seed-dev.sql 建 admin/admin123，仅本地

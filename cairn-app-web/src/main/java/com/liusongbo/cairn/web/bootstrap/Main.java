@@ -24,7 +24,6 @@ import com.liusongbo.cairn.web.mapper.CairnModelReleaseMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
-import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
 import com.liusongbo.cairn.web.util.LocalMasterKeyCipher;
 import com.liusongbo.cairn.web.util.SecretCipher;
 

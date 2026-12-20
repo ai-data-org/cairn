@@ -64,7 +64,7 @@ class QueryEndpointTest {
         return ds;
     }
     private static final String URL = System.getProperty("cairn.test.mysql.jdbc",
-            "jdbc:mysql://127.0.0.1:3306/chatdata_eval?allowPublicKeyRetrieval=true&useSSL=false");
+            "jdbc:mysql://127.0.0.1:3306/cairn_test?allowPublicKeyRetrieval=true&useSSL=false");
     private static final String USER = System.getProperty("cairn.test.mysql.user", "root");
     private static final String PASS = System.getProperty("cairn.test.mysql.password", "root");
 

@@ -8,12 +8,13 @@
 ### MySQL
 
 ```bash
-# 任何有 chatdata_eval（或任意可建表的库）的 MySQL 8 都行
-mvn test -Dcairn.test.mysql.jdbc='jdbc:mysql://127.0.0.1:3306/chatdata_eval' \
+# 任意可建表的 MySQL 8 库都行；本地可先建一个专用测试库
+# mysql -uroot -p -e "CREATE DATABASE IF NOT EXISTS cairn_test DEFAULT CHARSET utf8mb4"
+mvn test -Dcairn.test.mysql.jdbc='jdbc:mysql://127.0.0.1:3306/cairn_test' \
          -Dcairn.test.mysql.user=root -Dcairn.test.mysql.password=root
 ```
 
-默认连 `127.0.0.1:3306/chatdata_eval`，`root/root`。
+默认连 `127.0.0.1:3306/cairn_test`，`root/root`（测试会自行建表/清理）。
 
 ### PostgreSQL
 
@@ -65,7 +66,7 @@ docker run -d --name cairn-pg -e POSTGRES_PASSWORD=postgres -p 5433:5432 postgre
 |---|---|
 | Redis 6379 | IAM 的会话/令牌存储，也是 Cairn 的会话与内省缓存 |
 | MySQL 3306 | IAM 库 `iam_platform`（与 Cairn 的 `cairn` 库可同实例） |
-| iam-platform | 兄弟仓库 `~/selfProjects/iam-platform`，或 `git clone https://github.com/ai-data-org/iam-platform.git` |
+| iam-platform | 上游仓库 `https://github.com/ai-data-org/iam-platform.git` |
 | `iam-client` | 先装进本地 `~/.m2`，见下 |
 
 ```bash
@@ -79,7 +80,7 @@ cd /tmp/iam-platform && mvn -B -q -DskipTests install -pl iam-client -am
 完整步骤见 iam-platform 的 `docs/local-dev.md`，最小步骤：
 
 ```bash
-cd ~/selfProjects/iam-platform
+cd /tmp/iam-platform
 cp .env.example .env && set -a && . ./.env && set +a   # 填 MySQL 密码；IAM_ISSUER=http://127.0.0.1:9000
 mysql -uroot -p -e "CREATE DATABASE IF NOT EXISTS iam_platform DEFAULT CHARSET utf8mb4"
 for f in sql/*.sql; do mysql -uroot -p iam_platform < "$f"; done  # 02-seed-dev.sql 建 admin/admin123，仅本地
@@ -113,7 +114,7 @@ rm -f cairn-app-web/target/cp.txt
 bin/cairn serve --port 18090
 ```
 
-> 端口用 18090，不要用 18081（本机常被占用）。`IAM_BFF_REDIRECT_URI` 必须与 IAM 登记一致。
+> 示例端口用 18090；`IAM_BFF_REDIRECT_URI` 必须与 IAM 登记的回调地址一致。
 > 没有 Redis 时可以临时 `CAIRN_IAM_SESSION_STORE=memory`（仅单机/本地，生产用默认 `redis`）。
 
 ### 5. 验收

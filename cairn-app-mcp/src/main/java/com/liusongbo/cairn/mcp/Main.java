@@ -12,7 +12,6 @@ import com.liusongbo.cairn.web.mapper.CairnAccessPolicyMapper;
 import com.liusongbo.cairn.web.mapper.CairnPolicyRuleMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelMapper;
 import com.liusongbo.cairn.web.mapper.CairnModelVersionMapper;
-import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyMapper;
 import com.liusongbo.cairn.web.mapper.CairnOntologyVersionMapper;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
