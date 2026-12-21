@@ -7,6 +7,10 @@ Cairn（石堆路标）是登山者在没有路的地方堆起来的方向标记
 
 这个项目处理的就是语义层里那条「看起来一样、尽头是错数字」的岔路。
 
+> **第一次使用？** 直接看 [上手指南](docs/getting-started.md)：五分钟把服务跑起来
+> （Docker Compose 或本地构建）、技术栈、Web 控制台每个页面的操作 SOP、HTTP API 与 MCP 速查。
+> 更详细的从零步骤见 [SOP](docs/sop.md)。
+
 ---
 
 ## 为什么再做一个语义层
@@ -290,6 +294,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 文档入口：
 
 - [文档索引](docs/README.md) —— 按读者角色整理的全部文档
+- [上手指南](docs/getting-started.md) —— 快速上手：技术栈、运行方式、Web 控制台操作 SOP、API/MCP 速查
 - [设计稿](docs/design.md) —— 完整架构与取舍
 - [Apache Ossie 入门](docs/ossie-primer.html) —— 模型格式导读
 - [SOP](docs/sop.md) —— 从零到一个能查的语义模型

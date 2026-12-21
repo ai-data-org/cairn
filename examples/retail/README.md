@@ -151,7 +151,7 @@ returns     3 条
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue"],"groupBy":["customers.region"]}'
 ```
 
 **期望结果**（对着第 0 步的数据手算）：
@@ -185,7 +185,7 @@ GROUP BY c.region;
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue","units_sold"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue","units_sold"],"groupBy":["customers.region"]}'
 ```
 
 **这个查询能成功**，因为 `revenue` 和 `units_sold` 来自**两个不同的事实表**
@@ -224,7 +224,7 @@ FROM c0 JOIN c1 USING (region)
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],"groupBy":["order_items.quantity"]}'
+  -d '{"model":"retail","metrics":["revenue"],"groupBy":["order_items.quantity"]}'
 ```
 
 **这次会被拒绝**（HTTP 422）：
@@ -260,7 +260,7 @@ Cairn 拒绝是对的：它给不出这个数字，而给一个"看起来合理"
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue","refund_amount"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue","refund_amount"],"groupBy":["customers.region"]}'
 ```
 
 **这次会成功，但走的是分治聚合**。看返回的 `plan`：
@@ -287,7 +287,7 @@ curl -s -X POST http://127.0.0.1:8080/query \
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],
+  -d '{"model":"retail","metrics":["revenue"],
        "groupBy":["customers.region"],
        "filters":[{"field":"customers.region","operator":"EQ","value":"华东大区"}]}'
 ```
@@ -295,7 +295,7 @@ curl -s -X POST http://127.0.0.1:8080/query \
 **看返回的 SQL**：
 
 ```sql
-WHERE "customers"."region" IN (?, ?, ?)    -- 三个参数
+WHERE `customers`.`region` IN (?, ?, ?)    -- 三个参数（MySQL 方言；PostgreSQL 反引号换成双引号）
 ```
 
 参数是 `华东大区`、`华东`、`华南`（实测顺序是 `华东`、`华东大区`、`华南`，

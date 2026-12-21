@@ -7,6 +7,7 @@ Cairn 是一个只输出可证明正确数字的语义层。下面按阅读目�
 | 文档 | 适合谁 | 内容 |
 |---|---|---|
 | [README](../README.md) | 所有人 | 项目定位、架构、配置、控制台、IAM、Docker、MCP |
+| [上手指南](getting-started.md) | 第一次使用的人 / 使用者 | 技术栈、Docker 与本地运行、Web 控制台每个页面的操作 SOP、HTTP API / CLI / MCP 速查、排错 |
 | [SOP](sop.md) | 第一次使用的人 | 从零建模型 → 体检 → 发布 → 本体 → 查询的完整步骤 |
 | [示例：零售](../examples/retail/README.md) | 想走一遍完整案例的人 | 建表、本体、模型与查询演示 |
 | [示例：便利店](../examples/c-store/README.md) | 想落地真实行业模型的人 | 组织/品类层级、日快照、退款负数行与口径校验 |
