@@ -696,8 +696,16 @@ export const api = {
   listDataSources: () => http.get<{
     datasources: DataSourceEntry[]
     referenced: Array<{ prefix: string; registered: boolean }>
-    /** `true` = 服务在用环境变量里的通配数据源，未登记的前缀也能查。 */
+    /** `true` = 注册表里有名为 `*` 的通配数据源。 */
     wildcardFallback: boolean
+    /** 运行中生效的数据源名（配置台保存后即热更新，无需重启）。 */
+    activeDatasources?: string[]
+    /** 运行时默认方言（注册表只有一个方言时跟随注册表）。 */
+    activeDialect?: string
+    /** `true` = 当前由数据源注册表驱动；`false` = 环境变量通配或为空。 */
+    registryDriven?: boolean
+    /** 最近一次按注册表重建连接池失败的原因；正常为 null。 */
+    reloadError?: string | null
   }>('/datasources'),
 
   createDataSource: (body: {

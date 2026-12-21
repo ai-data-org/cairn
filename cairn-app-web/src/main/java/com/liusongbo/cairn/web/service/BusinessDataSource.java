@@ -29,19 +29,36 @@ public class BusinessDataSource {
 
     private static final Logger log = LoggerFactory.getLogger(BusinessDataSource.class);
 
-    private final String defaultDialect;
+    private final String configuredDialect;
     private final CairnProperties.Jdbc jdbc;
     private final Callable<Connection> defaultTableCheckConn;
+    /** 运行中可变的数据源（注册表热更新）；有它时优先于业务连接覆盖。 */
+    private final DataSourceRuntime runtime;
     private volatile Callable<Connection> tableCheckConn;
     private volatile Function<String, Connection> businessConn;
     private volatile Function<String, String> businessDialect;
+    /** 测试注入：明确设置了 businessConn 后就不再被 runtime 覆盖。 */
+    private volatile boolean explicitBusinessConnections;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public BusinessDataSource(@Value("${cairn.admin-dialect:postgresql}") String defaultDialect,
-                              CairnProperties props) {
-        this.defaultDialect = defaultDialect == null ? "postgresql" : defaultDialect;
+                              CairnProperties props,
+                              org.springframework.beans.factory.ObjectProvider<DataSourceRuntime> runtime) {
+        this(defaultDialect, props, runtime.getIfAvailable(), true);
+    }
+
+    public BusinessDataSource(String defaultDialect, CairnProperties props) {
+        this(defaultDialect, props, (DataSourceRuntime) null, false);
+    }
+
+    private BusinessDataSource(String defaultDialect, CairnProperties props,
+                               DataSourceRuntime runtime, boolean fromProvider) {
+        // fromProvider 只用于与测试构造器区分重载（null 参数会歧义）
+        this.configuredDialect = defaultDialect == null ? "postgresql" : defaultDialect;
         this.jdbc = props == null ? CairnProperties.Jdbc.empty() : props.jdbc();
         this.defaultTableCheckConn = () -> TableExistenceCheck.open(this.jdbc);
         this.tableCheckConn = defaultTableCheckConn;
+        this.runtime = runtime;
     }
 
     public void setTableCheckConnection(Callable<Connection> supplier) {
@@ -52,11 +69,37 @@ public class BusinessDataSource {
                                        Function<String, String> dialect) {
         this.businessConn = open;
         this.businessDialect = dialect;
+        this.explicitBusinessConnections = open != null;
+    }
+
+    /** 当前生效的默认方言（注册表热更新后跟随）。 */
+    public String defaultDialect() {
+        return runtime != null && runtime.registryDriven()
+                ? runtime.activeDialect()
+                : configuredDialect;
+    }
+
+    /** 是否走按数据源分组校验（运行时有数据源，或测试显式注入了连接）。 */
+    private boolean perDatasource() {
+        if (explicitBusinessConnections) {
+            return businessConn != null;
+        }
+        return runtime != null && !runtime.current().isEmpty();
+    }
+
+    private Connection openBusiness(String name) {
+        if (explicitBusinessConnections) {
+            return businessConn.apply(name);
+        }
+        if (runtime != null) {
+            return runtime.open(name);
+        }
+        throw new IllegalStateException("没有可用的业务数据源");
     }
 
     /** 校验 source 指向的表存在。按数据源分批。 */
     public TableExistenceCheck.Result checkTables(SemanticModel model) {
-        if (businessConn != null) {
+        if (perDatasource()) {
             return checkPerDatasource(model,
                     (datasets, c) -> TableExistenceCheck.checkDatasets(
                             datasets, c.conn(), c.dialect()),
@@ -65,7 +108,7 @@ public class BusinessDataSource {
         Connection conn = null;
         try {
             conn = tableCheckConn.call();
-            return TableExistenceCheck.check(model, conn, SqlDialect.of(defaultDialect));
+            return TableExistenceCheck.check(model, conn, SqlDialect.of(defaultDialect()));
         } catch (Exception e) {
             log.warn("发布前表校验跳过：{}", e.getMessage());
             return TableExistenceCheck.Result.skip(
@@ -77,7 +120,7 @@ public class BusinessDataSource {
 
     /** 校验闭包表展开完整。按数据源分别验。 */
     public ClosureTableCheck.Result checkClosureTables(SemanticModel model) {
-        if (businessConn != null) {
+        if (perDatasource()) {
             return checkPerDatasource(model,
                     (datasets, c) -> ClosureTableCheck.checkDatasets(model, datasets, c.conn()),
                     ClosureTableCheck.Result::skip);
@@ -104,7 +147,7 @@ public class BusinessDataSource {
         for (var e : groupByDatasource(model).entrySet()) {
             Connection conn = null;
             try {
-                conn = businessConn.apply(e.getKey());
+                conn = openBusiness(e.getKey());
             } catch (RuntimeException ex) {
                 log.warn("发布校验跳过数据源「{}」：{}", e.getKey(), ex.getMessage());
                 skippedSources.add(e.getKey() + "（" + ex.getMessage() + "）");
@@ -153,11 +196,14 @@ public class BusinessDataSource {
     }
 
     private SqlDialect dialectOfDatasource(String name) {
+        if (!explicitBusinessConnections && runtime != null) {
+            return SqlDialect.of(runtime.dialectOf(name));
+        }
         if (businessDialect == null) {
-            return SqlDialect.of(defaultDialect);
+            return SqlDialect.of(defaultDialect());
         }
         String d = businessDialect.apply(name);
-        return d == null ? SqlDialect.of(defaultDialect) : SqlDialect.of(d);
+        return d == null ? SqlDialect.of(defaultDialect()) : SqlDialect.of(d);
     }
 
     private record DatasourceConn(Connection conn, SqlDialect dialect) {

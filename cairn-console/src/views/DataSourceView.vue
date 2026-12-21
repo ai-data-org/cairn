@@ -23,6 +23,10 @@ import { P } from '../permissions'
 const rows = ref<DataSourceEntry[]>([])
 const referenced = ref<Array<{ prefix: string; registered: boolean }>>([])
 const wildcardFallback = ref(false)
+const activeDatasources = ref<string[]>([])
+const activeDialect = ref('')
+const registryDriven = ref(false)
+const reloadError = ref<string | null>(null)
 const canManage = computed(() => can(P.ACTION_DATASOURCE_MANAGE))
 const canTest = computed(() => can(P.ACTION_DATASOURCE_TEST))
 /** 操作人：IAM 登录时用登录用户名（服务端也强制），否则保持 console。 */
@@ -42,6 +46,10 @@ async function load(): Promise<void> {
     rows.value = r.datasources
     referenced.value = r.referenced ?? []
     wildcardFallback.value = r.wildcardFallback === true
+    activeDatasources.value = r.activeDatasources ?? []
+    activeDialect.value = r.activeDialect ?? ''
+    registryDriven.value = r.registryDriven === true
+    reloadError.value = r.reloadError ?? null
   } catch (e: unknown) {
     error.value = errorMessage(e)
   } finally {
@@ -232,6 +240,27 @@ onMounted(load)
       名字必须与模型里 <code class="code-inline">source</code> 的<strong>前缀</strong>一致 ——
       例如 <code class="code-inline">source: cairn_retail.orders</code> 的前缀是
       <code class="code-inline">cairn_retail</code>，不是模型名。
+    </div>
+
+    <p v-if="reloadError" class="note note-danger" role="alert">
+      <strong>数据源热更新失败，服务仍在用之前的连接池：</strong>{{ reloadError }}
+    </p>
+
+    <div class="banner banner-info runtime-banner">
+      <strong>已生效：</strong>
+      <template v-if="activeDatasources.length > 0">
+        <span v-for="n in activeDatasources" :key="n" class="tag tag-published mono">{{ n }}</span>
+        <span class="field-note">
+          {{ registryDriven ? '来自数据源注册表' : '来自环境变量通配数据源' }}，默认方言
+          <code class="code-inline">{{ activeDialect }}</code>。
+          登记、修改、删除后立即生效，无需重启。
+        </span>
+      </template>
+      <template v-else>
+        <span class="field-note">
+          当前没有可用的业务数据源，/query 会返回 503。登记后立即生效，无需重启。
+        </span>
+      </template>
     </div>
 
     <div v-if="missingCount > 0" class="banner banner-warn">
@@ -487,6 +516,16 @@ onMounted(load)
   color: var(--warn-ink);
 }
 
+.banner-info {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.runtime-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 .banner-danger {
   border-color: var(--danger-line);
   border-left: 3px solid var(--danger);

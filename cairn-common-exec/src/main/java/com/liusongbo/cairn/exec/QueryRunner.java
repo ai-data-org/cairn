@@ -153,4 +153,19 @@ public final class QueryRunner {
     public SqlExecutor.QueryLimits limits() {
         return limits;
     }
+
+    /** 这个执行器使用的数据源表（可能是可热替换的包装）。 */
+    public DataSources sources() {
+        return sources;
+    }
+
+    /**
+     * 当前是否没有任何可用的数据源。
+     *
+     * <p>数据源表可能被 {@link SwappableDataSources} 热替换，所以每次都要
+     * 问当前的表，不能在构造时缓存结果。
+     */
+    public boolean isEmpty() {
+        return sources.isEmpty();
+    }
 }

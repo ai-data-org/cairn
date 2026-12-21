@@ -88,6 +88,17 @@ public class CairnSpringConfig {
     }
 
     /**
+     * 默认的查询执行器：基于 {@link com.liusongbo.cairn.web.service.DataSourceRuntime}
+     * 的可热替换数据源表。指定了 {@code Config#runner} 时由调用方注册同名单例覆盖。
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public com.liusongbo.cairn.exec.QueryRunner cairnQueryRunner(
+            com.liusongbo.cairn.web.service.DataSourceRuntime runtime) {
+        return runtime.runner();
+    }
+
+    /**
      * 默认的模型来源：**空**，即「任何模型都没有已发布版本」。
      *
      * <p>不能给一个「猜」出来的默认 —— 猜错的后果是拿错误的模型算数字。

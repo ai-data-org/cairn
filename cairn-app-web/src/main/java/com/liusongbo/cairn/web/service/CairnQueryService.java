@@ -55,7 +55,8 @@ public class CairnQueryService {
     private volatile com.liusongbo.cairn.ontology.Ontology ontology;
     private final com.liusongbo.cairn.exec.QueryRunner runner;
     private final AuditSink audit;
-    private final SqlDialect defaultDialect;
+    /** 默认方言。数据源热更新后方言可能变化（单一方言时跟随注册表），所以不是 final。 */
+    private volatile SqlDialect defaultDialect;
     /**
      * 查询前的数据范围闸门（IAM DATA 维度桥接，阶段 4）。默认无闸门；
      * 返回 null 表示允许编译/执行，返回非 null 表示拒绝（fail-closed）。
@@ -136,6 +137,13 @@ public class CairnQueryService {
         return defaultDialect;
     }
 
+    /** 数据源热更新后切换默认方言。 */
+    public void swapDefaultDialect(SqlDialect dialect) {
+        if (dialect != null) {
+            this.defaultDialect = dialect;
+        }
+    }
+
     /**
      * 一次编译或执行的结果。
      *
@@ -212,7 +220,7 @@ public class CairnQueryService {
      * 留一个 SQL 旁路会让基数判定与行级权限同时失效。
      */
     public Result query(JsonNode body, Principal who) {
-        if (runner == null) {
+        if (runner == null || runner.isEmpty()) {
             return new Result(503, error("no_datasource",
                     "本服务未配置数据源，只能编译不能执行。请用 /compile。"));
         }

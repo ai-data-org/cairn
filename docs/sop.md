@@ -18,7 +18,7 @@ Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它�
 | `422 MASKED_DIMENSION` / `MASKED_FILTER` | 拿被脱敏的列做分组或筛选会泄露它的内容 | 换一列，或申请该列的完整访问权限 |
 | `422 ROW_SCOPE_DENIED` | 策略判定你在这张表上没有可见行 | 联系管理员申请数据权限 |
 | `409 model_not_published` | 模型还没有已发布版本 | 在配置台点「发布」 |
-| `503 no_datasource` | 服务没配业务库 | 设置 `cairn.jdbc.url` 或 `CAIRN_JDBC_URL` |
+| `503 no_datasource` | 服务没配业务库 | 设置 `cairn.jdbc.url` 或 `CAIRN_JDBC_URL`，或在数据源页登记（热更新立即生效） |
 
 **这些都是正确行为。** 它们出现时，Cairn 没有给你一个猜出来的数字。
 看到拒绝不要绕着走 —— 那是它在替你挡住一个「数字看着对、实际错」的结果。

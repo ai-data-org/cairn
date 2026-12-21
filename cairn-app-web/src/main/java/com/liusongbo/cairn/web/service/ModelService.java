@@ -72,14 +72,17 @@ public class ModelService {
     private final PublishedModels publishedModels;
     private final BusinessDataSource businessDataSource;
     private final AuditSamples auditSamples;
-    private final String defaultDialect;
+    private final String configuredDialect;
+    private final DataSourceRuntime dataSourceRuntime;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ModelService(CairnModelMapper models, CairnModelVersionMapper versions,
                         CairnModelReleaseMapper releases, OntologyRuntime ontologyRuntime,
                         PublishedModels publishedModels, BusinessDataSource businessDataSource,
                         AuditSamples auditSamples,
                         @org.springframework.beans.factory.annotation.Value(
-                                "${cairn.admin-dialect:postgresql}") String defaultDialect) {
+                                "${cairn.admin-dialect:postgresql}") String defaultDialect,
+                        DataSourceRuntime dataSourceRuntime) {
         this.models = models;
         this.versions = versions;
         this.releases = releases;
@@ -87,7 +90,23 @@ public class ModelService {
         this.publishedModels = publishedModels;
         this.businessDataSource = businessDataSource;
         this.auditSamples = auditSamples;
-        this.defaultDialect = defaultDialect;
+        this.configuredDialect = defaultDialect;
+        this.dataSourceRuntime = dataSourceRuntime;
+    }
+
+    /** 测试/无运行时的直接构造：固定方言。 */
+    public ModelService(CairnModelMapper models, CairnModelVersionMapper versions,
+                        CairnModelReleaseMapper releases, OntologyRuntime ontologyRuntime,
+                        PublishedModels publishedModels, BusinessDataSource businessDataSource,
+                        AuditSamples auditSamples, String defaultDialect) {
+        this(models, versions, releases, ontologyRuntime, publishedModels,
+                businessDataSource, auditSamples, defaultDialect, null);
+    }
+
+    private String defaultDialect() {
+        return dataSourceRuntime != null && dataSourceRuntime.registryDriven()
+                ? dataSourceRuntime.activeDialect()
+                : configuredDialect;
     }
 
     // ────────────────────────────────────────────────────────
@@ -398,7 +417,7 @@ public class ModelService {
                 new RequestValidationException(404, "not_found", "版本不存在"));
         List<String> metrics = req.metrics() == null ? List.of() : req.metrics();
         List<String> groupBy = req.groupBy() == null ? List.of() : req.groupBy();
-        String dialect = AdminSupport.textOr(req.dialect(), defaultDialect);
+        String dialect = AdminSupport.textOr(req.dialect(), defaultDialect());
 
         Map<String, Object> out = new LinkedHashMap<>();
         try {
@@ -460,7 +479,7 @@ public class ModelService {
                     .orElse(null);
 
             var report = ImpactAnalysis.analyze(
-                    oldModel, newModel, samples, SqlDialect.of(defaultDialect));
+                    oldModel, newModel, samples, SqlDialect.of(defaultDialect()));
 
             out.put("available", true);
             out.put("days", days);

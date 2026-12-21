@@ -2628,6 +2628,38 @@ class AdminApiTest {
         }
 
         @Test
+        @DisplayName("登记数据源后无需重启，运行态立即显示为已生效")
+        void hotReloadVisibleInList() throws Exception {
+            var before = json(get("/api/v1/datasources"));
+            assertThat(before.get("activeDatasources")).isEmpty();
+            assertThat(before.get("registryDriven").asBoolean()).isFalse();
+            assertThat(before.get("reloadError").isNull()).isTrue();
+
+            create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://h:3306/x\",\"username\":\"ro\",\"dialect\":\"mysql\",\"password\":\"pw\"}");
+
+            var after = json(get("/api/v1/datasources"));
+            assertThat(after.get("activeDatasources").toString()).contains("dw");
+            assertThat(after.get("registryDriven").asBoolean()).isTrue();
+            assertThat(after.get("activeDialect").asText()).isEqualTo("mysql");
+            assertThat(after.get("reloadError").isNull()).isTrue();
+
+            del("/api/v1/datasources/dw");
+            var gone = json(get("/api/v1/datasources"));
+            assertThat(gone.get("activeDatasources")).isEmpty();
+            assertThat(gone.get("registryDriven").asBoolean()).isFalse();
+        }
+
+        @Test
+        @DisplayName("登记的数据源连不上时建池不失败（懒连接），reload 不报错")
+        void unreachableDatasourceIsLazy() throws Exception {
+            var r = create("{\"name\":\"dw\",\"jdbcUrl\":\"jdbc:mysql://127.0.0.1:1/x\",\"username\":\"ro\",\"dialect\":\"mysql\",\"password\":\"pw\"}");
+            assertThat(r.statusCode()).as(r.body()).isEqualTo(201);
+            var list = json(get("/api/v1/datasources"));
+            assertThat(list.get("activeDatasources").toString()).contains("dw");
+            assertThat(list.get("reloadError").isNull()).isTrue();
+        }
+
+        @Test
         @DisplayName("不存在的数据源 → 404")
         void missing() throws Exception {
             assertThat(put("/api/v1/datasources/nope", "{\"rev\":1}").statusCode())

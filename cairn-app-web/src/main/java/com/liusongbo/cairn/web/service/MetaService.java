@@ -15,23 +15,29 @@ import java.util.List;
 @Service
 public class MetaService {
 
-    private final String defaultDialect;
+    private final String configuredDialect;
     private final boolean iamEnabled;
     private final OntologyRuntime ontologyRuntime;
     private final PublishedModels publishedModels;
+    private final DataSourceRuntime dataSourceRuntime;
 
     public MetaService(@Value("${cairn.admin-dialect:postgresql}") String defaultDialect,
                        @Value("${cairn.iam.enabled:false}") boolean iamEnabled,
                        OntologyRuntime ontologyRuntime,
-                       PublishedModels publishedModels) {
-        this.defaultDialect = defaultDialect;
+                       PublishedModels publishedModels,
+                       DataSourceRuntime dataSourceRuntime) {
+        this.configuredDialect = defaultDialect;
         this.iamEnabled = iamEnabled;
         this.ontologyRuntime = ontologyRuntime;
         this.publishedModels = publishedModels;
+        this.dataSourceRuntime = dataSourceRuntime;
     }
 
+    /** 当前默认方言：注册表里只有一个方言时跟随注册表（热更新后立即变化）。 */
     public String defaultDialect() {
-        return defaultDialect;
+        return dataSourceRuntime != null && dataSourceRuntime.registryDriven()
+                ? dataSourceRuntime.activeDialect()
+                : configuredDialect;
     }
 
     public boolean iamEnabled() {

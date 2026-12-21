@@ -2,9 +2,7 @@ package com.liusongbo.cairn.web.bootstrap;
 
 import com.liusongbo.cairn.web.CairnApplication;
 import com.liusongbo.cairn.exec.DataSourceConfig;
-import com.liusongbo.cairn.exec.DataSources;
 import com.liusongbo.cairn.exec.HikariPooledDataSources;
-import com.liusongbo.cairn.exec.QueryRunner;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.RuleBasedPolicy;
@@ -28,6 +26,7 @@ import com.liusongbo.cairn.web.util.LocalMasterKeyCipher;
 import com.liusongbo.cairn.web.util.SecretCipher;
 
 import javax.sql.DataSource;
+import java.util.List;
 
 /**
  * 启动入口（单模式：Cairn 统一库）。
@@ -135,18 +134,17 @@ public final class Main {
                     props.secret().masterKey(), props.secret().masterKeyFile());
             var dsStore = new DataSourceService(
                     session.getMapper(CairnDataSourceMapper.class), props, cipher, null);
-            DataSources storeSources = dataSourcesFromStore(dsStore);
-
-            SqlDialect storeDialect = storeSources != null
-                    ? dialectOfSources(storeSources, props.jdbcDialect())
-                    : props.jdbcDialect();
-            DataSources sources = storeSources != null ? storeSources : props.dataSources();
-            QueryRunner runner = sources.isEmpty() ? null : new QueryRunner(sources);
-            if (runner == null) {
+            // 启动前只读注册表配置来定初始方言（不建池）：真正的连接池在
+            // Spring 容器里由 DataSourceRuntime 构建，并在配置台变更时热替换。
+            List<DataSourceConfig> storeConfigs = storeConfigs(dsStore);
+            SqlDialect storeDialect = storeConfigs.isEmpty()
+                    ? props.jdbcDialect()
+                    : dialectOfConfigs(storeConfigs, props.jdbcDialect());
+            boolean hasEnvJdbc = props.jdbc().configured();
+            if (storeConfigs.isEmpty() && !hasEnvJdbc) {
                 log.warn("未配置数据源（cairn.jdbc.url / CAIRN_JDBC_URL 或数据源注册表），"
-                        + "/query 将返回 503，只能用 /compile。");
+                        + "/query 将返回 503，只能用 /compile。可在配置台数据源页登记后立即生效。");
             }
-            AutoCloseable bizPool = sources instanceof HikariPooledDataSources p ? p : null;
 
             var cfg = new CairnApplication.Config();
             // 注意：上面的预读用了独立的池（ds），这里把它作为业务库连接池之外
@@ -159,24 +157,12 @@ public final class Main {
             cfg.ontology = activeOntology.ontology();
             cfg.conceptCheckEnabled = activeOntology.enabled();
             cfg.policyEnforced = !open;
-            cfg.runner = runner;
-            cfg.poolToClose = bizPool;
-            cfg.adminDialect = dialect(props, storeSources).name();
+            // runner 由 Spring 容器里的 DataSourceRuntime 提供（可热替换的 SwappableDataSources）
+            cfg.adminDialect = storeConfigs.isEmpty()
+                    ? props.jdbcDialect().name()
+                    : storeDialect.name();
             cfg.queryDialect = storeDialect;
             cfg.iamEnabled = props.iam().enabled();
-            if (storeSources != null && !storeSources.isEmpty()) {
-                cfg.businessOpen = name -> {
-                    try {
-                        return storeSources.connect(name);
-                    } catch (java.sql.SQLException e) {
-                        throw new IllegalStateException(e.getMessage(), e);
-                    }
-                };
-                cfg.businessDialect = name -> {
-                    var c = storeSources.config(name);
-                    return c == null ? props.jdbcDialect().name() : c.dialect().name();
-                };
-            }
             var server = CairnApplication.start(cfg);
             Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
         } catch (Exception e) {
@@ -191,34 +177,25 @@ public final class Main {
         }
     }
 
-    private static DataSources dataSourcesFromStore(DataSourceService store) {
+    /** 启动预读：只取注册表配置（不建连接池），用来定初始方言与日志。 */
+    private static List<DataSourceConfig> storeConfigs(DataSourceService store) {
         try {
             var configs = store.toConfigs();
-            if (configs.isEmpty()) {
-                return null;
+            if (!configs.isEmpty()) {
+                log.info("数据源来自注册表：{}",
+                        configs.stream().map(DataSourceConfig::name).toList());
             }
-            log.info("数据源来自注册表：{}",
-                    configs.stream().map(DataSourceConfig::name).toList());
-            return new HikariPooledDataSources(configs);
+            return configs;
         } catch (Exception e) {
             log.warn("读数据源注册表失败，回落到环境变量：{}", e.getMessage());
-            return null;
+            return List.of();
         }
     }
 
-    private static SqlDialect dialect(CairnProperties props, DataSources storeSources) {
-        return storeSources != null
-                ? dialectOfSources(storeSources, props.jdbcDialect())
-                : props.jdbcDialect();
-    }
-
-    private static SqlDialect dialectOfSources(DataSources sources, SqlDialect fallback) {
+    private static SqlDialect dialectOfConfigs(List<DataSourceConfig> configs, SqlDialect fallback) {
         java.util.Set<SqlDialect> dialects = new java.util.LinkedHashSet<>();
-        for (String name : sources.names()) {
-            var c = sources.config(name);
-            if (c != null) {
-                dialects.add(c.dialect());
-            }
+        for (var c : configs) {
+            dialects.add(c.dialect());
         }
         if (dialects.size() == 1) {
             return dialects.iterator().next();

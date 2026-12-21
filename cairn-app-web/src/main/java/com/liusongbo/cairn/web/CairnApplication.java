@@ -111,16 +111,34 @@ public class CairnApplication {
                     bf.registerSingleton("cairnOntology",
                             cfg.ontology == null ? Ontology.empty() : cfg.ontology);
                     if (cfg.runner != null) {
+                        // 调用方显式注入的执行器：原样使用（不热替换）。
+                        // 未注入时由 CairnSpringConfig 的 cairnQueryRunner bean 提供
+                        // DataSourceRuntime.runner()（可热替换；空数据源时 /query 返回 503）。
                         bf.registerSingleton("cairnQueryRunner", cfg.runner);
                     }
                 })
                 .run();
 
-        Running running = new Running(spring, cfg, cfg.poolToClose);
+        // 数据源运行时：装入启动配置（若调用方给了 runner 则沿用其数据源表），
+        // 再从注册表加载并开启热更新。
+        var runtime = spring.getBean(com.liusongbo.cairn.web.service.DataSourceRuntime.class);
         if (cfg.businessOpen != null) {
+            // 嵌入方（测试/调用方）显式注入业务数据源：沿用，不接管发布校验
             spring.getBean(com.liusongbo.cairn.web.service.BusinessDataSource.class)
                     .setBusinessConnections(cfg.businessOpen, cfg.businessDialect);
         }
+        if (cfg.runner != null) {
+            // 调用方显式给了执行器：查询执行用它自己的数据源表（不热替换），
+            // 运行态（发布校验/方言/默认数据源）以它为起点。
+            runtime.seed(cfg.runner);
+        } else {
+            // 默认：数据源由注册表 + 环境变量回落驱动，配置台变更时热替换
+            runtime.initialize();
+        }
+        var queryService = spring.getBean(CairnQueryService.class);
+        runtime.addReloadListener(rt -> queryService.swapDefaultDialect(rt.activeSqlDialect()));
+        queryService.swapDefaultDialect(runtime.activeSqlDialect());
+        Running running = new Running(spring, cfg, cfg.poolToClose);
 
         log.info("Cairn 监听 :{}（查询 /compile /query /health 与配置台 /api/v1/** /console/**）",
                 running.port());

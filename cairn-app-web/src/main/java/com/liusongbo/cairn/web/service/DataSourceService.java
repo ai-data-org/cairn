@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeSet;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * 数据源注册表：注册、更新、软删除、连接测试与连接池参数解析。
@@ -47,6 +49,26 @@ public class DataSourceService {
     private final DataSourceConfig.PoolSettings defaultPool;
     private final SecretCipher cipher;
     private final PublishedModels publishedModels;
+    /** 注册表变更（创建/更新/删除）后回调；{@link DataSourceRuntime} 用它热更新连接池。 */
+    private final java.util.List<Consumer<Change>> listeners = new CopyOnWriteArrayList<>();
+
+    /** 一次注册表变更。 */
+    public record Change(String kind, String name) {
+    }
+
+    /** 注册监听（{@link DataSourceRuntime#initialize()} 调）。 */
+    public void addChangeListener(Consumer<Change> listener) {
+        if (listener != null) {
+            listeners.add(listener);
+        }
+    }
+
+    /** 运行态摘要（当前生效的数据源与最近一次热更新错误），由 {@link DataSourceRuntime} 设置。 */
+    private volatile java.util.function.Supplier<Map<String, Object>> runtimeStatus;
+
+    public void setRuntimeStatus(java.util.function.Supplier<Map<String, Object>> supplier) {
+        this.runtimeStatus = supplier;
+    }
 
     public DataSourceService(CairnDataSourceMapper mapper,
                              CairnProperties props,
@@ -345,6 +367,17 @@ public class DataSourceService {
         return out;
     }
 
+    /** 通知监听者：注册表变了。监听器异常不影响已完成的写库与接口响应。 */
+    private void notifyChanged(String kind, String name) {
+        for (Consumer<Change> l : listeners) {
+            try {
+                l.accept(new Change(kind, name));
+            } catch (RuntimeException e) {
+                log.warn("数据源变更监听器执行失败（{} {}）：{}", kind, name, e.getMessage());
+            }
+        }
+    }
+
     // ── 内部 ──
 
     private void writePassword(long id, String plaintext, Instant now) {
@@ -451,6 +484,17 @@ public class DataSourceService {
         out.put("datasources", arr);
         out.put("referenced", refs);
         out.put("wildcardFallback", names.contains("*"));
+        var status = runtimeStatus;
+        if (status != null) {
+            try {
+                Map<String, Object> runtime = status.get();
+                if (runtime != null) {
+                    out.putAll(runtime);
+                }
+            } catch (RuntimeException e) {
+                log.warn("读取数据源运行态失败：{}", e.getMessage());
+            }
+        }
         return out;
     }
 
@@ -498,6 +542,7 @@ public class DataSourceService {
         long id = create(name, url, user, dialect, desc,
                 req.password(), pool, by);
         var created = byName(name);
+        notifyChanged("create", name);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", id);
         out.put("name", name);
@@ -527,6 +572,7 @@ public class DataSourceService {
 
         int next = update(existing.id(), newName, url, user, dialect,
                 desc, req.password(), pool, rev, by);
+        notifyChanged("update", newName);
         var updated = byName(newName);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rev", next);
@@ -556,6 +602,7 @@ public class DataSourceService {
             throw new RequestValidationException(404, "not_found", "数据源不存在：" + name);
         }
         delete(name);
+        notifyChanged("delete", name);
         return AdminSupport.map("status", "deleted", "name", name);
     }
 
