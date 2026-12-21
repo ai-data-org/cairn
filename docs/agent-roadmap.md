@@ -1,7 +1,7 @@
 # 路线：从「能对数字负责」到「agent 用得对」
 
 > 写于 2026-12-11，基于 [与 Datus-agent 的对比](datus-comparison.md)
-> 当前状态见 [README](../README.md)「状态」：M0–M10 完成，9 个 MCP 工具（含 L3.3 `rejection_stats`）。
+> 当前状态见 [README](../README.md)「状态」：M0–M10 与 L1–L3 完成，9 个 MCP 工具（含 L3.3 `rejection_stats`）。
 
 ## 先说清楚：往 agent 上做，不等于做成 agent 平台
 
@@ -28,9 +28,9 @@
 ```
 L4  协作与制品          ← 将来（前提是有真实多用户）
     ↑
-L3  推理与解释          ← 近期主线
+L3  推理与解释          ← 已完成
     ↑
-L2  正确性前置          ← 下一步
+L2  正确性前置          ← 已完成
     ↑
 L1  基础语义接口        ← 已完成（M5）
 ```
@@ -61,7 +61,7 @@ L1  基础语义接口        ← 已完成（M5）
 
 ---
 
-## L2：正确性前置 —— 下一步
+## L2：正确性前置 —— 已完成
 
 目标：**在 agent 提问之前，就让它知道哪些问法会出错、为什么。**
 
@@ -94,6 +94,10 @@ public record DimensionOption(
 
 **验收**：`get_dimensions` 返回的每个 `required=true` 的维度，
 去掉它之后编译必须失败。有测试钉住。
+
+**状态：已完成。** `DimensionOption` 增加了 `required` / `requiredReason`（由规划器的真实判定得出，
+不是另写一套规则），MCP `get_dimensions` 原样返回并给出 `requiredReason`。
+`recommended` / `timeGranularities` 未加 —— 当前没有能让「推荐」成为真实判定的依据，不凭空造。
 
 ### L2.2 关系路径推理：`concept_paths` / `join_paths`
 
@@ -138,6 +142,9 @@ public record Step(
 **验收**：对 retail 案例，`explain_path(order_items, customers)` 应报出
 安全路径；人为把某条边设成 `UNKNOWN`，应报 `provenSafe=false` 并说明。
 
+**状态：已完成。** 实现为 MCP 工具 `join_paths`（每步带基数，`provenSafe` 与 `riskNotes`）。
+`concept_paths` 的名字没有采用 —— 工具按 dataset 到 dataset 的 join 路径工作，不涉及概念层。
+
 ### L2.3 拒绝的「可修复性」分级
 
 **问题**：现在 `explain_rejection` 给 `recoverable: true/false`。但 agent
@@ -167,9 +174,12 @@ enum RejectionReason {
 **验收**：每个原因都有分类，且测试覆盖「分类与建议一致」
 （说 `AGENT` 的，建议里必须有一条 agent 能直接执行的替代方案）。
 
+**状态：已完成。** `RejectionReason` 带 `FixableBy`（AGENT / MODEL_AUTHOR / ADMIN）；
+`query_metrics` 拒绝时、`explain_rejection`、`rejection_stats` 都返回 `fixableBy` 与 `nextStep`。
+
 ---
 
-## L3：推理与解释 —— 近期主线
+## L3：推理与解释 —— 已完成
 
 目标：**让 agent 能向人解释「为什么这个数字可信」。**
 
@@ -208,6 +218,9 @@ enum RejectionReason {
 | 已有 | 加血缘后 |
 |---|---|
 | 发布模型 → 回放历史查询，看哪些会失败 | 改字段 → 直接影响哪些指标 |
+
+**状态：已完成。** 实现为 MCP 工具 `lineage` 与 `field_impact`，控制台有单模型血缘页与跨模型血缘页
+（ADR-0023 / ADR-0034）。
 
 ### L3.2 数字的证据包：`evidence`
 
@@ -306,6 +319,8 @@ enum RejectionReason {
 3. **L3.1 血缘先于 L3.2 证据包**：证据包里要展示路径，血缘提供了
    跨指标的反查能力
 4. **L4 卡在「有真实用户」**：没有第二个用户，做协作功能是猜测
+
+> L1–L3 已完成（2026-12-22）。L4 仍按原计划等真实多用户场景。
 
 ---
 

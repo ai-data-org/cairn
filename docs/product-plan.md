@@ -228,4 +228,4 @@ Cairn 的全部卖点是「只输出可证明正确的数字」。一个没有�
 
 **集成**
 - HTTP `/query` `/compile`
-- MCP 8 个工具（给 Claude / Cursor 等 agent）
+- MCP 9 个工具（给 Claude / Cursor 等 agent）

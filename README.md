@@ -164,7 +164,7 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 - MCP server（stdio），9 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
-审计查询界面、数据源注册（密码加密落库、连接池可配）、Dockerfile + compose。
+审计查询界面、数据源注册（密码加密落库、连接池可配、热更新无需重启）、Dockerfile + compose。
 
 **M7（能规模用）已完成**：跨模型搜索（⌘K，只搜已发布）、带身份与审计的
 试查入口、服务端分页与搜索、拒绝统计看板。
@@ -192,6 +192,10 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 `Authorization: Bearer` 不透明令牌内省；IAM 的角色/组织/权限映射为 Cairn 的权限码、
 行级策略 `$attr` 与审计身份。权限码与导航启动时上报 IAM，控制台按权限显隐。
 关闭时保持旧的头模式与无登录配置台（ADR-0038）。
+
+**多实例部署的运行态一致性**：多个实例共享同一个 Cairn 库时，不需要 Redis 或消息队列 ——
+每个实例比较库里的数据源注册表指纹、策略 rev、生效本体版本，有变化才热替换；
+触发点是每个请求进入前与后台轮询（默认 2 秒），`GET /api/v1/cluster/status` 可查同步状态（ADR-0039）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -300,7 +304,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [SOP](docs/sop.md) —— 从零到一个能查的语义模型
 - [本地开发](docs/local-dev.md) —— 真库差分测试、IAM 联调与 CI
 - [示例](examples/) —— 零售、便利店 Demo 与 TPC-DS 模型
-- [决策记录（ADR）](docs/decisions/README.md) —— 38 条设计决策的索引
+- [决策记录（ADR）](docs/decisions/README.md) —— 39 条设计决策的索引
 
 ## 本体层
 
@@ -489,6 +493,10 @@ rules:
 的前缀是 `cairn_retail`，不是模型名）。对不上时查询报 `datasource_missing`，
 配置台会把未登记的前缀列出来。
 
+登记、修改、改名、删除数据源后，连接池立即按注册表重建并原子替换（新池建好后切旧池），
+`/query`、发布前表/闭包表校验**无需重启**即可使用新配置；多实例时其他实例在
+下一个请求前/轮询间隔内自动重建（ADR-0039）。
+
 ### 审计
 
 `/console/audit` 回答「谁在什么时候查了什么」。只记意图与事实，
@@ -496,6 +504,10 @@ rules:
 
 审计表不可用时页面会明确说「查不到」，而不是显示一个空列表 ——
 后者在合规场景下会得出「这段时间没人查过」这种错误结论。
+
+审计页还带**拒绝统计面板**（`GET /api/v1/audit/rejection-stats?days=7`，同一结构也可通过
+MCP 工具 `rejection_stats` 获取）：按拒绝原因聚合最近 N 天的被拒查询，带上 `fixableBy`
+（谁来修）、修复建议与受影响的 relationship —— 把拒绝变成模型修复清单。
 
 旧版独立审计库里的 `cairn_audit` 数据：给服务端配置
 `CAIRN_LEGACY_AUDIT_JDBC_URL`（及可选 `_USER` / `_PASSWORD`）启动时会按 `trace_id`
