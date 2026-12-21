@@ -49,10 +49,19 @@ class ConsoleControllerTest {
     }
 
     @Test
-    @DisplayName("带扩展名但找不到的资源返回 404 not_found")
+    @DisplayName("前端已构建时，带扩展名但找不到的资源返回 404 not_found")
     void missingAssetReturns404() throws Exception {
-        mvc.perform(get("/console/assets/nope.js"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("not_found"));
+        // 前端产物不在版本库里（.gitignore）。没有产物时任何 /console/** 都应是
+        // 503 no_console；有产物时缺失的带扩展名资源才是 404。
+        boolean built = ConsoleControllerTest.class.getResource("/console/index.html") != null;
+        if (built) {
+            mvc.perform(get("/console/assets/nope.js"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("not_found"));
+        } else {
+            mvc.perform(get("/console/assets/nope.js"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value("no_console"));
+        }
     }
 }

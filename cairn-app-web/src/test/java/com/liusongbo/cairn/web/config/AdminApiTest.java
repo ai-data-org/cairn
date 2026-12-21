@@ -68,10 +68,13 @@ class AdminApiTest {
     private final HttpClient http = HttpClient.newHttpClient();
     private String base;
 
+    /** 测试主密钥（系统属性会泄漏给同 JVM 的后续测试，@AfterEach 必须清掉）。 */
+    private static final String TEST_MASTER_KEY_PROP = "cairn.secret.master-key";
+
     @BeforeEach
     void start() throws Exception {
         // 测试数据源密码加密：给一个固定主密钥（通过系统属性绑定到 cairn.secret.master-key）
-        System.setProperty("cairn.secret.master-key",
+        System.setProperty(TEST_MASTER_KEY_PROP,
                 java.util.Base64.getEncoder().encodeToString(new byte[32]));
         var h2 = new org.h2.jdbcx.JdbcDataSource();
         h2.setURL("jdbc:h2:mem:admin" + System.nanoTime()
@@ -87,7 +90,12 @@ class AdminApiTest {
 
     @AfterEach
     void stop() throws Exception {
-        admin.stop();
+        try {
+            admin.stop();
+        } finally {
+            // 不清掉的话，同 JVM 里后跑的 CairnPropertiesTest.yamlDefaults 会读到这个密钥
+            System.clearProperty(TEST_MASTER_KEY_PROP);
+        }
     }
 
     /** 直接查/改 Cairn 库（绕过 API 造测试数据）。 */
