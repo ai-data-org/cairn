@@ -18,7 +18,7 @@ Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它�
 | `422 MASKED_DIMENSION` / `MASKED_FILTER` | 拿被脱敏的列做分组或筛选会泄露它的内容 | 换一列，或申请该列的完整访问权限 |
 | `422 ROW_SCOPE_DENIED` | 策略判定你在这张表上没有可见行 | 联系管理员申请数据权限 |
 | `409 model_not_published` | 模型还没有已发布版本 | 在配置台点「发布」 |
-| `503 no_datasource` | 服务没配业务库 | 设置 `CAIRN_JDBC_URL` |
+| `503 no_datasource` | 服务没配业务库 | 设置 `cairn.jdbc.url` 或 `CAIRN_JDBC_URL` |
 
 **这些都是正确行为。** 它们出现时，Cairn 没有给你一个猜出来的数字。
 看到拒绝不要绕着走 —— 那是它在替你挡住一个「数字看着对、实际错」的结果。
@@ -31,18 +31,18 @@ Cairn 的核心承诺是「**只输出可证明正确的数字**」。所以它�
 
 - JDK 21
 - Maven 3.9+
-- MySQL 8（配置库和业务库可以用同一个实例、不同的库）
+- MySQL 8（Cairn 统一库和业务库可以用同一个实例、不同的库）
 - Node 20+（只在要重新构建配置台前端时需要）
 
 ### 1.2 建两个库
 
 ```sql
-CREATE DATABASE cairn_store DEFAULT CHARSET utf8mb4;  -- 模型/版本/本体/审计
-CREATE DATABASE cairn_demo  DEFAULT CHARSET utf8mb4;  -- 业务数据（演示用）
+CREATE DATABASE cairn      DEFAULT CHARSET utf8mb4;  -- Cairn 统一库：模型/本体/策略/数据源注册表/审计
+CREATE DATABASE cairn_demo DEFAULT CHARSET utf8mb4;  -- 业务数据（演示用）
 ```
 
-> 审计表建议**与业务库分开**。一个误操作能同时改业务数据和审计痕迹，
-> 是真实存在的风险（ADR-0009）。这里为了演示方便先放同一个实例。
+> 表结构由服务启动时按 `cairn-schema.sql` 幂等创建（含审计表 `cairn_audit`），
+> 不需要手工建表。合库后审计表与配置表同库同账号 —— 风险与补偿措施见 ADR-0035。
 
 ### 1.3 造一张演示表
 
@@ -60,16 +60,16 @@ INSERT INTO orders VALUES
 ### 1.4 构建
 
 ```bash
-cd ~/selfProjects/cairn
+cd /path/to/cairn   # 换成你的 Cairn 仓库目录
 mvn -q clean install -DskipTests
 
 # 配置台前端（只有改了前端才需要重跑）
 cd cairn-console && npm install && npm run build
 # 产物是 index-<hash>.js，不清空会累积旧文件并被打进 jar
-rm -rf ../cairn-runtime/src/main/resources/console
-mkdir -p ../cairn-runtime/src/main/resources/console
-cp -r dist/* ../cairn-runtime/src/main/resources/console/
-cd .. && mvn -q -pl cairn-runtime clean install -DskipTests
+rm -rf ../cairn-app-web/src/main/resources/console
+mkdir -p ../cairn-app-web/src/main/resources/console
+cp -r dist/* ../cairn-app-web/src/main/resources/console/
+cd .. && mvn -q -pl cairn-app-web clean install -DskipTests
 ```
 
 ---
@@ -77,44 +77,51 @@ cd .. && mvn -q -pl cairn-runtime clean install -DskipTests
 ## 2. 启动
 
 ```bash
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store?allowPublicKeyRetrieval=true&useSSL=false'
-export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=root
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=root
+# 主密钥：加密数据源注册表里的密码（32 字节 Base64），例如 openssl rand -base64 32
+export CAIRN_MASTER_KEY='<Base64 32 字节>'
 
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_demo?allowPublicKeyRetrieval=true&useSSL=false'
 export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=root
 
-export CAIRN_AUDIT_JDBC_URL="$CAIRN_STORE_JDBC_URL"
-export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=root
-
-./bin/cairn serve --store --port 8080 --console-port 8081 --open
+./bin/cairn serve --port 8080 --open
 ```
 
 - `--open` = 全放行策略，**只能用于本地**。不加的话所有查询都返回 `FORBIDDEN`。
 - 业务库方言**不用配**：按 JDBC URL 自动推断（`jdbc:mysql:` → mysql）。
   推断不出来时会报错退出，不会猜一个默认值。
+- 以上配置也可以写进 `cairn-app-web/src/main/resources/application.yml`（或外部
+  `application.yml`）：Cairn 统一库用 `spring.datasource.*`，业务库用 `cairn.jdbc.*`；
+  环境变量优先级更高。密码建议仍只走环境变量。
 
-**期望看到的启动日志**（关键几行）：
+**期望看到的启动日志**（关键几行；顺序与措辞以实际输出为准）：
 
 ```
-配置库模式。模型来自 cairn_model_version。
-影响面分析可读审计库
-方言未配置，按 JDBC URL 推断为：mysql
-方言未配置… （只出现一次）
+Cairn 库表结构已就绪
+本体从配置库加载：<name> v1（N 个概念）
+权限策略：未配置（全拒）           （不加 --open 时）
 数据源：[*]（mysql，池 10）
-审计库已连接（池 4），脱敏字段：[]
---open 使用全放行策略，仅适用于本地开发。
-配置管理端点监听 :8081
-监听 :8080
+审计写入 Cairn 统一库，脱敏字段：[]
+--open 使用全放行策略，忽略库里的权限策略。仅适用于本地开发。
+Cairn 监听 :8080（查询 /compile /query /health 与配置台 /api/v1/** /console/**）
+本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。
 ```
+（开启 `CAIRN_IAM_ENABLED=true` 时最后一行换成 `IAM 认证已启用：Bearer 内省 + 浏览器 OAuth2(PKCE) 会话（/bff/login）`，详见下文 5.3 与 ADR-0038。）
 
-如果看到 `未配置数据源（CAIRN_JDBC_URL）`，说明业务库没配上 ——
+查询端点与配置台是**同一个 Spring 应用、同一个上下文、同一个端口**（默认 8080）：
+`/compile`、`/query`、`/health`、`/models` 是数据面，`/api/v1/**`、`/console/**`
+是配置台。数据源注册表里有记录时用注册表（每个数据源可带自己的方言）；
+注册表为空时回落到配置里的单通配数据源（`cairn.jdbc.url` / `CAIRN_JDBC_URL`）。
+
+如果看到 `未配置数据源（cairn.jdbc.url / CAIRN_JDBC_URL）`，说明业务库没配上 ——
 之后 `/query` 会返回 503，只能用 `/compile`。
 
 ---
 
 ## 3. 配置台：建模型
 
-打开 <http://127.0.0.1:8081/console/models>。
+打开 <http://127.0.0.1:8080/console/models>。
 
 > **这一章不带概念归属。** 想用本体（按父概念筛自动含子概念），
 > 先做完第 4 章建本体、发布，再回来发一个带归属的新版本。
@@ -258,20 +265,22 @@ ontology:
 
 发布后：
 
-- `/admin/concepts` 立即返回新的概念树，模型页的概念下拉能选到
-- **查询服务也立即生效，不用重启**。日志里会看到两行：
-  `本体已生效：v1（3 个概念…）` 和 `查询侧本体已更新：org（3 个概念）`
+- `/api/v1/concepts` 立即返回新的概念树，模型页的概念下拉能选到
+- **查询服务也立即生效，不用重启**（同一个 Spring 应用里 `OntologyRuntime` 直接把新本体
+  同步给 `CairnQueryService`）。日志里会看到一行：
+  `本体已生效：v1（N 个概念，M 个有子类型），…`
 
-如果只看到前者没有后者，说明查询侧没接上热更新 —— 那是 bug，请报告。
+有已发布模型因此变成悬空引用时，日志会改打 WARN 并列出受影响的模型与字段数。
 
 ### 4.4 给字段配概念归属（表单）
 
 > 本节是**回到第 3 章的模型草稿**上继续改，然后重新发布一版。
 
-回到模型页 → 打开草稿 → 「概念归属」区域选一个字段、选一个概念，点「应用」。
+回到模型页 → 打开草稿 → 「概念归属」区域找到字段，在下拉里选中一个概念
+（选「（无）」即清除）。
 
-它**只改文档文本，不保存** —— 你还要点「保存」。这样「试一下下拉」
-不会变成一次版本写入。
+改动**立刻写进编辑器的文档文本，但不保存** —— 你还要点「保存」。
+这样「试一下下拉」不会变成一次版本写入。
 
 生成的 YAML 长这样（其余字节和注释一个不动）：
 
@@ -334,7 +343,7 @@ curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' 
 
 ### 5.3 带权限身份
 
-服务本身**不做认证**，信任网关注入的头：
+**默认模式（`CAIRN_IAM_ENABLED=false`）**：服务本身不做认证，信任网关注入的头：
 
 ```bash
 curl -X POST http://127.0.0.1:8080/query \
@@ -346,6 +355,20 @@ curl -X POST http://127.0.0.1:8080/query \
 
 > 属性值要用 URL 编码：HTTP 头只能是 ASCII。
 > **必须把这个服务放在可信网关后面** —— 否则任何人伪造 `X-Cairn-*` 就是越权。
+
+**IAM 模式（`CAIRN_IAM_ENABLED=true`）**：`X-Cairn-*` 头被完全忽略，只认
+`Authorization: Bearer <IAM opaque token>`（经 IAM `/iam/principal` 内省）：
+
+```bash
+curl -X POST http://127.0.0.1:18090/query \
+  -H 'Authorization: Bearer <IAM opaque token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
+```
+
+- 无令牌/无效令牌 → 401；无功能权限 → 403；IAM 不可用 → 503 `iam_unavailable`（不返回数据）。
+- 浏览器打开 `/console/` 会跳 IAM 登录页（授权码 + PKCE），登录身份自动用于试查与审计。
+- 权限码清单、应用/客户端登记与本地联调步骤见 [ADR-0038](decisions/0038-iam-integration.md)。
 
 ### 5.4 拒绝长什么样
 
@@ -401,17 +424,23 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 
 - [ ] 去掉 `--open`，换成自己的 `AccessPolicy`
 - [ ] `CAIRN_JDBC_DIALECT` 显式配置（不依赖推断）
-- [ ] 审计库与业务库**分开**
-- [ ] 配置管理端点（8081）不暴露公网、或加反向代理认证
+- [ ] 已配置 `CAIRN_MASTER_KEY`（或 `CAIRN_MASTER_KEY_FILE`），并妥善保管（丢了旧密文解不开）
+- [ ] 审计表与业务数据不在同一个业务库（合库后审计在 Cairn 统一库里，见 ADR-0035）
+- [ ] 服务端口（8080）不暴露公网、或加反向代理认证
 - [ ] 查询服务（8080）放在可信网关之后
+- [ ] 启用 IAM 时：`CAIRN_IAM_ENABLED=true`，`IAM_BASE_URL`、`IAM_BFF_ID/SECRET`、
+      `IAM_RESOURCE_ID/SECRET`、`IAM_BFF_REDIRECT_URI`、Redis 均通过环境变量注入
+      （不写进配置文件/仓库）；IAM 侧已登记 `cairn` 应用与 `cairn-resource-server`
+      服务客户端，且 `cairn.*` 权限码已审核并分配到角色
+- [ ] 不启用 IAM 时：明确知道配置台无登录，仅部署在可信内网/反代认证之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
 
 日常：
 
 | 想知道 | 怎么做 |
 |---|---|
-| 谁查了什么 | 查 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
-| 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /admin/versions/{id}/impact?days=7` |
+| 谁查了什么 | 查 Cairn 统一库的 `cairn_audit` 表；`CAIRN_AUDIT_SENSITIVE_FIELDS` 里的字段值已脱敏 |
+| 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /api/v1/versions/{id}/impact?days=7` |
 | 模型哪里配错了 | 配置台「体检」 |
 | 为什么查不了 | 看 422 的 `reason` 与 `diagnostics` |
 
@@ -421,7 +450,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 
 说清楚比藏着强：
 
-- **配置台没有认证**。它的定位是内网工具。
+- **配置台认证取决于 `CAIRN_IAM_ENABLED`**：默认关闭时没有认证、定位是内网工具；
+  开启后走 IAM 登录与功能权限（ADR-0038）。MCP（stdio）不在 IAM 认证范围内。
 - **概念归属的表单只做「设置/清除一个字段的归属」**。改指标表达式、加字段还是手写 YAML。
 - **`derived_by` 字符串不解析**（ADR-0029）：层级从关系上的
   `nonportable_extensions: {hierarchy: Dept}` 声明，用 `IN_SUBTREE` /
@@ -437,25 +467,33 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
   后者靠体检（健康度 / lint）。另外 `join_safe` 只覆盖事实表到维度那一段，
   不是全图分析。
 - **MCP server 只做了 stdio 传输**，没有 HTTP/SSE 传输。要接远程客户端需要自己在前面放一层。
-- **多数据源**：一个进程只配一个业务数据源（按 `source` 前缀匹配）。
+- **多数据源**：可以在「数据源」页登记多个（各自 JDBC URL、用户名、方言、连接池参数、
+  加密保存的密码），按模型里 `source` 的**前缀**匹配。没有登记记录时回落到环境变量里的
+  单通配数据源 `CAIRN_JDBC_URL`。
 - **审计清理/回放没有 CLI**，需要自己写 SQL。
 
 ---
 
 ## 9. 一次完整的自检（5 分钟）
 
+> `/api/v1/**` 的响应统一是 `{code, message, data}`（成功 `code=200`），
+> 错误是 `{code, message, details}`（字符串语义码，无 `status` 字段）。
+> `/health`、`/compile`、`/query`、`/models` 是查询端点的既有形状，不套这个封套。
+> 开启 IAM 时，除 `/health` 外的请求都要带 `Authorization: Bearer <token>` 或浏览器会话，
+> 未认证会返回 401 JSON（不是上面的业务码）。
+
 ```bash
 # 1. 服务活着
 curl -s http://127.0.0.1:8080/health
 
 # 2. 有已发布模型
-curl -s http://127.0.0.1:8081/admin/models
+curl -s http://127.0.0.1:8080/api/v1/models
 
 # 3. 服务端方言正确
-curl -s http://127.0.0.1:8081/admin/meta        # {"dialect":"mysql"}
+curl -s http://127.0.0.1:8080/api/v1/meta        # data.dialect = "mysql"
 
 # 4. 概念树对
-curl -s http://127.0.0.1:8081/admin/concepts
+curl -s http://127.0.0.1:8080/api/v1/concepts
 
 # 5. 编译能过
 curl -s -X POST http://127.0.0.1:8080/compile -H 'Content-Type: application/json' \
@@ -466,7 +504,7 @@ curl -s -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' 
   -d '{"metrics":["revenue"],"groupBy":["orders.region"]}'
 
 # 7. 审计有记录
-curl -s "http://127.0.0.1:8081/admin/versions/1/impact?days=7"
+curl -s "http://127.0.0.1:8080/api/v1/versions/1/impact?days=7"
 ```
 
 第 6 步最关键：**把返回的数字和直接查源表的数字对一遍**。

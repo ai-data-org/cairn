@@ -1,6 +1,6 @@
 # Cairn 设计
 
-> 状态：草案 v0.1
+> 状态：随实现演进的架构说明（当前实现细节以代码与 [ADR](decisions/README.md) 为准）
 > 目标读者：要评估这个项目是否值得用、或要参与实现的人
 
 ---
@@ -103,11 +103,11 @@ customers ──◄ orders ──◄ order_items
 └───────────────┬───────────────────┬───────────────────────┘
                 │                   │
 ┌───────────────▼───────────────────▼───────────────────────┐
-│  cairn-runtime    接口 / 权限 / 审计 / 缓存                  │
+│  cairn-app-web    接口 / 权限 / 审计 / 缓存                  │
 └───────────────────────────┬───────────────────────────────┘
                             │  MetricQuery
 ┌───────────────────────────▼───────────────────────────────┐
-│  cairn-spec        编译器（纯库，无框架）                     │
+│  cairn-common-spec        编译器（纯库，无框架）                     │
 │                                                           │
 │   Ossie 文档 ──► 校验 ──► 语义图 ──► 查询 IR ──► 物理计划     │
 │                                        │                  │
@@ -116,13 +116,13 @@ customers ──◄ orders ──◄ order_items
 └───────────────────────────┬───────────────────────────────┘
                             │ 语义图 + 约束
 ┌───────────────────────────▼───────────────────────────────┐
-│  cairn-ontology    子类型闭包 / 约束求值 / 派生关系           │
+│  cairn-common-ontology    子类型闭包 / 约束求值 / 派生关系           │
 └───────────────────────────────────────────────────────────┘
 ```
 
 ### 1.1 分层原则
 
-`cairn-spec` **不依赖 Spring**。它是一个纯函数库：
+`cairn-common-spec` **不依赖 Spring**。它是一个纯函数库：
 
 ```java
 SemanticModel model = OssieLoader.load(Path.of("sales.ossie.yaml"));
@@ -304,9 +304,9 @@ Ossie 的 ontology 规范里有四件 Cairn 会用到的：
 | 构造 | 含义 | Cairn 用途 |
 |---|---|---|
 | `extends` | 子类型 | 维度继承：筛选父类型自动含子类型 |
-| `identify_by` | 标识关系 | 从实体推出它的自然键 |
-| `requires` | 约束表达式 | 编译期转成 WHERE / CHECK |
-| `derived_by` | 派生（含递归） | 归因推理：传递闭包 |
+| `identify_by` | 标识关系 | 本版不解析（保留给未来） |
+| `requires` | 约束表达式 | 本版**只读出**（`constraintsOf`），不做隐式下推 |
+| `derived_by` | 派生（含递归） | 本版不解析字符串；层级改由关系上的声明表达 |
 
 ### 4.2 三个具体场景
 
@@ -339,9 +339,9 @@ extends: [Decimal]
 requires: ["Amount > 0"]
 ```
 
-Cairn 在生成 SQL 时把 `Amount > 0` 拼进 WHERE。
-好处是**不合法数据根本不出库**，而不是「查出来再报错」。
-注意这与「数据质量」是两件事：这里是语义约束，不是数据监控。
+Cairn **不**把 `requires` 隐式拼进 WHERE：静默过滤会悄悄改变数字口径。
+本版只通过 `Ontology.constraintsOf` 把约束读出来供调用方使用，
+将来若要做也应是显式的「约束校验」步骤（ADR-0013）。
 
 **场景 C：派生关系（递归）**
 
@@ -352,21 +352,22 @@ Cairn 在生成 SQL 时把 `Amount > 0` 拼进 WHERE。
     - "Dept.ancestor_of.parent(ancestor)"     # 递归
 ```
 
-编译成 SQL 的 `WITH RECURSIVE`（MySQL 8 / PG）或 `CONNECT BY`（Oracle）。
-**这是本体层最有价值、也最容易做成半成品的地方。**
-第一版只支持「无环、深度受限（默认 10 层）」的递归，超深就拒绝。
+Cairn 本版的实现是**层级筛选**（`IN_SUBTREE` / `IN_ANCESTORS`）：层级声明在模型关系上，
+支持递归的库展开为 `WITH RECURSIVE`，环由 `UNION` 去重自然终止（无深度上限）；
+不支持递归的 Doris 在编译期明确拒绝，可改用预先物化的闭包表（ADR-0029/0030）。
+`derived_by` 字符串本身不解析。
 
 ### 4.3 本体层与语义层的接口
 
 本体不直接生成 SQL，它只回答两个问题：
 
 ```java
-interface Ontology {
+public interface ConceptClosure {
     /** 一个概念的传递闭包（含自身）。 */
     Set<String> closureOf(String concept);
 
-    /** 概念/关系的约束表达式，已解析为可下推的谓词。 */
-    List<Predicate> constraintsOf(String concept);
+    /** 概念/关系的约束表达式（只读暴露，不隐式下推）。 */
+    default List<String> constraintsOf(String concept) { return List.of(); }
 }
 ```
 
@@ -392,8 +393,11 @@ MCP 已是 agent 接语义层的事实标准：
 | `list_metrics` | 列出可用指标 | 多返回「指标所属事实表」与「可安全组合的维度」 |
 | `describe_metric` | 单个指标的完整定义 | 返回口径、单位、约束、**已知的坑** |
 | `get_dimensions` | 某指标可用的维度 | **只返回与该指标组合不会 fan-out 的维度** |
-| `query_metrics` | 执行 | 失败时返回可行动的拒绝原因，而不是笼统错误 |
+| `query_metrics` | 执行 | 失败时返回可行动的拒绝原因，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么拒绝 | 这是 Cairn 独有的工具 |
+| `lineage` | 指标从哪里来 | 读哪些物理表、dataset、字段 |
+| `field_impact` | 改一个字段会影响谁 | 受影响指标 + 字段用在哪些关系 |
+| `join_paths` | 两张表之间的 join 路径 | 每条路径是否放大行数与安全证明 |
 
 `get_dimensions` 只返回安全维度，是 Cairn 在 agent 场景下最关键的一个设计：
 **把不确定性挡在 agent 的决策之前。** agent 根本看不到会出错的组合。
@@ -423,12 +427,13 @@ MCP 已是 agent 接语义层的事实标准：
 
 | 接口 | 协议 | 谁的入口 |
 |---|---|---|
-| REST | JSON over HTTP | 应用 / agent（非 MCP） |
-| JDBC | 实现 `javax.sql.DataSource` | BI 工具（Tableau / Superset） |
-| MCP | stdio / SSE | AI agent |
-| CLI | `cairn compile` | 调试与 CI |
+| REST | JSON over HTTP（`/compile`、`/query`、`/health`、`/models` + 配置台 `/api/v1/**`） | 应用 / agent（非 MCP） |
+| 配置台 | Web（`/console/**`，与 REST 同端口） | 模型/本体/策略/数据源/治理管理员 |
+| MCP | stdio | AI agent |
+| CLI | `cairn load/lint/plan/serve/mcp` | 调试与 CI |
 
-JDBC 是一个长期的集成面，第一版可以先用 REST，JDBC 排在后面。
+JDBC 是一个长期的集成面，第一版先用 REST + MCP，JDBC 排在后面。
+默认模式（`cairn.iam.enabled=false`）服务本身不做认证，信任网关/反向代理注入的身份头；必须部署在可信网关之后。启用 iam-platform 集成（`CAIRN_IAM_ENABLED=true`，ADR-0038）后，改为 Bearer 不透明令牌内省 + 浏览器 OAuth2(PKCE) 会话，`X-Cairn-*` 头被忽略。
 
 ### 6.2 权限
 
@@ -469,7 +474,7 @@ record QueryPlan(List<DatasetAccess> datasets, List<JoinEdge> joins, boolean agg
 ### 7.1 三层测试
 
 **① 单元测试**：join 基数乘法、闭包计算、表达式解析。
-覆盖目标是 `cairn-spec` 的行覆盖 80%+。
+覆盖目标是 `cairn-common-spec` 的行覆盖 80%+。
 
 **② 差分测试（differential test）** —— 核心手段：
 对每个测试模型，手写一份**正确的** SQL，让 Cairn 编译同一个查询，比较结果集。
@@ -489,11 +494,12 @@ TSBS / TPC-DS 的公开数据集可以直接用。
 
 ### 7.2 与 Ossie 兼容性测试
 
-CI 里跑:
+CI 里跑：
 
-- Ossie 官方 `compliance/` 测试夹具（合法的表达式要通过，非法的要拒绝）
-- Ossie 官方 `examples/` 里的 TPC-DS 模型能完整加载并编译
-- 与 MetricFlow 的转换器往返一次，语义不变
+- 用 Ossie 官方的最小模型 / TPC-DS 示例 / 本体样例校验加载与编译
+- 在真实 MySQL 8、PostgreSQL 17 上跑差分测试（`cairn-common-exec`），Doris 本地可选
+- 检查差分测试没有被跳过，避免「绿着什么都没验」（ADR-0017）
+- 覆盖率门禁按模块执行（`mvn verify`）
 
 ### 7.3 回归基线
 
@@ -504,18 +510,22 @@ CI 里跑:
 
 ## 8. 分阶段实施
 
-| 阶段 | 内容 | 完成标准 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| **M0** | Ossie 加载 + 校验 + 语义图 | 官方 TPC-DS 示例能加载；非法文档被拒 |
-| **M1** | 单事实编译 + 方言渲染（MySQL / PG / Doris） | 差分测试通过 |
-| **M2** | 基数感知 join + fan/chasm 判定 | 负向测试全绿 |
-| **M3** | 分治聚合 | chasm 场景返回正确结果 |
-| **M4** | 服务层（REST）+ 权限 + 审计 | 端到端可用 |
-| **M5** | MCP server | Claude 能通过 MCP 问答 |
-| **M6** | 本体：子类型闭包 + 约束前移 | 闭包场景正确 |
-| **M7** | 本体：递归派生关系 | 有深度限制的递归查询 |
+| **M0** | Ossie 加载 + 校验 + 语义图 | 已完成 |
+| **M1** | 单事实编译 + 方言渲染（MySQL / PG / Doris） | 已完成 |
+| **M2** | 基数感知 join + fan/chasm 判定 | 已完成 |
+| **M3** | 分治聚合 | 已完成 |
+| **M4** | 服务层（REST）+ 权限 + 审计 | 已完成 |
+| **M5** | MCP server | 已完成（8 个工具） |
+| **M6** | 配置台、权限策略、数据源注册、审计查询、Docker | 已完成 |
+| **M7** | 跨模型搜索、试查、服务端分页 | 已完成 |
+| **M8** | 治理：健康度、通知、责任人、评论 | 已完成 |
+| **M9** | 层级筛选：递归 CTE / 闭包表 | 已完成 |
+| **M10** | 查询证据包 | 已完成 |
+| **可选** | iam-platform 登录与权限集成 | 已完成（默认关闭） |
 
-**M0–M3 是「值得发布」的最小集合。** 没有它，M4–M7 都是空中楼阁。
+当前状态与运行方式以 [README](../README.md) 为准。
 
 ---
 
@@ -526,16 +536,17 @@ CI 里跑:
 | 风险 | 影响 | 应对 |
 |---|---|---|
 | Ossie 0.3.0 还是 draft，schema 会变 | 高 | 版本化适配层；只在 stable 字段上建依赖 |
-| Java 侧没有官方 SDK | 中 | JSON Schema 校验 + 自己维护映射，CI 跑 compliance 夹具 |
-| 本体递归表达力有限 | 中 | 第一版限制深度和无环，明确说不支持什么 |
+| Java 侧没有官方 SDK | 中 | 按规范映射 + 校验，用 Ossie 示例与测试守住兼容边界 |
+| 本体表达力有限 | 中 | 只做子类型闭包与层级筛选，明确说不支持什么 |
 | 分治聚合的性能 | 中 | 多一个 CTE 扫描；后续做预聚合下推 |
 | 开源自立项目需要社区 | 高 | 差异点必须足够尖锐（正确性 + 本体），否则淹没在已有项目里 |
 | 拒绝率高会让用户不愿用 | 中 | 拒绝要带替代方案；`get_dimensions` 提前过滤掉坏组合 |
 
 ### 待决问题
 
-1. **是否要自带一个 UI？** 管理员配置模型需不需要界面？倾向：第一版只做 CLI + YAML，
-   UI 交给生态（Ossie 是文本格式，用户可以用任何编辑器 + Git）
+1. **是否要自带一个 UI？** 已落地：配置台（`cairn-console` + `/api/v1/**`）与查询端点
+   在同一个 Spring MVC 应用、同一个端口里；Ossie 文本仍可用任何编辑器 + Git 管理。
+   配置台默认无认证（定位内网工具）；可选接入 iam-platform（ADR-0038），开启后走 IAM 登录与功能权限，默认关闭。
 2. **预聚合要不要做？** Cube 靠这个做性能差异。Cairn 第一版不做，
    但 IR 要预留「物化」的位置
 3. **多租户？** 第一版单租户。但 `Principal` 模型要留好扩展点
@@ -544,15 +555,15 @@ CI 里跑:
 
 ---
 
-## 10. 与用户既有项目的关系
+## 10. 设计经验的来源
 
-Cairn 从零星经验里学习，但**不复用代码**：
+Cairn 的设计吸收了语义层与数据平台实践中的若干教训，但不复用外部项目代码：
 
-| 来源项目 | 学到的教训 | Cairn 如何体现 |
+| 经验来源 | 学到的教训 | Cairn 如何体现 |
 |---|---|---|
-| chatdata-agent（自研问数） | DSL 作为权限检查点是对的；别名由语义层统一分配保证 SQL 可复现 | 保留这两个设计，写进 cairn-spec |
-| chatdata-agent | `joins_json` 只有 join 类型、没有基数，BFS 最短路径 → fan trap 温床 | **这是 Cairn 要修的头号问题** |
-| guarddata-agent（数据质量） | 指标点的时间戳是业务时间不是采集时间 | 影响 `TimeRange` 的语义定义 |
-| guarddata-agent | 「判定」与「观测」要分离 | 影响 `constraintsOf` 与数据质量的分界 |
+| 早期问数/语义项目 | DSL 作为权限检查点是对的；别名由语义层统一分配保证 SQL 可复现 | 保留这两个设计，写进 cairn-common-spec |
+| 早期问数/语义项目 | 关系只记 join 类型、不记基数，最短路径 join 是 fan trap 温床 | **这是 Cairn 要修的头号问题** |
+| 数据质量项目 | 指标点的时间戳是业务时间不是采集时间 | 影响 `TimeRange` 的语义定义 |
+| 数据质量项目 | 「判定」与「观测」要分离 | 影响 `constraintsOf` 与数据质量的分界 |
 
-Cairn 是独立的 Maven 工程，有自己的仓库、许可、发布节奏。
+Cairn 是独立的 Maven 工程，采用 Apache License 2.0，按自己的节奏发布。

@@ -106,7 +106,7 @@ check(SemanticModel, ConceptClosure, Set<String> knownConcepts) // 两者都判
 
 ### 4. 接口 `dangling(model, Set<String>)` 集中在 spec 层
 
-放在 `cairn-spec` 的 `ConceptReferences`，因为发布校验与 UI 引用计数
+放在 `cairn-common-spec` 的 `ConceptReferences`，因为发布校验与 UI 引用计数
 算的是同一张表。散在两边各写一遍，迟早有一处漏扫。
 
 它**不依赖 ontology 模块** —— 只接受概念名集合。依赖方向不能反。

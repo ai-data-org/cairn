@@ -5,7 +5,7 @@ node_modules/
 **/node_modules/
 dist/
 **/dist/
-cairn-runtime/src/main/resources/console/
+cairn-app-web/src/main/resources/console/
 .git/
 .idea/
 .playwright-mcp/

@@ -2,7 +2,7 @@
 
 - 状态：接受
 - 日期：2026-12-13
-- 关联：[ADR-0001](0001-reject-not-error.md)（拒绝是正常结果）、
+- 关联：[ADR-0001](0001-correctness-first.md)（拒绝是正常结果）、
   [ADR-0029](0029-recursive-derivation.md) / [ADR-0030](0030-closure-table.md)（层级）
 - 来源：[agent-roadmap.md](../agent-roadmap.md) 的 L3.2
 

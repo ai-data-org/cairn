@@ -7,6 +7,10 @@ Cairn（石堆路标）是登山者在没有路的地方堆起来的方向标记
 
 这个项目处理的就是语义层里那条「看起来一样、尽头是错数字」的岔路。
 
+> **第一次使用？** 直接看 [上手指南](docs/getting-started.md)：五分钟把服务跑起来
+> （Docker Compose 或本地构建）、技术栈、Web 控制台每个页面的操作 SOP、HTTP API 与 MCP 速查。
+> 更详细的从零步骤见 [SOP](docs/sop.md)。
+
 ---
 
 ## 为什么再做一个语义层
@@ -59,7 +63,7 @@ Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要�
 
 ### 1. 每个关系必须声明基数
 
-现有实现（包括作者之前的项目）里，表关联只记 `LEFT JOIN` / `INNER JOIN`，
+很多现有实现里，表关联只记 `LEFT JOIN` / `INNER JOIN`，
 **不记一对多还是多对一**。BFS 找最短路径把表接起来，然后就聚合 —— 这正是 fan trap 的成因。
 
 Cairn 的 join 边必须带基数：
@@ -110,16 +114,43 @@ Cairn **这一版只做能证明对的那部分**（ADR-0013）：
 
 ```
 cairn/
-├── cairn-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
-│                      （纯库，无 Spring，可嵌入任何 JVM 服务）
-├── cairn-runtime/     服务层：HTTP / JDBC 接口、行列级权限、审计
-├── cairn-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
-└── cairn-mcp/         MCP server（stdio）：8 个工具，含 lineage / field_impact /
-                       join_paths；query_metrics 带回证据包
+├── cairn-common-spec/        Ossie 文档 → 校验 → 语义图 → 查询 IR → 多方言 SQL
+│                             （纯库，无 Spring，可嵌入任何 JVM 服务）
+├── cairn-common-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
+├── cairn-common-exec/        SQL 执行、连接池、差分测试。内核不依赖数据库驱动，
+│                             驱动只在这个模块里
+├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源
+├── cairn-app-mcp/            MCP server（stdio）：8 个工具，含 lineage / field_impact /
+│                             join_paths；query_metrics 带回证据包
+├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
+├── examples/                 可运行示例：零售、便利店（建表/种子/本体/模型/校验）、TPC-DS
+├── docs/                     设计文档、SOP、本地开发指南与 ADR
+├── bin/                      启动与辅助脚本（cairn / doris-up / check-docs）
+└── scripts/                  旧版审计库迁移 SQL
 ```
 
-第一版覆盖全部四个模块，但**深度递进**：spec 的内核要能过正确性测试，
-runtime、配置台与 MCP 已可用，本体只做子类型闭包。
+**模块命名**：`common-*` 是可以被别的服务直接依赖的库，`app-*` 是应用入口。
+这条边界是硬的 —— `common-*` 不引 Spring Web，所以嵌进别人的 Spring 应用时
+不会带进第二个内嵌容器。
+
+**技术栈**：
+
+| 组件 | 版本 |
+|------|------|
+| Java | 21 |
+| Spring Boot | 4.1.0（`spring-boot-starter-web`，MVC） |
+| Jackson | 3.1.x（`tools.jackson`，跟随 Boot 管理；注解仍用 `com.fasterxml.jackson.annotation`） |
+| 测试 | JUnit 5 + AssertJ + JaCoCo |
+
+**单一 Spring 应用、单一端口、单一 Cairn 库**：`CairnApplication` 是唯一入口，查询端点
+（`/compile`、`/query`、`/health`、`/models`）与配置台（`/api/v1/**`、`/console/**`）
+在同一个 Spring 上下文里，默认都跑在 8080。模型、本体、策略、数据源注册表与审计
+都存放在同一个 Cairn 库（`spring.datasource.*`，由 `spring-boot-starter-jdbc` 自动配置
+Hikari 连接池）；不再有文件模型模式与独立审计库（ADR-0035）。所有 `/api/v1/**` 都是
+真正的 `@RestController` + 强类型 record DTO + `Result<T>` 封套。
+
+第一版覆盖全部五个模块，但**深度递进**：spec 的内核要能过正确性测试，
+web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 
 ---
 
@@ -133,7 +164,7 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 - MCP server（stdio），8 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
-审计查询界面、数据源注册（密码不落库）、Dockerfile + compose。
+审计查询界面、数据源注册（密码加密落库、连接池可配）、Dockerfile + compose。
 
 **M7（能规模用）已完成**：跨模型搜索（⌘K，只搜已发布）、带身份与审计的
 试查入口、服务端分页与搜索、拒绝统计看板。
@@ -156,6 +187,12 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 三条出口同一结构：`/query` 的 `evidence`、MCP 的 `query_metrics`、试查页的
 「这个数字凭什么对」面板（ADR-0031）。
 
+**账号与权限体系对接 iam-platform（可选，默认关闭）**：开启 `CAIRN_IAM_ENABLED=true` 后，
+浏览器走 IAM 授权码 + PKCE（BFF 会话，令牌不出服务端），脚本/服务走
+`Authorization: Bearer` 不透明令牌内省；IAM 的角色/组织/权限映射为 Cairn 的权限码、
+行级策略 `$attr` 与审计身份。权限码与导航启动时上报 IAM，控制台按权限显隐。
+关闭时保持旧的头模式与无登录配置台（ADR-0038）。
+
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
 ./bin/cairn lint examples/tpcds.yaml          # 找出会让查询被拒的配置缺失
@@ -168,25 +205,32 @@ runtime、配置台与 MCP 已可用，本体只做子类型闭包。
 
 HTTP 服务。`/compile` 只生成 SQL，`/query` 连库执行并返回数据。
 
-数据源从环境变量读（**密码不要进命令行**）：
+运行时配置在 `cairn-app-web/src/main/resources/application.yml` 里
+（也可放外部 `application.yml` 或用环境变量覆盖；环境变量优先）。
+Cairn 统一库用 `spring.datasource.*`；业务库兜底用 `cairn.jdbc.*`
+（**密码不要进命令行，也不建议写进配置文件**）：
 
 ```bash
-export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
-export CAIRN_JDBC_DIALECT=mysql      # mysql / postgresql / doris
-export CAIRN_JDBC_USER=root
-export CAIRN_JDBC_PASSWORD=...
-./bin/cairn serve examples/minimal.yaml --port 8080 --open
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'  # Cairn 统一库
+export SPRING_DATASOURCE_USERNAME=root
+export SPRING_DATASOURCE_PASSWORD=...
+export CAIRN_MASTER_KEY='<Base64 32 字节>'   # 或 CAIRN_MASTER_KEY_FILE
+
+export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'   # cairn.jdbc.url（业务库兜底）
+export CAIRN_JDBC_DIALECT=mysql      # cairn.jdbc.dialect：mysql / postgresql / doris
+export CAIRN_JDBC_USER=root          # cairn.jdbc.user
+export CAIRN_JDBC_PASSWORD=...       # cairn.jdbc.password
+./bin/cairn serve --port 8080 --open
 ```
 
 `/query` **只接受指标 + 维度 + 筛选，不接受任意 SQL** ——
 留一个 SQL 旁路会让基数判定与行级权限同时失效（ADR-0008）。
 
-连接用 HikariCP 池化。审计可选，配了就写库：
+连接用 HikariCP 池化。审计表 `cairn_audit` 就在 Cairn 统一库里，启动时自动建表；
+脱敏字段可配：
 
 ```bash
-export CAIRN_AUDIT_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_audit'  # 不要与业务库同一个
-export CAIRN_AUDIT_JDBC_USER=root CAIRN_AUDIT_JDBC_PASSWORD=...
-export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值在审计里脱敏
+export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # cairn.audit.sensitive-fields；这些字段的筛选值在审计里脱敏
 ```
 
 审计记录**查询意图与执行事实，不记录返回数据**（ADR-0009）。
@@ -195,7 +239,7 @@ export CAIRN_AUDIT_SENSITIVE_FIELDS=phone,id_card   # 这些字段的筛选值�
 变成「被拒」（ADR-0011）。只编译不执行 —— 关心的是「能不能查」，不是「查出什么」。
 
 ```
-POST /admin/versions/{id}/impact?days=7&limit=200
+POST /api/v1/versions/{id}/impact?days=7&limit=200
 → {"regressions":[{"shape":"revenue | customers.region","count":12,
                    "reason":"MISSING_CARDINALITY"}], "fixes":[...]}
 ```
@@ -206,21 +250,22 @@ POST /admin/versions/{id}/impact?days=7&limit=200
 export CAIRN_LOG_LEVEL=DEBUG   # 默认 INFO
 ```
 
-连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」：
+连接池大小可配 —— 合适的值取决于「几个实例 × 数据库能承受多少连接」。
+Cairn 统一库用 `spring.datasource.hikari.*`；业务库默认值用 `cairn.pool.*`，
+每个已登记数据源还可以在配置台里单独覆写：
 
 ```bash
-export CAIRN_POOL_SIZE=10                    # 业务库
-export CAIRN_POOL_MIN_IDLE=2
+export CAIRN_POOL_SIZE=10                    # cairn.pool.size（业务库默认）
+export CAIRN_POOL_MIN_IDLE=2                 # cairn.pool.min-idle
 export CAIRN_POOL_CONNECTION_TIMEOUT_MS=10000
 export CAIRN_POOL_IDLE_TIMEOUT_MS=600000
 export CAIRN_POOL_MAX_LIFETIME_MS=1800000
-export CAIRN_AUDIT_CONNECTION_TIMEOUT_MS=5000  # 审计库（池 4）
 ```
 
 本地开发用 `--open`，生产需自己实现策略：
 
 ```bash
-./bin/cairn serve examples/minimal.yaml --port 8080 --open
+./bin/cairn serve --port 8080 --open
 
 curl -X POST localhost:8080/compile \
   -H 'Content-Type: application/json' \
@@ -246,40 +291,16 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 
 需要 Java 21。首次运行会自动编译。
 
+文档入口：
+
+- [文档索引](docs/README.md) —— 按读者角色整理的全部文档
+- [上手指南](docs/getting-started.md) —— 快速上手：技术栈、运行方式、Web 控制台操作 SOP、API/MCP 速查
 - [设计稿](docs/design.md) —— 完整架构与取舍
-- [与 Datus-agent 的对比](docs/datus-comparison.md) —— 同一条赛道，两种正确性立场
-- [Agent 路线](docs/agent-roadmap.md) —— 从「能对数字负责」到「agent 用得对」
-- [ADR 0001](docs/decisions/0001-correctness-first.md) —— 为什么正确性优先于覆盖率
-- [ADR 0002](docs/decisions/0002-ossie-as-model-format.md) —— 为什么用 Ossie 而不是自造格式
-- [ADR 0003](docs/decisions/0003-cardinality-as-precondition.md) —— 缺基数为什么拒绝而不是默认
-- [ADR 0004](docs/decisions/0004-planner-before-renderer.md) —— 为什么先做规划器再做渲染
-- [ADR 0005](docs/decisions/0005-differential-testing-on-real-mysql.md) —— 差分测试为什么跑真库而不是 H2
-- [ADR 0006](docs/decisions/0006-self-join-roles.md) —— 自关联为什么按「关系角色」分别名
-- [ADR 0007](docs/decisions/0007-permissions-at-compile-time.md) —— 权限为什么在编译期生效、默认拒绝
-- [ADR 0008](docs/decisions/0008-execute-compiled-only.md) —— /query 为什么只执行编译产物
-- [ADR 0009](docs/decisions/0009-audit-intent-not-results.md) —— 审计为什么只记意图不记数据
-- [ADR 0010](docs/decisions/0010-web-config-store.md) —— 配置存库、版本不可变、草稿不出数据
-- [ADR 0011](docs/decisions/0011-release-impact-analysis.md) —— 发布影响面 = 用历史查询回放新版本
-- [ADR 0012](docs/decisions/0012-use-slf4j-logback.md) —— 日志为什么换成 slf4j + logback
-- [ADR 0013](docs/decisions/0013-ontology-scope.md) —— 本体层这版做子类型闭包，递归推迟
-- [ADR 0029](docs/decisions/0029-recursive-derivation.md) —— 递归派生：只做层级筛选，Doris 明确拒绝
-- [ADR 0030](docs/decisions/0030-closure-table.md) —— 预先物化的层级闭包表：Doris 上的绕法，发布前探一次
-- [ADR 0031](docs/decisions/0031-evidence-pack.md) —— 数字的证据包：「凭什么对」要能核对
-- [ADR 0032](docs/decisions/0032-window-groupby-aliasing.md) —— 窗口函数与 GROUP BY 的三处对不上：裸名、名≠列名、时间粒度
-- [ADR 0014](docs/decisions/0014-ontology-in-store.md) —— 本体与模型同库存储，各自独立版本
-- [ADR 0016](docs/decisions/0016-mcp-layer.md) —— MCP：安全判定靠真编译、stdout 纪律、无数据源也能接
-- [ADR 0017](docs/decisions/0017-coverage-gate-and-ci.md) —— 覆盖率门禁按模块设，CI 必须真跑差分测试
-- [ADR 0018](docs/decisions/0018-concept-references.md) —— 概念归属发布时校验，引用计数用扫描不存表
-- [ADR 0019](docs/decisions/0019-ontology-publish-impact.md) —— 本体发布只报告影响面，不拦截
-- [ADR 0020](docs/decisions/0020-active-ontology-selection.md) —— 多个本体并存时，最近发布的那个生效
-- [ADR 0021](docs/decisions/0021-form-and-yaml-dual-mode.md) —— 表单与 YAML 双模式编辑，接受注释损失
-- [ADR 0022](docs/decisions/0022-preview-metric-defaults.md) —— 预览时指标自动填上，编译按钮不再是灰的
-- [ADR 0023](docs/decisions/0023-lineage-in-console.md) —— 血缘进配置台：指标读什么、改一列影响谁
-- [ADR 0024](docs/decisions/0024-cross-model-lineage.md) —— 跨模型血缘：三类连接，强弱分明
-- [ADR 0025](docs/decisions/0025-policy-as-data.md) —— 权限策略是数据不是代码，带试算
-- [ADR 0026](docs/decisions/0026-datasource-registry.md) —— 数据源注册，密码不落库
-- [ADR 0027](docs/decisions/0027-scale-search-try-paging.md) —— 规模化：跨模型搜索、试查、服务端分页
-- [ADR 0028](docs/decisions/0028-governance-m8.md) —— 治理：确定性健康度、只在结论变化时通知、责任人、追加式评论
+- [Apache Ossie 入门](docs/ossie-primer.html) —— 模型格式导读
+- [SOP](docs/sop.md) —— 从零到一个能查的语义模型
+- [本地开发](docs/local-dev.md) —— 真库差分测试、IAM 联调与 CI
+- [示例](examples/) —— 零售、便利店 Demo 与 TPC-DS 模型
+- [决策记录（ADR）](docs/decisions/README.md) —— 38 条设计决策的索引
 
 ## 本体层
 
@@ -348,7 +369,7 @@ nonportable_extensions:
 - **本体发布只报告影响面，不拦截**（ADR-0019）：响应里的
   `affectedModels` / `affectedFieldCount` 列出这次发布会破坏哪些已发布模型；
   有影响时还会打 WARN 日志
-- 已产生的悬空引用（模型发布后本体删了概念）在 `/admin/concepts` 的
+- 已产生的悬空引用（模型发布后本体删了概念）在 `/api/v1/concepts` 的
   `dangling` 里逐字段可查：哪个模型的哪个字段挂在哪个不存在的概念上
 - **多个本体并存时，最近发布的那个生效**（ADR-0020）。列表页标「生效中」
   / 「未生效」，详情页在未生效时告诉你去哪儿看。
@@ -367,22 +388,25 @@ nonportable_extensions:
 模型可以存在库里，用 Web 界面编辑、体检、预览、发布：
 
 ```bash
-# 配置库（模型与版本）
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
-export CAIRN_STORE_JDBC_USER=root CAIRN_STORE_JDBC_PASSWORD=...
-# 业务库（/query 执行）
+# Cairn 统一库（模型、本体、策略、数据源注册表、审计）—— spring.datasource.*
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
+export CAIRN_MASTER_KEY='<Base64 32 字节>'   # 加密数据源密码
+# 业务库（/query 执行）—— 等价于 application.yml 的 cairn.jdbc.*
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/mydb'
 export CAIRN_JDBC_DIALECT=mysql
 
 # 前端产物用内容哈希命名（index-abc123.js）。不清空就再拷贝，
 # 旧文件会一起留在 resources 里、被打进 jar —— 每次构建多一份。
 cd cairn-console && npm run build
-rm -rf ../cairn-runtime/src/main/resources/console
-mkdir -p ../cairn-runtime/src/main/resources/console
-cp -r dist/* ../cairn-runtime/src/main/resources/console/
+rm -rf ../cairn-app-web/src/main/resources/console
+mkdir -p ../cairn-app-web/src/main/resources/console
+cp -r dist/* ../cairn-app-web/src/main/resources/console/
 
-./bin/cairn serve --store --port 8080 --console-port 8081
-# 配置台 http://127.0.0.1:8081/console/models
+# 按 JDBC URL 推断方言；MySQL / PostgreSQL / Doris 都支持
+./bin/cairn serve --port 8080
+# 配置台 http://127.0.0.1:8080/console/models
+# 查询端点同端口：POST http://127.0.0.1:8080/query
 ```
 
 **关键约束**：编辑产生新版本，**发布后查询才会用它**。草稿不能查询，
@@ -398,10 +422,10 @@ cp -r dist/* ../cairn-runtime/src/main/resources/console/
 
 ```bash
 # 跑一轮体检（cron 里定时调它，把 notifications 转到你的通知渠道）
-curl -s -X POST http://127.0.0.1:8081/admin/health/run
+curl -s -X POST http://127.0.0.1:8080/api/v1/health/run
 
 # 当前健康度
-curl -s http://127.0.0.1:8081/admin/health
+curl -s http://127.0.0.1:8080/api/v1/health
 ```
 顶栏的 **⌘K / Ctrl+K** 跨模型搜指标、表、字段。
 
@@ -413,7 +437,8 @@ curl -s http://127.0.0.1:8081/admin/health
 | 试查 | 这么配能查出来吗、这个身份能看到什么 |
 | 权限策略 | 谁能查什么。默认拒绝，保存即生效，带**试算** |
 | 审计 | 谁在什么时候查了什么、结果如何 |
-| 数据源 | 连哪里。**密码不落库**，只从环境变量读 |
+| 治理 | 健康度、体检通知、指标责任人、协作评论 |
+| 数据源 | 连哪里、连接池参数、密码（主密钥加密后落库） |
 
 从零走一遍完整流程（建模型 → 体检 → 预览 → 发布 → 本体 → 概念归属 → 查询），
 见 [docs/sop.md](docs/sop.md)。
@@ -455,14 +480,10 @@ rules:
 数据源可以从环境变量搬到配置库（`/console/datasources`）。每个数据源可以有
 **自己的方言**，一个部署里同时连 MySQL 与 PG 时用得上。
 
-**密码不存库。** 约定是 `CAIRN_DS_<名字大写，非字母数字换下划线>_PASSWORD`：
-
-```bash
-export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
-```
-
-理由：配置库是普通 MySQL 库，明文存业务库密码等于把「能读配置库」
-提权成「能读所有业务库」。
+**密码在配置台填写，由服务端用主密钥（`CAIRN_MASTER_KEY`）AES-256-GCM 加密后落库**
+（`cairn_datasource.password_enc`）；接口与页面永不回显明文或密文，只返回是否已设置。
+每个数据源的连接池参数（最大连接数、最小空闲、超时等）也在登记/编辑时一起配置。
+旧的 `CAIRN_DS_<NAME>_PASSWORD` 环境变量已移除。
 
 名字必须与模型里 `source` 的**前缀**一致（`source: cairn_retail.orders`
 的前缀是 `cairn_retail`，不是模型名）。对不上时查询报 `datasource_missing`，
@@ -473,17 +494,70 @@ export CAIRN_DS_CAIRN_RETAIL_PASSWORD=...
 `/console/audit` 回答「谁在什么时候查了什么」。只记意图与事实，
 不记返回数据；筛选条件的**字段名**会记，**值不记**。
 
-没接审计库时页面会明确说「查不到」，而不是显示一个空列表 ——
+审计表不可用时页面会明确说「查不到」，而不是显示一个空列表 ——
 后者在合规场景下会得出「这段时间没人查过」这种错误结论。
+
+旧版独立审计库里的 `cairn_audit` 数据：给服务端配置
+`CAIRN_LEGACY_AUDIT_JDBC_URL`（及可选 `_USER` / `_PASSWORD`）启动时会按 `trace_id`
+幂等迁移；也可用 `scripts/migrate-legacy-audit.sql` 手工迁移。确认迁完后移除这些变量。
+
+### 接入 IAM（iam-platform，可选）
+
+默认 `cairn.iam.enabled=false`：行为与旧版一致 —— `X-Cairn-*` 身份头、配置台无登录，
+**必须部署在内网/反向代理认证之后**。开启后：
+
+- **浏览器**：`/console/**` 未登录跳 `/bff/login` → IAM 登录（授权码 + PKCE）→
+  回调 `/bff/callback`，令牌只留服务端，浏览器只有 `CAIRN_SESSION` 会话 Cookie
+  （存 Redis）；顶栏显示 IAM 显示名/角色，退出会清本地会话（同主机反代时同时注销 IAM SSO）。
+- **脚本/服务**：`Authorization: Bearer <IAM opaque token>` 经 `IAM /iam/principal` 内省；
+  `X-Cairn-*` 头与试查请求体里的 `user/roles/attrs` 被**完全忽略**。
+- **权限**：8 个页面码与 9 个操作码（`cairn.page.*` / `cairn.action.*`）启动时上报 IAM，
+  审核后分配给角色；`super_admin` 角色与 `PERM_cairn.*` 通配自动放行。
+  接口用 `@PreAuthorize("@perm.has(...)")` 做 fail-closed 校验，控制台按权限显隐导航与按钮。
+- **数据范围**：`org_code_paths` 等组织属性进入 `Principal.attrs`，策略可用
+  `operator: STARTS_WITH, value: $attr.org_code_paths`；可选 `cairn.iam.data-sources`
+  把模型数据集映射到 IAM DATA 维度（IAM 返回 403/异常时拒绝查询，不退化成不过滤）。
+- **失败绝不降级为放行**：无令牌 401、无权限 403、IAM 不可用 503 `iam_unavailable`。
+
+前置：`iam-client` 不在 Maven 中央仓库，首次构建先从上游仓库安装（CI 已自动执行）：
+
+```bash
+git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
+cd /tmp/iam-platform && mvn -B -q -DskipTests install -pl iam-client -am
+```
+
+在 IAM 管理台登记两个客户端后，用环境变量启动（**密钥不要写进仓库或命令行历史**）：
+
+| 环境变量 | 说明 |
+|---|---|
+| `CAIRN_IAM_ENABLED` | `true` 开启；默认 `false` |
+| `IAM_BASE_URL` | IAM 地址，默认 `http://127.0.0.1:9000` |
+| `IAM_BFF_ID` / `IAM_BFF_SECRET` | 网页应用（`cairn-app`，WEB_APP，PKCE）的 clientId / secret |
+| `IAM_BFF_REDIRECT_URI` | 默认 `http://127.0.0.1:18090/bff/callback`（需与 IAM 登记一致） |
+| `IAM_RESOURCE_ID` / `IAM_RESOURCE_SECRET` | 服务客户端（`cairn-resource-server`，SERVICE，scopes `iam.permission.report`、`iam.principal`、`iam.data.scope`） |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | 会话与内省缓存；无 Redis 可临时 `CAIRN_IAM_SESSION_STORE=memory` |
+
+```bash
+CAIRN_IAM_ENABLED=true IAM_BASE_URL=http://127.0.0.1:9000 \
+IAM_BFF_ID=cairn-app IAM_BFF_SECRET=... IAM_RESOURCE_ID=cairn-resource-server IAM_RESOURCE_SECRET=... \
+bin/cairn serve --port 18090
+```
+
+完整的本地联调步骤（Redis + IAM 9000 + 登记 + 启动 + 浏览器登录 + Bearer 验收）见
+[ADR-0038](docs/decisions/0038-iam-integration.md) 与 [docs/local-dev.md](docs/local-dev.md)。
+仓库根目录的 [`.env.example`](.env.example) 只列变量名与占位符，可复制到被 gitignore 的
+`.env` 后填入真实值。MCP（stdio）不经过 IAM，见 ADR-0038「MCP」一节。
 
 ### Docker
 
 ```bash
 docker compose up -d
-# 配置台 http://localhost:8081/console/
+# 配置台 http://localhost:8080/console/
 ```
 
-compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开）加一个 Cairn。
+compose 起一个 MySQL（Cairn 统一库 `cairn` + 零售演示库 `cairn_retail`）加一个 Cairn。
+compose 里 IAM 默认关闭（配置台无登录，仅限本地）；要接 IAM 时按上文「接入 IAM」注入环境变量
+（容器内需能访问 `IAM_BASE_URL` 与 Redis，并把 `IAM_BFF_REDIRECT_URI` 改成浏览器实际访问的地址）。
 首次启动**什么都不能查** —— 没有已发布模型，也没有权限策略。去配置台
 发布一个模型、配一条策略，然后才查得到。
 
@@ -492,12 +566,10 @@ compose 起一个 MySQL（配置库 / 审计库 / 零售演示库三个库分开
 MCP server 走 stdio，Claude Desktop / Claude Code 可直接接：
 
 ```bash
-# 从文件加载模型
-./bin/cairn mcp --model examples/minimal.yaml --open
-
-# 或与配置台同一份（从配置库取「default」当前发布的版本）
-export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
-./bin/cairn mcp --store --open
+# 与配置台同一份（从 Cairn 统一库取「default」当前发布的版本）
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
+./bin/cairn mcp --open
 ```
 
 客户端配置（Claude Desktop 的 `claude_desktop_config.json`）：
@@ -507,8 +579,11 @@ export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
   "mcpServers": {
     "cairn": {
       "command": "/path/to/cairn/bin/cairn",
-      "args": ["mcp", "--model", "/path/to/model.yaml", "--open"],
+      "args": ["mcp", "--open"],
       "env": {
+        "SPRING_DATASOURCE_URL": "jdbc:mysql://127.0.0.1:3306/cairn",
+        "SPRING_DATASOURCE_USERNAME": "root",
+        "SPRING_DATASOURCE_PASSWORD": "...",
         "CAIRN_JDBC_URL": "jdbc:mysql://127.0.0.1:3306/mydb",
         "CAIRN_JDBC_USER": "root",
         "CAIRN_JDBC_PASSWORD": "..."
@@ -518,15 +593,18 @@ export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
 }
 ```
 
-五个工具：
+八个工具：
 
 | 工具 | 作用 | 与「只有 REST」的差异 |
 |---|---|---|
 | `list_metrics` | 列出指标 | 带所属表、可加性、是否无权限 |
 | `describe_metric` | 单个指标的完整说明 | 同时给出安全/不安全的维度与原因 |
 | `get_dimensions` | 某指标能安全组合的维度 | **只返回能编译通过的** —— 把不确定性挡在 agent 决策之前 |
-| `query_metrics` | 执行 | 拒绝时返回可重试的替代方案 |
+| `query_metrics` | 执行 | 拒绝时返回可重试的替代方案，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么拒绝 | Cairn 独有 |
+| `lineage` | 指标从哪里来 | 读哪些物理表、语义 dataset、字段 |
+| `field_impact` | 改一个字段会影响谁 | 受影响指标 + 字段用在哪些关系 |
+| `join_paths` | 两张表之间有哪些 join 路径 | 每条路径是否放大行数与安全证明 |
 
 `get_dimensions` 的「安全」是**逐个维度真编译一次**得出的，
 不是另写一套判定 —— 两条规则迟早会分歧，而分歧的表现是
@@ -540,4 +618,7 @@ export CAIRN_STORE_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_store'
 
 ## 许可
 
-Apache License 2.0
+本项目采用 [Apache License 2.0](LICENSE) 许可。你可以自由使用、修改和分发，
+包括商业用途；分发时请保留版权与许可声明，并参见 [NOTICE](NOTICE) 中的第三方归属说明。
+
+提交 Pull Request 即表示你同意以 Apache License 2.0 许可贡献你的代码（inbound = outbound）。

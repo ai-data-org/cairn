@@ -65,6 +65,6 @@ for i in $(seq 1 60); do
 done
 
 echo "BE 未在 3 分钟内就绪。排查：" >&2
-echo "  rtk proxy docker logs doris-be | tail -40" >&2
+echo "  docker logs doris-be | tail -40" >&2
 echo "常见原因：vm.max_map_count 未生效、swap 未关、nofile 不足 —— 见脚本头部说明。" >&2
 exit 1

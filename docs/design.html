@@ -4,11 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Cairn 语义层设计">
-<meta name="author" content="liusongbo">
 <meta name="keywords" content="Cairn, 语义层, 设计">
-<meta name="claude:viewport-fit-sides" content="cover">
 <title>Cairn 语义层设计</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,300..600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
 <style>
 /* ───────────────────────────────────────────────
@@ -648,7 +645,7 @@ a { color: var(--rope); text-underline-offset: 0.2em; }
 
       <h3>一、每条关系必须声明基数</h3>
       <p>
-        你现有项目里表关联只记 <em class="term">LEFT JOIN</em> / <em class="term">INNER JOIN</em>,
+        很多现有实现里，表关联只记 <em class="term">LEFT JOIN</em> / <em class="term">INNER JOIN</em>,
         <strong>不记一对多还是多对一</strong>。BFS 找最短路径把表接起来就聚合 —— 这正是 fan trap 的成因。
       </p>
       <p>
@@ -688,12 +685,12 @@ to_columns:   [id]
           <p>研发部 extends 技术体系。按「技术体系」筛选时,闭包自动包含研发部,在编译期算好。</p>
         </div>
         <div class="card">
-          <h3>约束前移</h3>
-          <p>requires: Amount &gt; 0 在生成 SQL 时就变成 WHERE。不合法数据根本不出库。</p>
+          <h3>约束只读暴露</h3>
+          <p>requires 只读出来交给调用方,不隐式拼进 WHERE —— 避免静默过滤改变数字口径。</p>
         </div>
         <div class="card">
-          <h3>归因路径</h3>
-          <p>递归的 ancestor_of 直接回答「张三属于哪些上层组织」,编译成 WITH RECURSIVE。</p>
+          <h3>层级筛选</h3>
+          <p>IN_SUBTREE / IN_ANCESTORS 展开为递归 CTE;不支持递归的库用闭包表,或编译期明确拒绝。</p>
         </div>
       </div>
     </section>
@@ -754,9 +751,9 @@ List&lt;Alternative&gt; alternatives) {}
               <td>给出重复倍数 + 分开查的方案</td>
             </tr>
             <tr>
-              <td><code>CHASM_TRAP</code></td>
-              <td>两事实表无共享粒度</td>
-              <td>分开查,或配置汇总表</td>
+              <td><code>FORBIDDEN</code> / <code>MASKED_*</code></td>
+              <td>策略不允许或列被脱敏</td>
+              <td>指出被拒对象与可申请的范围</td>
             </tr>
             <tr>
               <td><code>MISSING_CARDINALITY</code></td>
@@ -812,15 +809,15 @@ List&lt;Alternative&gt; alternatives) {}
         </div>
         <div class="card">
           <h3>③ Ossie 兼容</h3>
-          <p>CI 里跑 Ossie 官方 compliance 夹具。通过说明实现没跑偏。</p>
+          <p>用 Ossie 官方最小模型、TPC-DS 示例与本体样例校验加载和编译,守住规范边界。</p>
         </div>
       </div>
     </section>
 
     <section>
-      <h2><span class="num">07</span>分阶段实施</h2>
+      <h2><span class="num">07</span>里程碑</h2>
       <p>
-        M0–M3 是「值得发布」的最小集合。<strong>没有它,后面的都是空中楼阁。</strong>
+        M0–M10 全部完成：从编译内核到配置台、治理、层级筛选与查询证据包。
       </p>
 
       <div class="milestones">
@@ -846,15 +843,15 @@ List&lt;Alternative&gt; alternatives) {}
         </div>
         <div class="milestone">
           <span class="tag">M5</span>
-          <div><b>MCP server</b><span>Claude 能通过 MCP 问答</span></div>
+          <div><b>MCP server</b><span>8 个工具,get_dimensions 只返回安全维度</span></div>
         </div>
         <div class="milestone">
-          <span class="tag">M6</span>
-          <div><b>本体:子类型闭包 + 约束前移</b><span>维度继承场景正确</span></div>
+          <span class="tag">M6–M8</span>
+          <div><b>配置台与治理</b><span>策略/审计/数据源/搜索/试查/健康度/责任人/评论</span></div>
         </div>
         <div class="milestone">
-          <span class="tag">M7</span>
-          <div><b>本体:递归派生关系</b><span>有深度限制的递归查询</span></div>
+          <span class="tag">M9–M10</span>
+          <div><b>层级与证据</b><span>递归 CTE / 闭包表;每次成功查询带证据包</span></div>
         </div>
       </div>
     </section>
@@ -867,7 +864,7 @@ List&lt;Alternative&gt; alternatives) {}
         <div class="risk">
           <p><strong>Ossie 还是 draft</strong>,0.3.0.dev0,schema 会变</p>
           <span class="lvl hi">高</span>
-          <p class="fix">只在 stable 字段上建依赖;CI 跑 compliance 夹具跟演进</p>
+          <p class="fix">只在 stable 字段上建依赖;用官方示例与测试守住兼容边界</p>
         </div>
         <div class="risk">
           <p><strong>Java 侧没有官方 SDK</strong>,Ossie SDK 是 Python</p>
@@ -880,9 +877,9 @@ List&lt;Alternative&gt; alternatives) {}
           <p class="fix">拒绝带替代方案;get_dimensions 提前过滤坏组合</p>
         </div>
         <div class="risk">
-          <p><strong>本体递归表达力有限</strong></p>
+          <p><strong>本体表达力有限</strong></p>
           <span class="lvl mid">中</span>
-          <p class="fix">第一版限制深度与无环,明确说不支持什么</p>
+          <p class="fix">只做子类型闭包与层级筛选,明确说不支持什么</p>
         </div>
         <div class="risk">
           <p><strong>开源自立项目需要社区</strong></p>
@@ -895,8 +892,10 @@ List&lt;Alternative&gt; alternatives) {}
     <section>
       <h2><span class="num">09</span>目前状态</h2>
       <p>
-        项目建在 <em class="term">~/selfProjects/cairn</em>,四模块 Maven 骨架,
-        <strong>核心类型已可编译,14 个测试全绿</strong>:
+        五个 Maven 模块(<code>cairn-common-spec</code> / <code>cairn-common-exec</code> /
+        <code>cairn-common-ontology</code> / <code>cairn-app-web</code> /
+        <code>cairn-app-mcp</code>)加 Vue 3 配置台 <code>cairn-console</code>,
+        单一 Spring Boot 应用同时承载查询端点与配置台:
       </p>
       <div class="table-scroll">
         <table>
@@ -905,15 +904,15 @@ List&lt;Alternative&gt; alternatives) {}
             <tr><td><code>Cardinality</code></td><td>基数枚举,含 <code>UNKNOWN</code> 一律视为危险</td></tr>
             <tr><td><code>PathCardinality</code></td><td>路径基数累积与判定,fan trap 的全部数学</td></tr>
             <tr><td><code>CompileResult</code></td><td>sealed:Compiled / Rejected,拒绝带替代方案</td></tr>
-            <tr><td><code>RejectionReason</code></td><td>10 种原因,每种带可行动的建议模板</td></tr>
             <tr><td><code>SemanticModel</code></td><td>构造即校验,不存在「半残模型」</td></tr>
-            <tr><td><code>JoinGraph</code></td><td>双向往图,枚举所有简单路径</td></tr>
+            <tr><td><code>QueryService</code></td><td>编译期权限、审计、证据包与多方言执行</td></tr>
+            <tr><td><code>Console</code></td><td>模型/本体/血缘/试查/权限策略/审计/治理/数据源</td></tr>
           </tbody>
         </table>
       </div>
       <p>
-        下一步是 M0:把 Ossie 文档真正装进来。之后 M1 单事实编译,
-        M2 才轮到把基数判定接进真实规划器 —— <strong>那里才是这个项目真正的价值所在</strong>。
+        配置台、策略、治理与 IoC 认证均已可用;示例与本地运行方式见
+        <a href="../README.md">README</a>。
       </p>
     </section>
 
@@ -923,7 +922,7 @@ List&lt;Alternative&gt; alternatives) {}
     <span>Cairn</span><span class="sep">·</span>
     <span>Apache 2.0</span><span class="sep">·</span>
     <span>Java 21</span><span class="sep">·</span>
-    <span>设计草案 2026-12</span>
+    <span>Apache 2.0 · 2026</span>
   </footer>
 
 </div>

@@ -1,0 +1,114 @@
+# Cairn 运行时配置。
+#
+# 优先级（高 → 低）：
+#   1. 命令行参数（--server.port=...）
+#   2. 环境变量（Spring Boot 宽松绑定，见下方注释里的等价环境变量）
+#   3. 外部 application.yml（./config/、./）
+#   4. 本文件（classpath:/application.yml）
+#
+# Cairn 自有库（模型、本体、策略、数据源注册表、审计）统一用
+# spring.datasource.* 配置，由 Spring Boot 的 DataSource 自动配置（Hikari）管理。
+# 数据源密码用主密钥 AES-256-GCM 加密后存在库里：
+#   CAIRN_MASTER_KEY       Base64 编码的 32 字节主密钥
+#   CAIRN_MASTER_KEY_FILE  或：指向包含同样内容的文件
+
+spring:
+  application:
+    name: cairn
+  main:
+    banner-mode: off
+  # ── Redis（IAM 会话 + 令牌内省缓存；仅 cairn.iam.enabled=true 时使用）──
+  # 等价环境变量：REDIS_HOST / REDIS_PORT / REDIS_PASSWORD
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+  datasource:
+    # 等价环境变量：SPRING_DATASOURCE_URL / USERNAME / PASSWORD
+    url: jdbc:mysql://127.0.0.1:3306/cairn?allowPublicKeyRetrieval=true&useSSL=false
+    username: root
+    password: ""
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # Cairn 库连接池
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 10000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+server:
+  port: 8080
+
+cairn:
+  # ── 业务库（/query 执行用，单通配数据源兜底）──
+  # 等价环境变量：CAIRN_JDBC_URL / CAIRN_JDBC_USER / CAIRN_JDBC_PASSWORD / CAIRN_JDBC_DIALECT
+  jdbc:
+    url: ""
+    user: ""
+    password: ""
+    # 留空则按 JDBC URL 推断（mysql / postgresql / doris）；推断不出来时启动报错
+    dialect: ""
+
+  # ── 业务库连接池默认值（数据源注册表里未单独配置的字段用它）──
+  # 等价环境变量：CAIRN_POOL_SIZE / CAIRN_POOL_MIN_IDLE / CAIRN_POOL_CONNECTION_TIMEOUT_MS 等
+  pool:
+    size: 10
+    min-idle: 2
+    connection-timeout-ms: 10000
+    idle-timeout-ms: 600000
+    max-lifetime-ms: 1800000
+
+  # ── 审计 ──
+  # 等价环境变量：CAIRN_AUDIT_SENSITIVE_FIELDS
+  audit:
+    # 逗号分隔；这些字段的筛选值在审计里脱敏
+    sensitive-fields: ""
+
+  # ── 本体文件（库里没有已发布本体时使用；见 ADR-0014）──
+  # 等价环境变量：CAIRN_ONTOLOGY_FILE
+  ontology:
+    file: ""
+
+  # ── 数据源密码加密主密钥（AES-256-GCM）──
+  # 等价环境变量：CAIRN_MASTER_KEY / CAIRN_MASTER_KEY_FILE
+  secret:
+    master-key: ""
+    master-key-file: ""
+
+  # ── iam-platform 用户/组织/角色/账号体系（ADR-0038）──
+  # 默认关闭：保持 X-Cairn-* 头模式（需部署在可信网关/内网之后）。
+  # 开启后所有查询/配置台接口要求认证（Bearer 或浏览器会话），伪造头被忽略。
+  iam:
+    enabled: ${CAIRN_IAM_ENABLED:false}
+    base-url: ${IAM_BASE_URL:http://127.0.0.1:9000}
+    app-code: ${CAIRN_IAM_APP_CODE:cairn}
+    # 服务客户端（client_credentials）：权限上报/目录/数据范围。密钥只从环境变量注入
+    service-client-id: ${IAM_RESOURCE_ID:}
+    service-client-secret: ${IAM_RESOURCE_SECRET:}
+    # 浏览器 BFF 客户端（authorization_code + PKCE）
+    web-client-id: ${IAM_BFF_ID:cairn-app}
+    web-client-secret: ${IAM_BFF_SECRET:}
+    redirect-uri: ${IAM_BFF_REDIRECT_URI:http://127.0.0.1:18090/bff/callback}
+    introspect-cache-seconds: ${CAIRN_IAM_INTROSPECT_CACHE_SECONDS:30}
+    # redis（默认，需要 Redis 6379）或 memory（测试/单机无 Redis）
+    session-store: ${CAIRN_IAM_SESSION_STORE:redis}
+    # IAM DATA 权限维度桥接（阶段 4，默认关闭）：模型数据集名 → IAM 维度码。
+    # 例：orders: order.data.orgScope（需服务客户端有 iam.data.scope scope）。
+    # 配置后查询会向 IAM 问当前用户在该维度下的组织范围；IAM 403/异常一律拒绝查询（fail-closed）。
+    # 数据集里的字段与 IAM 返回的 field 按名称/表达式匹配（如 org_code_path）。
+    # YAML 写法：
+    #   data-sources:
+    #     orders: order.data.orgScope
+    # 环境变量写法注意：Spring 把下划线换成点，所以键名要去掉 data-sources 里的连字符——
+    # 变量名是 CAIRN_IAM_DATASOURCES_ORDERS（不是 CAIRN_IAM_DATA_SOURCES_ORDERS），
+    # 后者会被绑定成 cairn.iam.data.sources.orders 而静默不生效。
+
+# MyBatis-Plus：Mapper 注解在 com.liusongbo.cairn.web.mapper，SQL 由 BaseMapper/包装器生成
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false

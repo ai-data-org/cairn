@@ -3,7 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="claude:viewport-fit-sides" content="cover">
 <title>Ossie 语义层入门</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -517,7 +516,7 @@ path-list { display: block; }
         <p>
           这个边界很重要。所以当你听说「我们用 Ossie 做语义层」时，
           准确的意思是「我们用 Ossie 作为模型格式」——执行引擎是另一件事，
-          可能是一个查询引擎、一个 BI 工具，或者像本机项目那样自己实现。
+          可能是一个查询引擎、一个 BI 工具，或者像 Cairn 那样自己实现。
         </p>
       </div>
 
@@ -670,7 +669,7 @@ path-list { display: block; }
           这正是第 02 节那个陷阱。
         </p>
         <p>
-          本机这个项目（Cairn）在这点上刻意偏离规范：<strong>不写基数就拒绝编译</strong>，
+          Cairn 在这点上刻意偏离规范：<strong>不写基数就拒绝编译</strong>，
           而不是替你猜。读规范时要分清「规范允许什么」和「某个实现选择怎么做」。
         </p>
       </div>
@@ -763,7 +762,7 @@ python validation/validate.py your_model.yaml</code></pre>
             <h4>第 3 天：让它真的出数</h4>
             <p>
               最省事的路是 DuckDB——不需要装数据库，官方教程 AKKO 那篇就是从
-              TPC-H 生成数据到算出指标的完整链路。或者用你本机已有的 MySQL，
+              TPC-H 生成数据到算出指标的完整链路。或者用你已有的 MySQL，
               直接接 Cairn 的配置台。
             </p>
             <p>
@@ -786,8 +785,8 @@ python validation/validate.py your_model.yaml</code></pre>
     </section>
 
     <section id="cairn">
-      <h2><span class="idx">08 — 对照</span>和本机 Cairn 的关系</h2>
-      <p class="sub">你项目里的 Cairn 是 Ossie 的一个<em>实现</em>，不是规范本身。有几处刻意的偏离，读文档时别混。</p>
+      <h2><span class="idx">08 — 对照</span>和 Cairn 的关系</h2>
+      <p class="sub">Cairn 是 Ossie 的一个<em>实现</em>，不是规范本身。有几处刻意的偏离，读文档时别混。</p>
 
       <div class="table-scroll">
         <table>
@@ -822,7 +821,7 @@ python validation/validate.py your_model.yaml</code></pre>
       <p style="margin-top:1rem;">
         这些偏离都写在 <code>docs/decisions/</code> 的 ADR 里，每条都给了理由和被否决的替代方案。
         想理解「为什么 Cairn 要比规范更严格」，从
-        <a href="https://github.com/liusongboyy/cairn">ADR-0003 基数作为前置条件</a> 读起。
+        <a href="decisions/0003-cardinality-as-precondition.md">ADR-0003 基数作为前置条件</a> 读起。
       </p>
     </section>
 

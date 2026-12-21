@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MCP 模块的日志配置。**与 cairn-app-web 的配置有两处关键不同**：
+
+  1. 所有日志写 stderr，不写 stdout。
+     stdio 传输下 stdout 是 JSON-RPC 协议通道。一行日志混进去，
+     客户端就报 parse error 并断开连接 —— 而错误信息只显示「解析失败」。
+     这个坑很隐蔽：本地手动跑看起来正常（人眼看得到日志），
+     从客户端跑就整个失效。
+
+  2. 关掉 logback 自己的状态日志（debug="false" / 不设 scan）。
+     logback 默认会在**初始化时往 stdout 打一堆 `|-INFO in ch.qos...`**，
+     这发生在任何应用代码运行之前 —— 即使 appender 指向 stderr 也拦不住它。
+     那些行同样会污染协议通道。
+
+  另外把 SDK 的日志压到 WARN：它每条消息都会 DEBUG 打一次
+  「Received JSON message: ...」，量大且会重复整段查询。
+-->
+<configuration debug="false" scan="false">
+
+  <!--
+    logback 自身的状态输出必须关掉。
+    它是 System.out 直写，不经过 appender，配置文件里没有别的开关能拦住。
+    statusListener 指向 stderr 也可，但最稳的是完全静默。
+  -->
+  <statusListener class="ch.qos.logback.core.status.NopStatusListener"/>
+
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%logger{20}] %msg%n</pattern>
+      <charset>UTF-8</charset>
+    </encoder>
+  </appender>
+
+  <property name="LOG_LEVEL" value="${CAIRN_LOG_LEVEL:-${env:CAIRN_LOG_LEVEL:-INFO}}"/>
+
+  <logger name="com.liusongbo.cairn" level="${LOG_LEVEL}"/>
+  <logger name="io.modelcontextprotocol" level="WARN"/>
+  <logger name="com.zaxxer.hikari" level="WARN"/>
+  <logger name="com.mysql" level="WARN"/>
+  <logger name="org.postgresql" level="WARN"/>
+
+  <root level="INFO">
+    <appender-ref ref="STDERR"/>
+  </root>
+</configuration>

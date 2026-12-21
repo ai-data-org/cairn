@@ -6,26 +6,30 @@
 //   javac -cp "<spec cp>" -d /tmp/cstore examples/c-store/VerifyModel.java
 //   java  -cp "<spec cp>:/tmp/cstore" VerifyModel examples/c-store/04-model.yaml
 //
-// 检查的六件事：
-//   1. 基础汇总能编译、能执行，数字与直写 SQL 一致
-//   2. 层级筛选：筛「上海大区」自动含其下的门店
-//   3. 品类层级同理
-//   4. 客单价按门店分组 = 单量口径
-//   5. 不可加指标按品类分组会被拒绝（不是给出错数字）
-//   6. 库存跨天求和的危险能被说清楚
+// 检查的十组事项：
+//   ①  基础汇总能编译、能执行，数字与直写 SQL 一致
+//   ②  组织层级筛选：筛「上海大区」自动含其下的门店
+//   ③  品类层级筛选
+//   ④  客单价按门店分组 = 单量口径
+//   ⑤  不可加指标按品类分组的证据包提示与跨组相加量化
+//   ⑥  单日库存快照
+//   ⑦  成本口径 = 标准成本
+//   ⑧  退款记负数行，净销售额自动对冲
+//   ⑨  营业日 = DATE(line_time)
+//   ⑩  鲜食判定 = 品类树 ∪ 保质期
 // ============================================================================
 
-import com.cairn.spec.Cairn;
-import com.cairn.spec.ir.Filter;
-import com.cairn.spec.ir.MetricQuery;
-import com.cairn.spec.ir.TimeGrain;
-import com.cairn.spec.model.SemanticModel;
-import com.cairn.spec.ossie.OssieLoader;
-import com.cairn.spec.plan.CompileResult;
-import com.cairn.spec.emit.SqlDialect;
-import com.cairn.spec.auth.AccessPolicy;
-import com.cairn.spec.auth.Policies;
-import com.cairn.spec.auth.Principal;
+import com.liusongbo.cairn.spec.Cairn;
+import com.liusongbo.cairn.spec.ir.Filter;
+import com.liusongbo.cairn.spec.ir.MetricQuery;
+import com.liusongbo.cairn.spec.ir.TimeGrain;
+import com.liusongbo.cairn.spec.model.SemanticModel;
+import com.liusongbo.cairn.spec.ossie.OssieLoader;
+import com.liusongbo.cairn.spec.plan.CompileResult;
+import com.liusongbo.cairn.spec.emit.SqlDialect;
+import com.liusongbo.cairn.spec.auth.AccessPolicy;
+import com.liusongbo.cairn.spec.auth.Policies;
+import com.liusongbo.cairn.spec.auth.Principal;
 
 import java.nio.file.Path;
 import java.sql.Connection;

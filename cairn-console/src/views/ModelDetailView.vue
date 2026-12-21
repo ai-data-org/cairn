@@ -10,6 +10,8 @@ import {
   type PreviewResult,
 } from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
+import { can, currentIdentity, isAuthenticated, isIamEnabled } from '../composables/useSession'
+import { P } from '../permissions'
 
 /**
  * 模型详情：版本列表 + 编辑器 + 体检 + 预览 + 发布。
@@ -28,6 +30,9 @@ import { ApiError, errorMessage } from '../api/http'
  * 这里只把当前概念只读显示出来。
  */
 const props = defineProps<{ name: string }>()
+
+/** 编辑模型（新草稿 / 保存 / 发布 / 概念归属）。没有权限时页面只读。 */
+const canEdit = computed(() => can(P.ACTION_MODEL_EDIT))
 
 const versions = ref<Omit<ModelVersion, 'doc'>[]>([])
 const current = ref<ModelVersion | null>(null)
@@ -187,9 +192,11 @@ const fieldConcepts = computed<FieldConcept[]>(() => {
       fldIndent = indent
       continue
     }
-    const c = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(line)
+    // 兼容流式写法 `data: {concept: 华东大区}` 与块式 `concept: X`；
+    // 概念名可能含中文，不能只认 [A-Za-z_]。
+    const c = /concept:\s*([^\s,}]+)/.exec(line)
     if (c && fld) {
-      pendingConcept = c[1]
+      pendingConcept = c[1].replace(/^["']|["']$/g, '')
     }
   }
   flush()
@@ -198,10 +205,10 @@ const fieldConcepts = computed<FieldConcept[]>(() => {
 
 const declaredConcepts = computed(() => {
   const out = new Set<string>()
-  const re = /concept:\s*([A-Za-z_][A-Za-z0-9_]*)/
+  const re = /concept:\s*([^\s,}]+)/
   for (const line of doc.value.split('\n')) {
     const m = re.exec(line)
-    if (m) out.add(m[1])
+    if (m) out.add(m[1].replace(/^["']|["']$/g, ''))
   }
   return [...out].sort()
 })
@@ -261,9 +268,22 @@ async function loadConcepts(): Promise<void> {
   }
 }
 
-/** 「我是谁」—— 现在没有登录，用一个可编辑的标识。审计与版本记录要它。 */
-const actor = ref(localStorage.getItem('cairn.actor') || 'anonymous')
+/**
+ * 「我是谁」—— IAM 登录时以登录用户名为准（服务端同样强制），
+ * 只有旧的未登录模式才用本地可编辑标识。审计与版本记录要它。
+ */
+const actor = ref(
+  localStorage.getItem('cairn.actor')
+    || currentIdentity.value?.username
+    || 'anonymous',
+)
 watch(actor, (v) => localStorage.setItem('cairn.actor', v))
+/** IAM 已认证时操作人不可自填，只显示登录身份。 */
+const iamActor = computed(() =>
+  isIamEnabled.value && isAuthenticated.value
+    ? (currentIdentity.value?.username ?? actor.value)
+    : null,
+)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -486,7 +506,7 @@ async function save(): Promise<void> {
   saveError.value = ''
   saveOk.value = ''
   try {
-    const updated = await api.updateDraft(current.value.id, doc.value, current.value.rev, actor.value)
+    const updated = await api.updateDraft(current.value.id, doc.value, current.value.rev, iamActor.value || actor.value)
     // 用服务端返回的版本替换 —— rev 变了，下次保存要用新的
     current.value = updated
     doc.value = updated.doc
@@ -556,7 +576,7 @@ async function newDraft(): Promise<void> {
     // 新建的草稿要**立刻打开** —— 用户点「新草稿」是为了马上开始编辑它，
     // 而 load() 的默认行为是打开已发布版本。不显式切过去，用户会看到
     // 左边多了一个「草稿」、右边还是旧内容，以为没建成。
-    const created = await api.createDraft(props.name, initialModelDoc(), actor.value)
+    const created = await api.createDraft(props.name, initialModelDoc(), iamActor.value || actor.value)
     await load()
     await open(created.id)
   } catch (e: unknown) {
@@ -623,7 +643,7 @@ async function doPublish(): Promise<void> {
   publishError.value = ''
   publishMissingTables.value = []
   try {
-    const r = await api.publish(current.value.id, actor.value, publishNote.value)
+    const r = await api.publish(current.value.id, iamActor.value || actor.value, publishNote.value)
     showPublish.value = false
     publishNote.value = ''
     await load()
@@ -712,7 +732,8 @@ watch(() => current.value?.id, () => {
         </RouterLink>
         <label class="actor field">
           <span class="label">操作人</span>
-          <input v-model="actor" class="input" aria-label="操作人" />
+          <input v-if="!iamActor" v-model="actor" class="input" aria-label="操作人" />
+          <span v-else class="identity-chip mono" aria-label="操作人">{{ iamActor }}</span>
         </label>
       </div>
     </header>
@@ -725,7 +746,7 @@ watch(() => current.value?.id, () => {
       <aside class="versions" aria-label="版本列表">
         <div class="versions-head">
           <span class="label">版本</span>
-          <button class="btn btn-quiet btn-sm" type="button" @click="newDraft">
+          <button v-if="canEdit" class="btn btn-quiet btn-sm" type="button" @click="newDraft">
             ＋ 新草稿
           </button>
         </div>
@@ -763,6 +784,7 @@ watch(() => current.value?.id, () => {
               {{ linting ? '体检中…' : '体检' }}
             </button>
             <button
+              v-if="canEdit"
               class="btn btn-primary btn-sm"
               type="button"
               :disabled="saving || !dirty || current.status !== 'DRAFT'"
@@ -773,7 +795,7 @@ watch(() => current.value?.id, () => {
             <!-- 有未保存的改动时禁止发布：发布会取库里的版本，
                  当前编辑器内容不会进去 —— 用户会以为改的内容发出去了。 -->
             <button
-              v-if="current.status === 'DRAFT'"
+              v-if="current.status === 'DRAFT' && canEdit"
               class="btn btn-publish btn-sm"
               type="button"
               :disabled="publishing || dirty"
@@ -1042,7 +1064,7 @@ watch(() => current.value?.id, () => {
 
             <div class="form-actions">
               <button class="btn btn-primary btn-sm" type="button"
-                :disabled="!formDirty" @click="applyForm">
+                :disabled="!formDirty || !canEdit" @click="applyForm">
                 写回编辑器
               </button>
             </div>
@@ -1058,7 +1080,7 @@ watch(() => current.value?.id, () => {
           v-model="doc"
           class="editor mono"
           spellcheck="false"
-          :readonly="current.status !== 'DRAFT'"
+          :readonly="current.status !== 'DRAFT' || !canEdit"
           aria-label="Ossie 模型文档"
         />
 
@@ -1106,7 +1128,7 @@ watch(() => current.value?.id, () => {
                 <select
                   class="input concept-select"
                   :value="row.concept ?? ''"
-                  :disabled="current.status !== 'DRAFT' || conceptSaving === row.dataset + '.' + row.field"
+                  :disabled="current.status !== 'DRAFT' || !canEdit || conceptSaving === row.dataset + '.' + row.field"
                   :aria-label="`${row.dataset}.${row.field} 的概念`"
                   @change="setConcept(row, ($event.target as HTMLSelectElement).value)"
                 >
@@ -1215,7 +1237,7 @@ watch(() => current.value?.id, () => {
       <div v-else class="note note-warn">
         <strong>这个模型还没有任何版本。</strong>
         写在版本里的内容才算数 —— 建一个草稿，把数据集与指标写进去，再发布。
-        <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+        <button v-if="canEdit" class="btn btn-primary btn-sm" type="button" @click="newDraft">
           创建第一个草稿
         </button>
       </div>
@@ -1326,6 +1348,7 @@ watch(() => current.value?.id, () => {
         <div class="modal-actions">
           <button class="btn btn-quiet" type="button" @click="showPublish = false">取消</button>
           <button
+            v-if="canEdit"
             class="btn btn-publish"
             type="button"
             :disabled="publishing || impactLoading"
@@ -1351,11 +1374,13 @@ watch(() => current.value?.id, () => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 2px;
   margin: var(--space-3) 0;
-  padding: var(--space-1);
-  background: var(--surface-sunk);
-  border-radius: calc(var(--radius) + 2px);
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
   width: fit-content;
 }
 
@@ -1364,18 +1389,25 @@ watch(() => current.value?.id, () => {
   background: transparent;
   color: var(--ink-soft);
   font: inherit;
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .mode-btn:hover:not(:disabled) { color: var(--ink); }
 .mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .mode-active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
 .mode-hint {
@@ -1403,8 +1435,9 @@ watch(() => current.value?.id, () => {
 .ds-card {
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
   overflow: hidden;
+  background: var(--surface);
 }
 
 .ds-head {
@@ -1412,8 +1445,9 @@ watch(() => current.value?.id, () => {
   grid-template-columns: 1fr 1.6fr auto auto;
   gap: var(--space-2);
   align-items: center;
-  padding: var(--space-2);
+  padding: var(--space-3);
   background: var(--surface-sunk);
+  border-bottom: 1px solid var(--line);
 }
 
 .ds-body { padding: var(--space-3); }
@@ -1650,7 +1684,11 @@ watch(() => current.value?.id, () => {
 
 .concept-select {
   font-size: var(--text-xs);
-  padding: 0.35em 0.5em;
+  height: 34px;
+  padding: 0 30px 0 10px;
+  border-radius: var(--radius-sm);
+  background-position: right 8px center;
+  background-size: 13px 13px;
 }
 
 .concept-state {
@@ -1756,11 +1794,14 @@ watch(() => current.value?.id, () => {
 .impact-block {
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-3);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
 }
 
 /* 有回归：用危险色。这是发布者最该停下来看一眼的地方。 */
 .impact-bad {
+  border-color: var(--danger-line);
+  border-left: 3px solid var(--danger);
   background: var(--danger-soft);
   color: var(--danger-ink);
 }
@@ -1768,6 +1809,8 @@ watch(() => current.value?.id, () => {
 /* 修复：用绿色。它证明这次改动是正向的 —— 只报坏消息会让人以为
    每次发布都是坏事。 */
 .impact-good {
+  border-color: var(--ok-line);
+  border-left: 3px solid var(--ok);
   background: var(--ok-soft);
   color: var(--ok-ink);
 }
@@ -1832,6 +1875,8 @@ watch(() => current.value?.id, () => {
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
   background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  border-left: 3px solid var(--warn);
   color: var(--warn-ink);
   border-radius: var(--radius);
   font-size: var(--text-sm);

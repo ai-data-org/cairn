@@ -18,9 +18,9 @@
 
 用 **SLF4J API + Logback**。
 
-- `cairn-spec` 只依赖 `slf4j-api` —— 它是库，不该绑定具体日志实现
-- `cairn-runtime` / `cairn-exec` 依赖 `logback-classic`（运行时）
-- 配置文件 `logback.xml` 放在 `cairn-runtime/src/main/resources/`
+- `cairn-common-spec` 只依赖 `slf4j-api` —— 它是库，不该绑定具体日志实现
+- `cairn-app-web` / `cairn-common-exec` 依赖 `logback-classic`（运行时）
+- 配置文件 `logback.xml` 放在 `cairn-app-web/src/main/resources/`
 
 **CLI 的 `System.out` 不动。** 那是**程序的输出**（查询结果、计划摘要），
 不是日志。把结果打进日志会让管道处理变成解析日志 —— 那是错的。
@@ -38,7 +38,8 @@
 
 **安全相关的信息用 WARN 而不是 INFO。** 「本服务不做认证」
 「当前策略是全放行」这类话必须默认可见 —— 它们说的是风险，
-而风险被默认级别藏起来就等于没说。
+而风险被默认级别藏起来就等于没说。（开启 IAM 后改为 INFO 记录
+「IAM 认证已启用：…」，见 ADR-0038。）
 
 ## 一个必须注意的点
 
@@ -59,14 +60,14 @@
 
 ### 不好的
 
-- **多两个依赖。** `cairn-spec` 从「零依赖」变成「依赖 slf4j-api」
+- **多两个依赖。** `cairn-common-spec` 从「零依赖」变成「依赖 slf4j-api」
 - **多一个配置文件要维护**
 - **嵌入方可能与自己的日志体系冲突** —— 若它用 log4j2，
   需要额外桥接
 
 ### 缓解
 
-1. `cairn-spec` 的日志点极少（只有 ModelLint 之类），依赖代价小
+1. `cairn-common-spec` 的日志点极少（只有 ModelLint 之类），依赖代价小
 2. 提供 `logback.xml` 的同时说明「嵌入方可替换实现」
 3. 不引入 `slf4j-simple` —— 它会在没有绑定时打一行噪音警告
 

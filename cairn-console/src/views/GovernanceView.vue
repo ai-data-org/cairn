@@ -11,6 +11,9 @@ import {
   type OwnerList,
 } from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
+import { can, currentIdentity, isAuthenticated, isIamEnabled } from '../composables/useSession'
+import { P } from '../permissions'
+import UserPicker from '../components/UserPicker.vue'
 
 /**
  * 治理：模型健康度、体检通知、指标责任人、协作评论。
@@ -30,6 +33,9 @@ import { ApiError, errorMessage } from '../api/http'
 
 const health = ref<HealthOverview | null>(null)
 const owners = ref<OwnerList | null>(null)
+const canRunHealth = computed(() => can(P.ACTION_HEALTH_RUN))
+const canEditGovernance = computed(() => can(P.ACTION_GOVERNANCE_EDIT))
+
 const loading = ref(false)
 const error = ref('')
 
@@ -141,7 +147,7 @@ function applyAssignQuery(): void {
 /**
  * 全部已发布指标 × 责任人。
  *
- * 数据来自 `/admin/health` 的 `metrics` 字段 —— 它在健康度里一并返回，
+ * 数据来自 `/api/v1/health` 的 `metrics` 字段 —— 它在健康度里一并返回，
  * 省掉 N 次逐模型请求。
  */
 const allMetrics = computed(() => {
@@ -186,7 +192,7 @@ async function saveOwner(): Promise<void> {
       reviewDays: ownerForm.value.reviewDays === '' ? null : Number(ownerForm.value.reviewDays),
       description: ownerForm.value.description || undefined,
       rev: ownerForm.value.rev,
-      by: 'console',
+      by: actorName.value,
     })
     editingOwner.value = null
     await load()
@@ -230,7 +236,15 @@ async function confirmDeleteOwner(): Promise<void> {
 const commentModel = ref('')
 const comments = ref<Comment[]>([])
 const commentBody = ref('')
-const commentAuthor = ref('console')
+const commentAuthor = ref(currentIdentity.value?.username || 'console')
+/** IAM 认证时评论作者固定为登录用户（服务端同样强制），不提供自填输入框。 */
+const iamCommentAuthor = computed(() =>
+  isIamEnabled.value && isAuthenticated.value
+    ? (currentIdentity.value?.username ?? commentAuthor.value)
+    : null,
+)
+/** 操作人（责任人保存等）：IAM 登录时用登录用户名（服务端也强制）。 */
+const actorName = computed(() => iamCommentAuthor.value || commentAuthor.value || 'console')
 const commentPosting = ref(false)
 const commentsLoading = ref(false)
 
@@ -255,7 +269,8 @@ async function postComment(): Promise<void> {
   commentPosting.value = true
   try {
     await governanceApi.addComment(
-      `model:${commentModel.value}`, commentBody.value.trim(), commentAuthor.value || undefined)
+      `model:${commentModel.value}`, commentBody.value.trim(),
+      actorName.value || undefined)
     commentBody.value = ''
     await loadComments()
   } catch (e: unknown) {
@@ -319,7 +334,8 @@ onMounted(async () => {
         <button class="btn btn-quiet" type="button" :disabled="loading" @click="load">
           {{ loading ? '加载中…' : '刷新' }}
         </button>
-        <button class="btn btn-primary" type="button" :disabled="running" @click="runHealth">
+        <button v-if="canRunHealth" class="btn btn-primary" type="button" :disabled="running"
+          @click="runHealth">
           {{ running ? '体检中…' : '立即体检' }}
         </button>
       </div>
@@ -471,12 +487,14 @@ onMounted(async () => {
             <span v-if="o.overdue" class="overdue">复核到期</span>
           </div>
           <div class="owner-actions">
-            <button class="btn btn-quiet btn-sm" type="button"
-              @click="openOwner(o.model, o.metric, o)">编辑</button>
-            <button class="btn btn-quiet btn-sm" type="button"
-              @click="pendingDelete = { model: o.model, metric: o.metric, owner: o.owner }">
-              删除
-            </button>
+            <template v-if="canEditGovernance">
+              <button class="btn btn-quiet btn-sm" type="button"
+                @click="openOwner(o.model, o.metric, o)">编辑</button>
+              <button class="btn btn-quiet btn-sm" type="button"
+                @click="pendingDelete = { model: o.model, metric: o.metric, owner: o.owner }">
+                删除
+              </button>
+            </template>
           </div>
         </div>
 
@@ -504,7 +522,7 @@ onMounted(async () => {
               <template v-if="row.owner">{{ row.owner.owner || '未填' }}</template>
               <span v-else class="muted">未指派</span>
             </span>
-            <button class="btn btn-quiet btn-sm" type="button"
+            <button v-if="canEditGovernance" class="btn btn-quiet btn-sm" type="button"
               @click="openOwner(row.model, row.metric, row.owner)">
               {{ row.owner ? '编辑' : '指派' }}
             </button>
@@ -518,14 +536,14 @@ onMounted(async () => {
           {{ editingOwner.model }}.{{ editingOwner.metric }}
         </h3>
         <div class="owner-form-grid">
-          <label class="field">
+          <div class="field">
             <span class="label">责任人</span>
-            <input v-model="ownerForm.owner" class="input" placeholder="alice" />
-          </label>
-          <label class="field">
+            <UserPicker v-model="ownerForm.owner" placeholder="alice" />
+          </div>
+          <div class="field">
             <span class="label">备用责任人</span>
-            <input v-model="ownerForm.backup" class="input" placeholder="bob" />
-          </label>
+            <UserPicker v-model="ownerForm.backup" placeholder="bob" />
+          </div>
           <label class="field">
             <span class="label">SLA</span>
             <input v-model="ownerForm.sla" class="input" placeholder="每日 08:00 前" />
@@ -592,8 +610,10 @@ onMounted(async () => {
           <p class="comment-body">{{ c.body }}</p>
         </div>
 
-        <div class="comment-new">
-          <input v-model="commentAuthor" class="input comment-author" placeholder="你的名字" />
+        <div v-if="canEditGovernance" class="comment-new">
+          <input v-if="!iamCommentAuthor" v-model="commentAuthor" class="input comment-author"
+            placeholder="你的名字" />
+          <span v-else class="identity-chip comment-author mono">{{ iamCommentAuthor }}</span>
           <textarea v-model="commentBody" class="input comment-input" rows="3"
             placeholder="写下口径约定、为什么这么改、已知的问题…" />
           <div class="comment-actions">
@@ -647,22 +667,25 @@ onMounted(async () => {
 .summary-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 16px 18px;
+  gap: 4px;
+  padding: 16px 18px 15px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 
 .summary-card b {
-  font-size: 1.75rem;
-  font-weight: 600;
-  line-height: 1.2;
+  font-family: var(--font-display);
+  font-size: 1.875rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
 }
 
 .summary-card span {
   font-size: var(--text-xs);
-  color: var(--ink-faint);
+  color: var(--ink-soft);
 }
 
 /* 有「需要动作」的数时用警示色。不是错误 —— 是「看一眼」。 */
@@ -673,12 +696,15 @@ onMounted(async () => {
 .banner {
   margin-bottom: var(--space-4);
   padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   font-size: var(--text-sm);
   line-height: 1.6;
 }
 
 .banner-warn {
+  border-color: var(--warn-line);
+  border-left: 3px solid var(--warn);
   background: var(--warn-soft);
   color: var(--warn-ink);
 }
@@ -880,8 +906,15 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) 0;
+  padding: var(--space-3) var(--space-2);
+  margin: 0 calc(var(--space-2) * -1);
   border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.owner-row:hover {
+  background: var(--surface-sunk);
 }
 
 .owner-row:last-child {

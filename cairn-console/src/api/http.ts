@@ -6,6 +6,8 @@
  * 前端要靠它提示「有人先改了」。
  */
 
+import { csrfToken } from '../composables/useSession'
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -25,14 +27,34 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/admin${path}`, {
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  // 会话 Cookie 鉴权必须带 CSRF：把非 HttpOnly 的 XSRF-TOKEN Cookie 回填到请求头
+  const csrf = csrfToken()
+  if (csrf && method !== 'GET') {
+    headers['X-XSRF-TOKEN'] = csrf
+  }
+  const res = await fetch(`/api/v1${path}`, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 
   const text = await res.text()
   const data: unknown = text ? JSON.parse(text) : null
+
+  if (res.status === 401 && !path.startsWith('/meta')) {
+    // 会话失效：统一送回登录入口，并带上当前页作为 returnTo（登录后回到原处）。
+    // IAM 未启用时 /bff/login 404，不干扰旧模式。
+    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/console/login')) {
+      const here = window.location.pathname + window.location.search
+      const back = here.startsWith('/console/') ? `?returnTo=${encodeURIComponent(here)}` : ''
+      window.location.assign(`/bff/login${back}`)
+    }
+  }
 
   if (!res.ok) {
     const obj = (data ?? {}) as Record<string, unknown>
@@ -42,6 +64,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       String(obj.message ?? `请求失败（HTTP ${res.status}）`),
       (obj.details as Record<string, unknown>) ?? {},
     )
+  }
+  // 所有配置台端点统一返回封套 {code:200, message:"success", data}。
+  if (data && typeof data === 'object') {
+    const env = data as { code?: unknown; message?: unknown; data?: T }
+    if (env.code === 200 && env.message === 'success') {
+      return env.data as T
+    }
   }
   return data as T
 }

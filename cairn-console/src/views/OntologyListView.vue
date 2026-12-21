@@ -4,6 +4,8 @@ import { api, type OntologySummary } from '../api/admin'
 import { errorMessage } from '../api/http'
 import Pager from '../components/Pager.vue'
 import { useFilteredList, contains } from '../composables/useFilteredList'
+import { can } from '../composables/useSession'
+import { P } from '../permissions'
 
 /**
  * 本体列表。见 ADR-0014。
@@ -14,6 +16,11 @@ import { useFilteredList, contains } from '../composables/useFilteredList'
 const list = ref<OntologySummary[]>([])
 const loading = ref(false)
 const error = ref('')
+
+/** 新建/编辑本体；没有权限时隐藏入口（后端同样会 403）。 */
+const canEdit = computed(() => can(P.ACTION_ONTOLOGY_EDIT))
+/** 删除本体是单独权限码。 */
+const canDelete = computed(() => can(P.ACTION_ONTOLOGY_DELETE))
 
 /** 筛选与分页。规则与模型列表一致，见 useFilteredList。 */
 const keyword = ref('')
@@ -180,7 +187,7 @@ onMounted(load)
           可以按父概念筛选 —— 自动含子概念。
         </p>
       </div>
-      <button class="btn btn-primary" type="button" @click="showCreate = true">
+      <button v-if="canEdit" class="btn btn-primary" type="button" @click="showCreate = true">
         新建本体
       </button>
     </header>
@@ -256,7 +263,7 @@ onMounted(load)
         </div>
       </div>
 
-      <div v-if="list.length === 0" class="note list-empty">
+      <div v-if="list.length === 0" class="note list-empty empty-card">
         <p><strong>还没有本体。</strong></p>
         <p>
           没有本体时，模型的筛选不会做概念展开 —— 那是正常的默认行为。
@@ -264,7 +271,7 @@ onMounted(load)
         </p>
       </div>
 
-      <div v-else-if="filtered.length === 0" class="note list-empty">
+      <div v-else-if="filtered.length === 0" class="note list-empty empty-card">
         <p><strong>没有匹配的本体。</strong></p>
         <p>当前条件：{{ filterSummary }}。试试换个关键字，或清空筛选。</p>
         <button class="btn btn-quiet btn-sm" type="button" @click="resetFilters">
@@ -332,7 +339,7 @@ onMounted(load)
                   <RouterLink class="btn btn-quiet btn-sm" :to="`/ontologies/${o.name}`">
                     打开
                   </RouterLink>
-                  <button class="btn btn-quiet btn-sm btn-danger-text" type="button"
+                  <button v-if="canDelete" class="btn btn-quiet btn-sm btn-danger-text" type="button"
                     :disabled="o.active || deleting === o.name"
                     :title="o.active ? '正在生效的本体不能删除 —— 删掉会让按概念筛选静默不展开' : ''"
                     @click="askDelete(o)">
@@ -419,3 +426,11 @@ onMounted(load)
     </div>
   </section>
 </template>
+
+<style scoped>
+.empty-card {
+  background: var(--surface);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-xs);
+}
+</style>

@@ -4,14 +4,32 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
-  <groupId>com.cairn</groupId>
+  <!--
+    Spring Boot parent 统一管理依赖版本与插件。
+
+    为什么挂 parent 而不是只 import BOM：
+    parent 还带了 spring-boot-maven-plugin 的默认配置（可执行 jar、
+    分层打包、main class 探测），以及 surefire/jacoco 的版本对齐。
+    只 import BOM 的话，这些都要自己再配一遍，而且容易与 Boot 期望的
+    插件版本对不上 —— 表现是「本地能跑、打包出来的 jar 起不来」。
+
+    版本固定为 4.1.0 / Java 21，与项目其余模块和 CI 保持一致。
+  -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.1.0</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>com.liusongbo.cairn</groupId>
   <artifactId>cairn-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Cairn</name>
   <description>一个只输出可证明正确的数字的语义层</description>
-  <url>https://github.com/liusongboyy/cairn</url>
+  <url>https://github.com/ai-data-org/cairn</url>
 
   <licenses>
     <license>
@@ -19,38 +37,38 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
     </license>
   </licenses>
-
   <modules>
-    <module>cairn-spec</module>
-    <module>cairn-exec</module>
-    <module>cairn-ontology</module>
-    <module>cairn-runtime</module>
-    <module>cairn-mcp</module>
+    <module>cairn-common-spec</module>
+    <module>cairn-common-exec</module>
+    <module>cairn-common-ontology</module>
+    <module>cairn-app-web</module>
+    <module>cairn-app-mcp</module>
   </modules>
 
   <properties>
     <java.version>21</java.version>
+    <spring-boot.version>4.1.0</spring-boot.version>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <jackson.version>2.18.2</jackson.version>
+    <!--
+      Jackson 统一用 Spring Boot 4 管理的 Jackson 3（tools.jackson）。
+      注解包仍是 com.fasterxml.jackson.annotation（Jackson 3 继续沿用 2.x 注解）。
+      cairn-dataformat-yaml 用 tools.jackson.dataformat 的 3.1.x，与 Boot 对齐。
+    -->
+    <jackson-dataformat-yaml.version>3.1.4</jackson-dataformat-yaml.version>
     <slf4j.version>2.0.17</slf4j.version>
     <logback.version>1.5.34</logback.version>
     <junit.version>5.11.4</junit.version>
     <assertj.version>3.27.0</assertj.version>
     <mcp.sdk.version>0.17.2</mcp.sdk.version>
+    <!-- IAM SDK（由 iam-platform 仓库构建并安装到本地 ~/.m2，见 ADR-0038） -->
+    <iam-client.version>0.1.0-SNAPSHOT</iam-client.version>
     <!-- 覆盖率门槛。见 ADR-0001：正确性是本项目的卖点，测试是唯一证据 -->
     <jacoco.line.coverage>0.80</jacoco.line.coverage>
   </properties>
 
   <dependencyManagement>
     <dependencies>
-      <dependency>
-        <groupId>com.fasterxml.jackson</groupId>
-        <artifactId>jackson-bom</artifactId>
-        <version>${jackson.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
       <dependency>
         <groupId>org.junit</groupId>
         <artifactId>junit-bom</artifactId>
@@ -64,24 +82,39 @@
         <version>${assertj.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
-        <artifactId>cairn-spec</artifactId>
+        <groupId>tools.jackson.dataformat</groupId>
+        <artifactId>jackson-dataformat-yaml</artifactId>
+        <version>${jackson-dataformat-yaml.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.liusongbo.cairn</groupId>
+        <artifactId>cairn-common-spec</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
-        <artifactId>cairn-ontology</artifactId>
+        <groupId>com.liusongbo.cairn</groupId>
+        <artifactId>cairn-common-ontology</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
-        <artifactId>cairn-runtime</artifactId>
+        <groupId>com.liusongbo.cairn</groupId>
+        <artifactId>cairn-app-web</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
-        <groupId>com.cairn</groupId>
-        <artifactId>cairn-exec</artifactId>
+        <groupId>com.liusongbo.cairn</groupId>
+        <artifactId>cairn-common-exec</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.liusongbo.cairn</groupId>
+        <artifactId>cairn-app-mcp</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.liusongboyy.iam</groupId>
+        <artifactId>iam-client</artifactId>
+        <version>${iam-client.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
@@ -97,6 +130,16 @@
   </dependencyManagement>
 
   <dependencies>
+    <!--
+      Lombok：实体/映射类用它生成 getter/setter（MyBatis-Plus 反射读写属性需要），
+      编译期处理，运行时不需要它（optional 不传递到打包产物）。
+    -->
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>1.18.44</version>
+      <optional>true</optional>
+    </dependency>
     <!-- 所有模块都需要的测试依赖 -->
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -117,6 +160,15 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
           <version>3.13.0</version>
+          <configuration>
+            <annotationProcessorPaths>
+              <path>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>1.18.44</version>
+              </path>
+            </annotationProcessorPaths>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

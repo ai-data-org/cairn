@@ -7,7 +7,7 @@ import {
   type LineageField,
 } from '../api/admin'
 import { errorMessage } from '../api/http'
-import LineageGraph from '../components/LineageGraph.vue'
+import LineageGraph from '../components/lineage-graph/LineageGraph.vue'
 
 /**
  * 血缘：一个指标从哪来，改一个字段会影响谁。
@@ -36,27 +36,55 @@ const report = ref<LineageReport | null>(null)
 const loading = ref(false)
 const error = ref('')
 
-/** 左边：选中哪个指标。null = 还没选，默认第一个。 */
+/** 聚焦哪个指标。null = 全模型视图（默认）。 */
 const selectedMetric = ref<string | null>(null)
 /** 右边：搜哪些字段。按字段名 / 列名 / 描述滤。 */
 const fieldKeyword = ref('')
+
+/**
+ * 右栏只看「有血缘的」字段。
+ *
+ * 默认开：这个模型 56 个字段里有 29 个既不被指标读、也不被 join 用，
+ * 它们在「改这个会影响谁」这个列表里每一条都只有「没被用到」一个徽章 ——
+ * 一行一个地排下来是三千像素，而它们回答不了这一栏的问题。
+ * 图里也不画它们（上面已经写明）。需要核对某列确实没人用时再关掉。
+ */
+const onlyUsed = ref(true)
+
+/**
+ * 哪些数据集的字段收起了。
+ *
+ * 图、左栏（读到哪些列）、右栏（改这个会影响谁）回答的是**同一份字段**。
+ * 收起只缩图、不缩列表的话，页面还是几千像素长 —— 用户会以为收起没生效。
+ * 所以三处共用这一份状态，由图上的开关写、由这三处读。
+ */
+const collapsedDatasets = ref<Set<string>>(new Set())
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
     report.value = await api.lineageVersionByName(props.name)
-    // **换模型时必须先清掉上一个模型的指标选择**。
+    // **换模型时必须清掉上一个模型的指标选择**。
     //
     // 早先只在 selectedMetric 为空时才选第一个，于是「订单模型的
     // total_amount」带到「库存模型」里 —— 那个名字在新模型里不存在，
     // currentMetric 算出 null，面板一片空白，也不报错。
     // 站内切换模型（组件复用）时一定会撞上，整页跳转只是掩盖了它。
-    if (!report.value.metrics.some((m) => m.name === selectedMetric.value)) {
-      selectedMetric.value = report.value.metrics[0]?.name ?? null
+    //
+    // 默认是**全模型视图**（null），不是第一个指标：进这一页的人常常
+    // 还不知道该看哪个指标，先给全局形状比先替他选一个更有用。
+    if (
+      selectedMetric.value !== null &&
+      !report.value.metrics.some((m) => m.name === selectedMetric.value)
+    ) {
+      selectedMetric.value = null
     }
     // 换模型时字段搜索也重置 —— 上一个模型的关键字同样没有意义
     fieldKeyword.value = ''
+    // 收起状态同理：新模型里一个同名表还收着，而用户没做过那个动作
+    collapsedDatasets.value = new Set()
+    onlyUsed.value = true
     flashedField.value = null
   } catch (e: unknown) {
     error.value = errorMessage(e)
@@ -73,13 +101,59 @@ const currentMetric = computed<LineageMetric | null>(() =>
 )
 
 /**
+ * 没被任何指标或关系用到的字段数。
+ *
+ * 图里只画「被用到的」字段 —— 43 个没用到的画进去只会让图变密，
+ * 而它们本来不产生任何血缘。但**不能悄悄不画**：用户会以为渲染漏了。
+ * 所以数字摆出来，并说明原因。
+ */
+const unusedFieldCount = computed(() => {
+  const r = report.value
+  if (!r) {
+    return 0
+  }
+  let n = 0
+  for (const d of r.datasets) {
+    for (const c of d.columns) {
+      if (c.impact.noImpact) {
+        n += 1
+      }
+    }
+  }
+  return n
+})
+
+/**
+ * 追不到任何列的指标数。
+ *
+ * 这些指标在图上是个孤立节点 —— 表达式里没有引用任何字段（比如常量
+ * 或者 `COUNT(*)` 这类）。孤立本身就是信息，但不能让它看起来像渲染漏了，
+ * 所以单独说明一句。
+ */
+const isolatedCount = computed(() => {
+  const r = report.value
+  if (!r) {
+    return 0
+  }
+  return r.metrics.filter((m) => (m.trace?.columns.length ?? 0) === 0).length
+})
+
+/** 下拉改选。空字符串 = 全模型。 */
+function onFocusChange(e: Event): void {
+  const v = (e.target as HTMLSelectElement).value
+  selectedMetric.value = v === '' ? null : v
+}
+
+/**
  * 右边的字段列表，按关键字过滤。
  *
  * 搜索同时匹配字段名、物理列名、描述 —— 用户可能记得「订单总额」
  * 而不记得它叫 `amount`。
  */
 const filteredFields = computed<LineageField[]>(() => {
-  const all = report.value?.datasets.flatMap((d) => d.columns) ?? []
+  const all = (report.value?.datasets.flatMap((d) => d.columns) ?? []).filter(
+    (f) => !onlyUsed.value || !f.impact.noImpact,
+  )
   const k = fieldKeyword.value.trim().toLowerCase()
   if (!k) {
     return all
@@ -107,12 +181,54 @@ const groupedFields = computed(() => {
     arr.push(f)
     byDataset.set(f.dataset, arr)
   }
-  return [...byDataset.entries()].map(([dataset, fields]) => ({
-    dataset,
+  // 按名字排，不按出现顺序 —— 收起一组会让它从列表里消失，若顺序由
+  // 出现顺序决定，剩下的组会整体上移，用户刚记住的位置就没了。
+  return [...byDataset.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dataset, fields]) => ({
+      dataset,
     fields,
-    used: fields.filter((f) => !f.impact.noImpact).length,
-  }))
+      used: fields.filter((f) => !f.impact.noImpact).length,
+      collapsed: collapsedDatasets.value.has(dataset),
+    }))
 })
+
+/** 右栏被收起而没画出来的字段数。 */
+const hiddenFieldCount = computed(() =>
+  groupedFields.value
+    .filter((g) => g.collapsed)
+    .reduce((n, g) => n + g.fields.length, 0),
+)
+
+/** 图上的收起开关 → 页面状态。左栏、右栏都跟着它缩。 */
+function onToggleCollapse(names: string[]): void {
+  collapsedDatasets.value = new Set(names)
+}
+
+/** 右栏自己的分组开关。与图上共用同一份状态，两处总是同步的。 */
+function toggleGroup(dataset: string): void {
+  const next = new Set(collapsedDatasets.value)
+  if (next.has(dataset)) {
+    next.delete(dataset)
+  } else {
+    next.add(dataset)
+  }
+  collapsedDatasets.value = next
+}
+
+/**
+ * 左栏「读到哪些列」跟着收起走。
+ *
+ * 只在这个指标真的读了被收起的那些表时才算 —— 否则用户收起的是一张
+ * 跟当前指标无关的表，左栏跟着变空就是莫名其妙。
+ */
+const visibleTraceColumns = computed(() => {
+  const cols = currentMetric.value?.trace?.columns ?? []
+  return cols.filter((c) => !collapsedDatasets.value.has(c.dataset))
+})
+const hiddenTraceCount = computed(
+  () => (currentMetric.value?.trace?.columns.length ?? 0) - visibleTraceColumns.value.length,
+)
 
 /**
  * 当前指标读的列里，哪些还被**别的指标**读。
@@ -221,22 +337,35 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
       </p>
 
       <!--
-        指标选择器 + 血缘图。
+        血缘图。
 
-        图放在最上面：用户进这一页第一眼要的是「这个数字从哪来」，
-        那是个形状问题，先看图比先读列表快。
-        列表在下面做补充（细节、搜索、反向查）。
+        这里以前是「一行行指标胶囊 + 一张四框子图」。真实模型（cstore）
+        有 25 个指标，胶囊就摊成五行，把屏幕全占满了，而真正的图缩在
+        下面只剩几百像素高 —— 用户看到的就是「密密麻麻」。
+
+        改成：**图占主角，指标改成下拉**。默认看全模型的血缘形状，
+        选中某个指标就切到它的来路（ADR-0023 那套信息量没丢）。
       -->
       <section class="panel graph-panel" aria-label="血缘图">
         <div class="graph-head">
           <h2 class="panel-title">
-            {{ currentMetric?.name ?? '血缘图' }}
-            <span v-if="currentMetric?.description" class="panel-sub">
-              {{ currentMetric.description }}
-            </span>
-            <span v-else class="panel-sub">物理表 → 数据集 → 字段 → 指标</span>
+            血缘图谱
+            <span class="panel-sub">数据集 → 字段 → 指标</span>
           </h2>
-          <p v-if="currentMetric" class="graph-expr mono">{{ currentMetric.expression }}</p>
+
+          <label v-if="report.metrics.length > 0" class="focus-picker">
+            <span class="focus-label">聚焦指标</span>
+            <select
+              class="input focus-select mono"
+              :value="selectedMetric ?? ''"
+              @change="onFocusChange"
+            >
+              <option value="">全模型</option>
+              <option v-for="m in report.metrics" :key="m.name" :value="m.name">
+                {{ m.name }}（{{ m.trace?.columns.length ?? 0 }} 列）
+              </option>
+            </select>
+          </label>
         </div>
 
         <p v-if="report.metrics.length === 0" class="note">
@@ -244,45 +373,43 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
         </p>
 
         <template v-else>
-          <div class="metric-chips" role="tablist" aria-label="选择指标">
-            <button
-              v-for="m in report.metrics"
-              :key="m.name"
-              type="button"
-              role="tab"
-              class="chip mono"
-              :class="{ 'chip-active': selectedMetric === m.name }"
-              :aria-selected="selectedMetric === m.name"
-              @click="selectedMetric = m.name"
-            >
-              {{ m.name }}
-              <span class="chip-count">{{ m.trace?.columns.length ?? 0 }} 列</span>
-            </button>
-          </div>
+          <LineageGraph
+            :report="report"
+            :focus="selectedMetric"
+            :collapsed="[...collapsedDatasets]"
+            @pick-field="locateField"
+            @pick-metric="selectedMetric = $event"
+            @clear-focus="selectedMetric = null"
+            @toggle-collapse="onToggleCollapse"
+          />
 
-          <template v-if="currentMetric?.trace">
-            <p
-              v-if="currentMetric.trace.columns.length === 0"
-              class="note note-warn"
-            >
-              从表达式里认不出任何列。血缘只报「能认出的」——
-              不会编一个出来。表达式里引用的列名要和字段名对得上。
-            </p>
+          <p v-if="selectedMetric && currentMetric" class="graph-expr-line">
+            <span class="mono">{{ currentMetric.name }}</span>
+            <span class="graph-expr mono">{{ currentMetric.expression }}</span>
+          </p>
 
-            <LineageGraph
-              v-else
-              :metric="currentMetric"
-              :datasets="report.datasets"
-              @pick-field="locateField"
-            />
+          <!-- 认不出列的指标在图上是孤立节点。这里是「为什么孤立」的说明，
+               否则用户会以为图没画全 -->
+          <p
+            v-if="!selectedMetric && isolatedCount > 0"
+            class="graph-unused"
+          >
+            其中 <b class="mono">{{ isolatedCount }}</b> 个指标（如
+            <code class="mono">line_count</code>）的表达式里认不出列引用，
+            在图上没有连线 —— 不是漏画。
+          </p>
 
-            <p v-if="currentMetric.trace.columns.length > 0" class="graph-hint">
-              悬停节点看它的连线；点字段节点会在下面定位到它。
-            </p>
-          </template>
+          <p
+            v-if="selectedMetric && currentMetric?.trace?.columns.length === 0"
+            class="note note-warn"
+          >
+            从表达式里认不出任何列。血缘只报「能认出的」——
+            不会编一个出来。表达式里引用的列名要和字段名对得上。
+          </p>
 
-          <p v-else class="note note-warn">
-            这个指标的血缘算不出来（表达式无法解析）。
+          <p v-if="unusedFieldCount > 0" class="graph-unused">
+            另有 <b class="mono">{{ unusedFieldCount }}</b> 个字段没有被任何指标或
+            关系用到，故不在图里 —— 它们不产生血缘。
           </p>
         </template>
       </section>
@@ -295,6 +422,12 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <span class="panel-sub">每个列的类型、含义与物理来源</span>
           </h2>
 
+          <p v-if="!currentMetric" class="note">
+            上面选一个指标，这里列出它读的每一列以及物理来源。
+            现在看的是全模型，这一栏是空的 —— 右栏问的是反方向
+            「改一列会影响谁」，它不需要先选指标。
+          </p>
+
           <template v-if="currentMetric?.trace">
             <p v-if="currentMetric.trace.physical.length > 0" class="trace-physical">
               物理表：
@@ -305,9 +438,9 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
               >{{ t }}<span v-if="i < currentMetric.trace.physical.length - 1">, </span></code>
             </p>
 
-            <ul v-if="currentMetric.trace.columns.length > 0" class="trace-cols">
+            <ul v-if="visibleTraceColumns.length > 0" class="trace-cols">
               <li
-                v-for="c in currentMetric.trace.columns"
+                v-for="c in visibleTraceColumns"
                 :key="c.dataset + '.' + c.field"
                 :class="{ 'trace-col-flash': flashedField === c.dataset + '.' + c.field }"
               >
@@ -337,6 +470,11 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
                 </li>
               </ul>
             </div>
+            <p v-if="hiddenTraceCount > 0" class="note">
+              这张表的 {{ hiddenTraceCount }} 列被收起了（所见同上方图）。
+              在图上点表名或「展开全部」放回来。
+            </p>
+
             <p v-else-if="currentMetric.trace.columns.length > 0" class="shared-none">
               这个指标读的列没有被其它指标共用 —— 改它们只影响
               <b class="mono">{{ currentMetric.name }}</b>。
@@ -355,6 +493,11 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <span class="panel-sub">按字段查它的下游</span>
           </h2>
 
+          <label class="field-filter">
+            <input v-model="onlyUsed" type="checkbox" />
+            <span>只看有血缘的字段</span>
+          </label>
+
           <input
             v-model="fieldKeyword"
             class="input lineage-search"
@@ -371,15 +514,30 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
             <p v-if="fieldKeyword.trim()" class="filter-note">
               匹配 {{ filteredFields.length }} 个字段。
             </p>
+            <p v-if="onlyUsed && unusedFieldCount > 0" class="filter-note">
+              <b class="mono">{{ unusedFieldCount }}</b> 个字段没被任何指标或关系用到，已略去
+              （取消上面的勾选可见）。
+            </p>
+            <p v-if="hiddenFieldCount > 0" class="filter-note">
+              另有 <b class="mono">{{ hiddenFieldCount }}</b> 个字段因收起未显示（点表名展开）。
+            </p>
 
             <div v-for="g in groupedFields" :key="g.dataset" class="field-group">
-              <h3 class="field-group-head">
-                <span class="mono">{{ g.dataset }}</span>
+              <button
+                type="button"
+                class="field-group-head"
+                :aria-expanded="!g.collapsed"
+                @click="toggleGroup(g.dataset)"
+              >
+                <span class="mono">
+                  <span class="group-caret">{{ g.collapsed ? '▸' : '▾' }}</span>
+                  {{ g.dataset }}
+                </span>
                 <span class="field-group-count">
                   {{ g.used }} / {{ g.fields.length }} 个字段被用到
                 </span>
-              </h3>
-              <ul class="field-list">
+              </button>
+              <ul v-if="!g.collapsed" class="field-list">
                 <li
                   v-for="f in g.fields"
                   :key="f.dataset + '.' + f.field"
@@ -531,49 +689,44 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
   white-space: nowrap;
 }
 
-/* 指标选择器：一行胶囊，选中那个是近黑 */
-.metric-chips {
-  display: flex;
-  flex-wrap: wrap;
+/* 聚焦指标的下拉。用下拉而不是一行行胶囊：
+ * 25 个指标摊成胶囊要占五行，把图挤到屏幕外面去；
+ * 下拉恒定占一行，且天然可搜索（原生 select 支持键入）。 */
+.focus-picker {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-4);
 }
 
-.chip {
-  display: inline-flex;
+.focus-label {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.focus-select {
+  width: auto;
+  min-width: 180px;
+  height: 32px;
+  font-size: var(--text-sm);
+}
+
+/* 选中指标的表达式：显示在图下面，一行，不折 */
+.graph-expr-line {
+  display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  padding: 5px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--ink-soft);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition:
-    background var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
-}
-
-.chip:hover {
-  border-color: var(--ink-soft);
-  color: var(--ink);
-}
-
-.chip-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--paper);
-}
-
-.chip-count {
-  font-size: var(--text-xs);
-  opacity: 0.6;
-}
-
-.graph-hint {
   margin: var(--space-3) 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+/* 没被用到的字段数：说明为什么它们不在图里，避免被当成渲染漏了 */
+.graph-unused {
+  margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
   color: var(--ink-faint);
 }
@@ -740,11 +893,33 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
 }
 
 /* ── 按数据集分组 ── */
+.field-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.field-filter input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .field-group {
   margin-bottom: var(--space-4);
 }
 
 .field-group-head {
+  width: 100%;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -761,6 +936,21 @@ function externalKindLabel(k: 'PHYSICAL_TABLE' | 'CONCEPT' | 'FIELD_NAME'): stri
   font-size: var(--text-xs);
   font-weight: 400;
   color: var(--ink-faint);
+}
+
+.field-group-head:hover {
+  border-bottom-color: var(--ink-faint);
+}
+
+.field-group-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.group-caret {
+  color: var(--ink-faint);
+  font-size: 9px;
+  margin-right: 4px;
 }
 
 .field-line {

@@ -438,7 +438,7 @@ export const api = {
    * 默认按 PostgreSQL 生成时，预览出来的 SQL 贴到库里是语法错，
    * 用户会以为引擎坏了。
    */
-  meta: () => http.get<{ dialect: string }>('/meta'),
+  meta: () => http.get<{ dialect: string; iamEnabled?: boolean }>('/meta'),
 
   /**
    * 列模型。
@@ -706,8 +706,14 @@ export const api = {
     username?: string
     dialect?: string
     description?: string
+    password?: string
+    poolMaxSize?: number
+    poolMinIdle?: number
+    poolConnectionTimeoutMs?: number
+    poolIdleTimeoutMs?: number
+    poolMaxLifetimeMs?: number
     by?: string
-  }) => http.post<{ id: number; name: string; passwordEnv: string; passwordPresent: boolean }>(
+  }) => http.post<{ id: number; name: string; passwordSet: boolean; pool: DataSourcePool }>(
     '/datasources', body),
 
   updateDataSource: (name: string, body: {
@@ -716,9 +722,16 @@ export const api = {
     username?: string
     dialect?: string
     description?: string
+    /** null/省略 = 保持原密码；空串 = 清除密码；非空 = 设置新密码 */
+    password?: string
+    poolMaxSize?: number
+    poolMinIdle?: number
+    poolConnectionTimeoutMs?: number
+    poolIdleTimeoutMs?: number
+    poolMaxLifetimeMs?: number
     rev: number
     by?: string
-  }) => http.put<{ rev: number; name: string; passwordEnv: string; note?: string }>(
+  }) => http.put<{ rev: number; name: string; passwordSet: boolean; pool: DataSourcePool; note?: string }>(
     `/datasources/${encodeURIComponent(name)}`, body),
 
   deleteDataSource: (name: string) =>
@@ -737,7 +750,7 @@ export const api = {
       elapsedMs: number
       product?: string
       message: string
-      passwordEnv: string
+      passwordSet: boolean
     }>(`/datasources/${encodeURIComponent(name)}/test`),
 
   // ── 审计（ADR-0009）──
@@ -775,6 +788,13 @@ export const api = {
   getPolicy: () => http.get<PolicyDoc>('/policy'),
 
   /**
+   * 角色权限矩阵：每个角色 × 已发布模型的每张表 / 每个指标 → 最终判定、
+   * 行级范围、脱敏列。只读视图，不改变策略存储形态。
+   */
+  getPolicyMatrix: (model?: string) =>
+    http.get<PolicyMatrix>(model ? `/policy/matrix?model=${encodeURIComponent(model)}` : '/policy/matrix'),
+
+  /**
    * 保存策略。`rev` 是读到的版本号，不匹配返回 409。
    *
    * 服务端**先解析再写**，格式错当场 400 并指到具体规则。
@@ -794,6 +814,21 @@ export const api = {
   checkPolicy: (req: PolicyCheckRequest) =>
     http.post<PolicyCheckResult>('/policy/check', req),
 
+  /** 规则列表（带持久化 id 与 position）。 */
+  listPolicyRules: () => http.get<{ rules: PolicyRuleRow[]; rev: number; default: 'allow' | 'deny' }>('/policy/rules'),
+
+  createPolicyRule: (req: PolicyRuleWriteRequest) =>
+    http.post<{ rule: PolicyRuleRow; rev: number; ruleCount: number }>('/policy/rules', req),
+
+  updatePolicyRule: (id: number, req: PolicyRuleWriteRequest) =>
+    http.put<{ rule: PolicyRuleRow; rev: number; ruleCount: number }>(`/policy/rules/${id}`, req),
+
+  deletePolicyRule: (id: number, rev: number, by: string) =>
+    http.delete<{ rev: number; ruleCount: number }>(`/policy/rules/${id}?rev=${rev}&by=${encodeURIComponent(by)}`),
+
+  reorderPolicyRules: (ids: number[], rev: number, by: string) =>
+    http.post<{ rev: number; ruleCount: number }>('/policy/rules/reorder', { ids, rev, by }),
+
   /**
    * 把表单里的规则列表写成策略文档。**不保存** —— 返回的是改好的原文。
    *
@@ -803,6 +838,77 @@ export const api = {
    */
   structurePolicy: (parsed: PolicyStructureInput) =>
     http.post<{ doc: string }>('/policy/structure', { parsed }),
+
+  // ── IAM 目录（阶段 4）：策略编辑器的角色 / 用户选择器 ──
+  // IAM 未启用时返回 {enabled:false}；前端回退为纯文本输入。
+
+  iamRoles: () => http.get<IamRoleList>('/iam/roles'),
+
+  iamUsers: (keyword = '', limit = 20) =>
+    http.get<IamUserList>(
+      `/iam/users?keyword=${encodeURIComponent(keyword)}&limit=${limit}`,
+    ),
+}
+
+/** IAM 角色目录项。`code` 是规则里要填的角色码。 */
+export interface IamRole {
+  code: string
+  name?: string | null
+  category?: string | null
+  enabled: boolean
+}
+
+export interface IamRoleList {
+  enabled: boolean
+  roles: IamRole[]
+}
+
+/** IAM 用户目录项。`username` 是责任人等字段里要填的值。 */
+export interface IamUser {
+  username: string
+  displayName?: string | null
+  status?: string | null
+}
+
+export interface IamUserList {
+  enabled: boolean
+  users: IamUser[]
+}
+
+/** 角色权限矩阵（只读视图）。 */
+export interface PolicyMatrix {
+  enforced?: boolean
+  configured: boolean
+  default: 'allow' | 'deny'
+  parseError?: string
+  note?: string
+  /** 列：`__anonymous__` 表示无角色（匿名）；其余是规则里出现过的角色名。 */
+  roles: string[]
+  models: PolicyMatrixModel[]
+}
+
+export interface PolicyMatrixModel {
+  name: string
+  datasets: Array<{
+    name: string
+    cells: Record<string, PolicyMatrixCell>
+  }>
+  metrics: Array<{
+    name: string
+    owner?: string
+    cells: Record<string, PolicyMatrixCell>
+  }>
+}
+
+export interface PolicyMatrixCell {
+  verdict: 'ALLOW' | 'DENY'
+  /** 命中的规则名。空 = 按 default 处理。 */
+  rule?: string
+  rowScope?: {
+    kind: 'UNRESTRICTED' | 'RESTRICTED'
+    filters?: Array<{ field: string; operator: string; value?: string }>
+  }
+  maskedFields?: string[]
 }
 
 /** 结构化写策略的输入。形状与 PolicyLoader 的输出对齐。 */
@@ -817,6 +923,24 @@ export interface PolicyStructureInput {
     rows?: Array<{ field: string; operator: string; value?: string }>
     mask?: string[]
   }>
+}
+
+/** 持久化的规则行（带 id/position）。 */
+export interface PolicyRuleRow extends PolicyRuleView {
+  id: number
+  position: number
+}
+
+export interface PolicyRuleWriteRequest {
+  name: string
+  roles: string[]
+  effect: 'allow' | 'deny'
+  metric?: string
+  dataset?: string
+  rows?: Array<{ field: string; operator: string; value?: string }>
+  mask?: string[]
+  rev: number
+  by: string
 }
 
 /** 策略文档（原文 + 解析结果）。 */
@@ -840,6 +964,8 @@ export interface PolicyDoc {
     default: 'allow' | 'deny'
     rules: PolicyRuleView[]
   }
+  /** 规则行（带持久化 id/position，按生效顺序）。 */
+  rules?: PolicyRuleRow[]
   /** 库里那份解析不了时的原因。有它就说明现在跑的是全拒。 */
   parseError?: string
   /**
@@ -978,19 +1104,29 @@ export interface AuditPage {
 
 // ── 数据源 ──
 
+export interface DataSourcePool {
+  maxSize: number
+  minIdle: number
+  connectionTimeoutMs: number
+  idleTimeoutMs: number
+  maxLifetimeMs: number
+}
+
 export interface DataSourceEntry {
   id: number
   name: string
   jdbcUrl: string
   username: string | null
   dialect: string
-  /** 密码所在的环境变量名。**不是密码本身**。 */
-  passwordEnv: string
   description: string | null
   rev: number
   updatedBy: string | null
-  /** 那个环境变量现在有没有值。`false` = 现在连不上。 */
-  passwordPresent: boolean
+  /** 是否已保存加密密码。**明文与密文都不会返回**。 */
+  passwordSet: boolean
+  passwordKeyId?: string | null
+  passwordUpdatedAt?: string
+  /** 该数据源的连接池参数。 */
+  pool: DataSourcePool
 }
 
 

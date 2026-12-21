@@ -8,6 +8,8 @@ import {
   type OntologyVersion,
 } from '../api/admin'
 import { ApiError, errorMessage } from '../api/http'
+import { can, currentIdentity, isAuthenticated, isIamEnabled } from '../composables/useSession'
+import { P } from '../permissions'
 
 /**
  * 本体的编辑页。见 ADR-0014。
@@ -32,6 +34,9 @@ import { ApiError, errorMessage } from '../api/http'
  * 反向（YAML → 表单）随时可以，因为它是解析，不丢东西。
  */
 const props = defineProps<{ name: string }>()
+
+/** 编辑本体（新草稿 / 保存 / 发布）。没有权限时页面只读。 */
+const canEdit = computed(() => can(P.ACTION_ONTOLOGY_EDIT))
 
 const versions = ref<Omit<OntologyVersion, 'doc'>[]>([])
 const current = ref<OntologyVersion | null>(null)
@@ -86,8 +91,18 @@ const publishWarning = ref('')
 const publishing = ref(false)
 const publishError = ref('')
 
-const actor = ref(localStorage.getItem('cairn.actor') || 'anonymous')
+const actor = ref(
+  localStorage.getItem('cairn.actor')
+    || currentIdentity.value?.username
+    || 'anonymous',
+)
 watch(actor, (v) => localStorage.setItem('cairn.actor', v))
+/** IAM 已认证时操作人不可自填，只显示登录身份。 */
+const iamActor = computed(() =>
+  isIamEnabled.value && isAuthenticated.value
+    ? (currentIdentity.value?.username ?? actor.value)
+    : null,
+)
 
 // ── 发布确认弹窗 ──
 const showPublish = ref(false)
@@ -300,7 +315,7 @@ async function save(): Promise<void> {
   saveOk.value = ''
   try {
     const updated = await api.updateOntologyDraft(
-      current.value.id, doc.value, current.value.rev, actor.value)
+      current.value.id, doc.value, current.value.rev, iamActor.value || actor.value)
     current.value = updated
     doc.value = updated.doc ?? ''
     saveOk.value = `已保存（rev ${updated.rev}）`
@@ -371,7 +386,7 @@ async function newDraft(): Promise<void> {
   try {
     // 新建的草稿要**立刻打开** —— load() 默认打开已发布版本，
     // 不切过去的话用户会看到左边多了个草稿、右边还是旧内容。
-    const created = await api.createOntologyDraft(props.name, initialDoc(), actor.value)
+    const created = await api.createOntologyDraft(props.name, initialDoc(), iamActor.value || actor.value)
     await load()
     await open(created.id)
   } catch (e: unknown) {
@@ -391,7 +406,7 @@ async function publish(): Promise<void> {
   publishing.value = true
   publishError.value = ''
   try {
-    const result = await api.publishOntology(current.value.id, actor.value)
+    const result = await api.publishOntology(current.value.id, iamActor.value || actor.value)
     const broken = result.affectedFieldCount ?? 0
     showPublish.value = false
     // 两个都刷新：load() 换生效版本，loadConceptState() 换成新的悬空/引用状态。
@@ -485,7 +500,8 @@ watch(() => props.name, () => {
       </div>
       <label class="actor field">
         <span class="label">操作人</span>
-        <input v-model="actor" class="input" aria-label="操作人" />
+        <input v-if="!iamActor" v-model="actor" class="input" aria-label="操作人" />
+        <span v-else class="identity-chip mono" aria-label="操作人">{{ iamActor }}</span>
       </label>
     </header>
 
@@ -500,7 +516,7 @@ watch(() => props.name, () => {
         <template v-if="versions.length === 0">
           <strong>这个本体还没有任何版本。</strong>
           写在版本里的内容才算数 —— 建一个草稿，把概念写进去，再发布。
-          <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+          <button v-if="canEdit" class="btn btn-primary btn-sm" type="button" @click="newDraft">
             创建第一个草稿
           </button>
         </template>
@@ -527,7 +543,7 @@ watch(() => props.name, () => {
       <aside class="versions" aria-label="版本列表">
         <div class="versions-head">
           <span class="label">版本</span>
-          <button class="btn btn-quiet btn-sm" type="button" @click="newDraft">
+          <button v-if="canEdit" class="btn btn-quiet btn-sm" type="button" @click="newDraft">
             ＋ 新草稿
           </button>
         </div>
@@ -554,6 +570,7 @@ watch(() => props.name, () => {
           </div>
           <div class="editor-actions">
             <button
+              v-if="canEdit"
               class="btn btn-primary btn-sm"
               type="button"
               :disabled="saving || !dirty || current.status !== 'DRAFT'"
@@ -562,7 +579,7 @@ watch(() => props.name, () => {
               {{ saving ? '保存中…' : '保存' }}
             </button>
             <button
-              v-if="current.status === 'DRAFT'"
+              v-if="current.status === 'DRAFT' && canEdit"
               class="btn btn-publish btn-sm"
               type="button"
               :disabled="publishing || dirty"
@@ -682,7 +699,7 @@ watch(() => props.name, () => {
                 ＋ 新增概念
               </button>
               <button class="btn btn-primary btn-sm" type="button"
-                :disabled="!formDirty" @click="applyForm">
+                :disabled="!formDirty || !canEdit" @click="applyForm">
                 写回编辑器
               </button>
             </div>
@@ -699,7 +716,7 @@ watch(() => props.name, () => {
           v-model="doc"
           class="editor mono"
           spellcheck="false"
-          :readonly="current.status !== 'DRAFT'"
+          :readonly="current.status !== 'DRAFT' || !canEdit"
           aria-label="Ossie 本体文档"
         />
 
@@ -783,7 +800,7 @@ watch(() => props.name, () => {
           点和上面的「＋ 新草稿」开始 —— 会给你一份带两级示例的概念层级，
           改完保存、再发布。
         </p>
-        <button class="btn btn-primary btn-sm" type="button" @click="newDraft">
+        <button v-if="canEdit" class="btn btn-primary btn-sm" type="button" @click="newDraft">
           ＋ 新草稿
         </button>
       </div>
@@ -853,6 +870,7 @@ watch(() => props.name, () => {
         <div class="modal-actions">
           <button class="btn btn-quiet" type="button" @click="showPublish = false">取消</button>
           <button
+            v-if="canEdit"
             class="btn btn-publish"
             type="button"
             :disabled="publishing || impactLoading"
@@ -923,11 +941,13 @@ watch(() => props.name, () => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 2px;
   margin: var(--space-3) 0;
-  padding: var(--space-1);
-  background: var(--surface-sunk);
-  border-radius: calc(var(--radius) + 2px);
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
   width: fit-content;
 }
 
@@ -936,9 +956,15 @@ watch(() => props.name, () => {
   background: transparent;
   color: var(--ink-soft);
   font: inherit;
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .mode-btn:hover:not(:disabled) { color: var(--ink); }
@@ -946,9 +972,10 @@ watch(() => props.name, () => {
 .mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .mode-active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-sm, 0 1px 2px rgb(0 0 0 / 0.06));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
 .mode-hint {

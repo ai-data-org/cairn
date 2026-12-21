@@ -42,7 +42,7 @@ returns     3 条
 
 ### 在页面上操作
 
-1. 打开配置台：`http://127.0.0.1:8081/console/ontologies`
+1. 打开配置台：`http://127.0.0.1:8080/console/ontologies`
 2. 点右上角 **「新建本体」**
 3. 名字填 `retail_org`，说明填「零售业务的概念层级」
 4. 点 **「创建」** → 会自动跳到本体详情页
@@ -89,7 +89,7 @@ returns     3 条
 
 ### 在页面上操作
 
-1. 打开：`http://127.0.0.1:8081/console/models`
+1. 打开：`http://127.0.0.1:8080/console/models`
 2. 点 **「新建模型」** → 名字 `retail`
 3. 进详情页，点 **「＋ 新草稿」**
 4. 切到 **YAML 模式**，替换成 `03-model.yaml` 的内容
@@ -113,8 +113,9 @@ returns     3 条
 
 - **数据集**：customers / products / orders / order_items / returns 五张卡片
 - 点任意一张的「字段 N」可以展开，看到字段表格
-- **概念** 列是只读的（灰色的「华东」「Category」）—— 改概念归属走单独的入口
 - **关系** 表格能看到 `MANY_TO_ONE` 基数
+- 页面下方的 **「概念归属」** 列出每个字段当前挂的概念（`customers.region → 华东大区`、
+  `products.category → Category`），草稿里可直接改下拉；改完记得点「保存」
 
 试着改一个字段的说明、点「写回编辑器」，再点「保存」。
 **注意**：表单写回会重排 YAML 格式并丢掉行间注释，但 `ai_context` 这些字段会原样保留。
@@ -150,7 +151,7 @@ returns     3 条
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue"],"groupBy":["customers.region"]}'
 ```
 
 **期望结果**（对着第 0 步的数据手算）：
@@ -184,7 +185,7 @@ GROUP BY c.region;
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue","units_sold"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue","units_sold"],"groupBy":["customers.region"]}'
 ```
 
 **这个查询能成功**，因为 `revenue` 和 `units_sold` 来自**两个不同的事实表**
@@ -223,7 +224,7 @@ FROM c0 JOIN c1 USING (region)
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],"groupBy":["order_items.quantity"]}'
+  -d '{"model":"retail","metrics":["revenue"],"groupBy":["order_items.quantity"]}'
 ```
 
 **这次会被拒绝**（HTTP 422）：
@@ -259,7 +260,7 @@ Cairn 拒绝是对的：它给不出这个数字，而给一个"看起来合理"
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue","refund_amount"],"groupBy":["customers.region"]}'
+  -d '{"model":"retail","metrics":["revenue","refund_amount"],"groupBy":["customers.region"]}'
 ```
 
 **这次会成功，但走的是分治聚合**。看返回的 `plan`：
@@ -286,7 +287,7 @@ curl -s -X POST http://127.0.0.1:8080/query \
 ```bash
 curl -s -X POST http://127.0.0.1:8080/query \
   -H 'Content-Type: application/json' \
-  -d '{"metrics":["revenue"],
+  -d '{"model":"retail","metrics":["revenue"],
        "groupBy":["customers.region"],
        "filters":[{"field":"customers.region","operator":"EQ","value":"华东大区"}]}'
 ```
@@ -294,7 +295,7 @@ curl -s -X POST http://127.0.0.1:8080/query \
 **看返回的 SQL**：
 
 ```sql
-WHERE "customers"."region" IN (?, ?, ?)    -- 三个参数
+WHERE `customers`.`region` IN (?, ?, ?)    -- 三个参数（MySQL 方言；PostgreSQL 反引号换成双引号）
 ```
 
 参数是 `华东大区`、`华东`、`华南`（实测顺序是 `华东`、`华东大区`、`华南`，
@@ -324,9 +325,11 @@ WHERE "customers"."region" IN (?, ?, ?)    -- 三个参数
 ## 第 5 步：用 MCP 让 AI 帮你查（可选）
 
 ```bash
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/cairn'
+export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 export CAIRN_JDBC_URL='jdbc:mysql://127.0.0.1:3306/cairn_retail'
 export CAIRN_JDBC_USER=root CAIRN_JDBC_PASSWORD=...
-./bin/cairn mcp --store --open
+./bin/cairn mcp --open
 ```
 
 把这段接到 Claude Code 后，你可以直接问：
@@ -370,6 +373,8 @@ AI 会调用 `get_dimensions` 拿到**安全的维度**（它看不到会 fan-ou
 - **日常改字段、加数据集** → 表单
 - **写注释、用表单没覆盖的字段** → YAML
 - 表单写回会重排格式并**丢掉行间注释**，需要保留注释就留在 YAML 模式
+- 概念归属既可以在模型页的「概念归属」面板改（只改草稿文本、需再点保存），
+  也可以直接在 YAML 里写 `nonportable_extensions: [{vendor_name: cairn, data: {concept: 华东大区}}]`
 
 ---
 
