@@ -51,7 +51,7 @@ Cairn 的立场只有一句话：
 | **模型格式** | 直接读写 **Apache Ossie** 文档 | 已是行业标准，自造格式等于自绝于生态 |
 | **指标语义** | 遵循 Ossie 的 model / dataset / metric / field 抽象 | 与 MetricFlow、Cube、AtScale 的字段可互转 |
 | **本体层** | 实现 Ossie 第四层（ontology）的**可执行**部分 | Ossie 定义了本体格式但**没有参考引擎**，这是真空 |
-| **Agent 接入** | MCP server，8 个工具（`list_metrics` / `describe_metric` / `get_dimensions` / `query_metrics` / `explain_rejection` / `lineage` / `field_impact` / `join_paths`） | MCP 已是 agent 接语义层的事实标准 |
+| **Agent 接入** | MCP server，9 个工具（`list_metrics` / `describe_metric` / `get_dimensions` / `query_metrics` / `explain_rejection` / `rejection_stats` / `lineage` / `field_impact` / `join_paths`） | MCP 已是 agent 接语义层的事实标准 |
 | **正确性** | 基数感知的 join 规划 + fan/chasm trap 判定 | **这是 Cairn 的核心差异，也是唯一值得重写的部分** |
 
 Cairn 不打算替代 MetricFlow 或 Cube。它瞄准的是：**当有人需要一个能对数字负责的
@@ -120,7 +120,7 @@ cairn/
 ├── cairn-common-exec/        SQL 执行、连接池、差分测试。内核不依赖数据库驱动，
 │                             驱动只在这个模块里
 ├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源
-├── cairn-app-mcp/            MCP server（stdio）：8 个工具，含 lineage / field_impact /
+├── cairn-app-mcp/            MCP server（stdio）：9 个工具，含 lineage / field_impact / rejection_stats /
 │                             join_paths；query_metrics 带回证据包
 ├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
 ├── examples/                 可运行示例：零售、便利店（建表/种子/本体/模型/校验）、TPC-DS
@@ -161,7 +161,7 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 - 加载 → 权限 → 规划 → 生成 SQL，带 HTTP 服务
 - 配置管理台（模型/本体编辑、体检、预览、发布、影响面回放）
 - 本体子类型闭包（`extends`），按父概念筛选自动展开
-- MCP server（stdio），8 个工具，`get_dimensions` 只返回安全维度
+- MCP server（stdio），9 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
 审计查询界面、数据源注册（密码加密落库、连接池可配）、Dockerfile + compose。
@@ -593,7 +593,7 @@ export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 }
 ```
 
-八个工具：
+九个工具：
 
 | 工具 | 作用 | 与「只有 REST」的差异 |
 |---|---|---|
@@ -602,6 +602,7 @@ export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 | `get_dimensions` | 某指标能安全组合的维度 | **只返回能编译通过的** —— 把不确定性挡在 agent 决策之前 |
 | `query_metrics` | 执行 | 拒绝时返回可重试的替代方案，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么拒绝 | Cairn 独有 |
+| `rejection_stats` | 最近 N 天拒绝按原因聚合（fixableBy / 修复建议 / 受影响关系） | 把拒绝变成模型修复清单 |
 | `lineage` | 指标从哪里来 | 读哪些物理表、语义 dataset、字段 |
 | `field_impact` | 改一个字段会影响谁 | 受影响指标 + 字段用在哪些关系 |
 | `join_paths` | 两张表之间有哪些 join 路径 | 每条路径是否放大行数与安全证明 |

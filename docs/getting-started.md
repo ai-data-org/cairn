@@ -51,7 +51,7 @@ chasm trap（两个事实表直接 join 互相乘）、跨粒度聚合不可加�
 | 审计 | 记录谁在什么时候查了什么、结果如何（只记意图与事实，不记返回数据） |
 | 证据包 | 每次成功的查询都附带「这个数字凭什么对」的逐条判定 |
 | 配置管理台 | Vue 3 网页：模型、本体、血缘、试查、策略、审计、治理、数据源 |
-| MCP 接入 | stdio MCP server，8 个工具给 AI Agent 用 |
+| MCP 接入 | stdio MCP server，9 个工具给 AI Agent 用 |
 
 ---
 
@@ -97,7 +97,7 @@ Cairn 库**（默认 8080）。Cairn 库（模型、本体、策略、数据源�
 | 驱动 | MySQL Connector/J、PostgreSQL JDBC（`cairn-common-exec` 运行时依赖） | 内核模块不依赖驱动 |
 | 测试 | JUnit 5.11.4 + AssertJ 3.27 + JaCoCo（`mvn verify` 查覆盖率门禁） | 差分测试跑真实 MySQL / PostgreSQL |
 | 控制台前端 | **Vue 3.5 + vue-router 4.5 + Vite 6 + TypeScript 5.7** | 产物打进 `cairn-app-web` 静态资源，访问 `/console/` |
-| MCP | MCP Java SDK 0.17.2（`mcp-json-jackson3`） | stdio 传输，8 个工具 |
+| MCP | MCP Java SDK 0.17.2（`mcp-json-jackson3`） | stdio 传输，9 个工具 |
 | 容器 | 多阶段 Dockerfile：`node:22-alpine` → `maven:3.9-eclipse-temurin-21` → `eclipse-temurin:21-jre` | 非 root 运行，自带 `HEALTHCHECK` |
 
 ### 3.2 模块结构
@@ -111,7 +111,7 @@ cairn/
 ├── cairn-app-web/            Spring Boot 应用：查询端点 + 配置台 + 静态资源
 ├── cairn-app-mcp/            MCP server（stdio）：list_metrics / describe_metric /
 │                             get_dimensions / query_metrics / explain_rejection /
-│                             lineage / field_impact / join_paths
+│                             rejection_stats / lineage / field_impact / join_paths
 ├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
 ├── examples/                 可运行示例：retail、c-store（便利店）、TPC-DS、minimal
 ├── docs/                     设计文档、SOP、本地开发、ADR
@@ -709,6 +709,11 @@ rules:                        # 按顺序匹配，第一条命中生效
   时间范围（最近 1 / 7 / 30 / 90 天，默认 7）、**清空**。
 - 审计表不可用/接口失败时页面明确报错提示，不会显示空列表误导成「没人查过」。
 - 统计卡：结论分布、高频拒绝原因、被拒最多的形状（指标+维度组合）、最常被查的指标、最活跃的用户。
+- **拒绝统计面板**（`GET /api/v1/audit/rejection-stats?days=7`）：按原因聚合最近 N 天的被拒查询，
+  每条原因带「谁来修」（`fixableBy`：AGENT 自己能改 / MODEL_AUTHOR 改模型 / ADMIN 给权限）、
+  一句话结论、修复建议，以及模型体检里对应的受影响关系名（如缺基数的那条 relationship）——
+  把拒绝变成一份可执行的模型修复清单。MCP 工具 `rejection_stats` 返回同一结构（MCP 未接审计库时
+  `available=false` 并说明原因，不显示成「没有拒绝」）。
 - 明细表：时间 / 用户 / 结论 / 指标 / 维度 / 筛选字段 / 行数 / 耗时 / 详情
   （展开可看 SQL、错误信息、trace id、是否截断）；每页 50 条。
 - 接口不返回筛选条件的参数值（`params` 原值），敏感字段名由 `CAIRN_AUDIT_SENSITIVE_FIELDS` 控制脱敏。
@@ -820,6 +825,7 @@ rules:                        # 按顺序匹配，第一条命中生效
 | `/query` | POST | 编译并执行，返回数据 |
 | `/api/v1/meta` | GET | `{dialect, iamEnabled}` |
 | `/api/v1/cluster/status` | GET | 多实例同步状态：`{syncCount, lastSyncAt, syncIntervalMs, syncOnRequest, lastError}` |
+| `/api/v1/audit/rejection-stats` | GET | 拒绝统计（`days` 默认 7）：按原因聚合、`fixableBy`、建议、受影响关系 |
 | `/api/v1/concepts` | GET | 生效本体的概念树 |
 | `/api/v1/search` | GET | 跨模型搜索（`q`、`kind`、`limit`） |
 | `/api/v1/try` | POST | 试查（`{user, roles, attrs, query}`；IAM 下忽略身份字段） |
@@ -996,7 +1002,7 @@ export CAIRN_JDBC_PASSWORD='<密码>'
 - 没配业务库时 MCP 仍可启动：`query_metrics` 只编译返回 SQL、不执行；
 - stdout 是协议通道，所有日志走 stderr（不要自己往 stdout 打印东西）。
 
-八个工具：
+九个工具：
 
 | 工具 | 作用 |
 |---|---|
@@ -1005,6 +1011,7 @@ export CAIRN_JDBC_PASSWORD='<密码>'
 | `get_dimensions` | 某指标能安全组合的维度（**只返回真编译通过的**） |
 | `query_metrics` | 执行查询；拒绝时返回可重试替代方案，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么被拒 |
+| `rejection_stats` | 最近 N 天被拒查询按原因聚合：次数、谁来修（AGENT/MODEL_AUTHOR/ADMIN）、怎么修、受影响的 relationship |
 | `lineage` | 指标从哪里来（物理表、语义数据集、字段） |
 | `field_impact` | 改一个字段会影响谁（受影响指标 + 字段用在哪些关系） |
 | `join_paths` | 两张表之间有哪些 join 路径、是否放大行数与安全证明 |

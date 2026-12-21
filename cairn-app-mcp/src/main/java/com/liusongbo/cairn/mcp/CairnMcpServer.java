@@ -231,6 +231,24 @@ public final class CairnMcpServer {
                     return render(jsonMapper, tools.joinPaths(from, to));
                 }));
 
+        specs.add(tool("rejection_stats",
+                "最近 N 天被拒绝的查询按原因聚合：每条原因有多少次、该由谁修"
+                        + "（AGENT 自己能改 / MODEL_AUTHOR 改模型 / ADMIN 给权限）、"
+                        + "怎么修、以及模型体检里对应的受影响关系名。"
+                        + "用来回答「模型该改哪里」「为什么大家总被拒」。",
+                objectSchema(Map.of(
+                        "days", Map.of("type", "integer",
+                                "description", "时间窗（天），默认 7，限制 1..365")),
+                        List.of()),
+                (exchange, req) -> {
+                    try {
+                        Integer days = intOrNull(req.arguments(), "days");
+                        return render(jsonMapper, tools.rejectionStats(days));
+                    } catch (IllegalArgumentException e) {
+                        return err(jsonMapper, e.getMessage());
+                    }
+                }));
+
         specs.add(tool("explain_rejection",
                 "解释一次查询为什么会被拒绝。参数与 query_metrics 相同 —— "
                         + "把失败的那次原样传进来。返回原因、可操作的修复建议，"

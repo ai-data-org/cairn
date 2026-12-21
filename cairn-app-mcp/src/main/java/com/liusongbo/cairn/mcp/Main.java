@@ -150,7 +150,23 @@ public final class Main {
                 model.name(), model.datasets().size(), model.metrics().size(),
                 dialect.name());
 
-        var tools = new CairnTools(model, policy, dialect, ontology, runner);
+        var auditMapper = session.getMapper(com.liusongbo.cairn.web.mapper.CairnAuditMapper.class);
+        var auditQuery = new com.liusongbo.cairn.web.audit.AuditQuery(auditMapper);
+        var findings = com.liusongbo.cairn.spec.ossie.ModelLint.check(model);
+        java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView> rejectionStats = days -> {
+            if (!auditQuery.configured()) {
+                return com.liusongbo.cairn.web.audit.RejectionStatsView.unavailable(
+                        "服务端没有接审计库，查不到拒绝统计。");
+            }
+            if (!auditQuery.available()) {
+                return com.liusongbo.cairn.web.audit.RejectionStatsView.unavailable(
+                        "审计库已连接，但 cairn_audit 表不存在。");
+            }
+            int d = Math.max(1, Math.min(days, 365));
+            return com.liusongbo.cairn.web.audit.RejectionStatsView.build(
+                    d, auditQuery.rejectionRows(d), findings);
+        };
+        var tools = new CairnTools(model, policy, dialect, ontology, runner, rejectionStats);
         var server = new CairnMcpServer(tools);
 
         McpJsonMapper jsonMapper = CairnMcpJson.mapper();

@@ -1,7 +1,7 @@
 # 路线：从「能对数字负责」到「agent 用得对」
 
 > 写于 2026-12-11，基于 [与 Datus-agent 的对比](datus-comparison.md)
-> 当前状态见 [README](../README.md)「状态」：M0–M10 完成，8 个 MCP 工具。
+> 当前状态见 [README](../README.md)「状态」：M0–M10 完成，9 个 MCP 工具（含 L3.3 `rejection_stats`）。
 
 ## 先说清楚：往 agent 上做，不等于做成 agent 平台
 
@@ -42,7 +42,7 @@ L1  基础语义接口        ← 已完成（M5）
 
 ## L1：基础语义接口 —— 已完成
 
-现状（`cairn-app-mcp`，8 个工具）：
+现状（`cairn-app-mcp`，9 个工具）：
 
 | 工具 | 作用 |
 |---|---|
@@ -51,6 +51,7 @@ L1  基础语义接口        ← 已完成（M5）
 | `get_dimensions` | **只返回能编译通过的维度**（逐个真编译） |
 | `query_metrics` | 执行，拒绝时给可行动原因，结果带证据包 |
 | `explain_rejection` | 解释上一次为什么被拒 |
+| `rejection_stats` | 最近 N 天拒绝按原因聚合，指向模型该改哪里（L3.3） |
 | `lineage` | 指标读了哪些物理表 / dataset / 字段 |
 | `field_impact` | 改一个字段会影响哪些指标与关系 |
 | `join_paths` | 两表之间的所有 join 路径及每步基数 |
@@ -274,6 +275,10 @@ enum RejectionReason {
 ```
 
 这直接把「模型该改哪里」告诉人，**是把 Cairn 的拒绝变成生产力**。
+
+**状态：已完成。** 实现为 `GET /api/v1/audit/rejection-stats?days=7`（审计页拒绝统计面板）与 MCP 工具
+`rejection_stats`：按原因聚合，附带 `fixableBy`、`hint`、`suggestion`，并把模型体检发现对应到
+`affectedRelationships`（如缺基数的那条 relationship）。
 
 ---
 

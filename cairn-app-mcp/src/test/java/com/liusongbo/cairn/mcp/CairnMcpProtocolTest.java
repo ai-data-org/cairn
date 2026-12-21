@@ -158,7 +158,7 @@ class CairnMcpProtocolTest {
     }
 
     @Test
-    @DisplayName("握手后能看到全部 8 个工具")
+    @DisplayName("握手后能看到全部 9 个工具")
     void listsTools() {
         client = connect();
 
@@ -168,7 +168,7 @@ class CairnMcpProtocolTest {
                 .containsExactlyInAnyOrder(
                         "list_metrics", "describe_metric", "get_dimensions",
                         "query_metrics", "join_paths", "lineage", "field_impact",
-                        "explain_rejection");
+                        "rejection_stats", "explain_rejection");
     }
 
     @Test

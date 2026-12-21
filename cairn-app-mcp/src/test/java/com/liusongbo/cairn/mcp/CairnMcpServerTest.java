@@ -149,7 +149,7 @@ class CairnMcpServerTest {
 
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
-    @DisplayName("tools/list 返回全部 5 个工具，schema 都是 object 且 required 正确")
+    @DisplayName("tools/list 返回全部工具，schema 都是 object 且 required 正确")
     void listsTools() throws Exception {
         var h = handshake(tools());
         send(h.toServer(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
@@ -157,7 +157,7 @@ class CairnMcpServerTest {
         var r = readJson(h.fromServer());
         var tools = r.get("result").get("tools");
 
-        assertThat(tools).hasSize(8);
+        assertThat(tools).hasSize(9);
         var byName = new java.util.HashMap<String, JsonNode>();
         for (var t : tools) {
             byName.put(t.get("name").asText(), t);
@@ -239,6 +239,21 @@ class CairnMcpServerTest {
         assertThat(d.get("status").asText()).isEqualTo("rejected");
         assertThat(d.get("reason").asText()).isNotBlank();
         assertThat(d.get("suggestion").asText()).isNotBlank();
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @DisplayName("tools/call rejection_stats：没有审计来源时返回 available=false 的说明")
+    void callRejectionStats() throws Exception {
+        var h = handshake(tools());
+        send(h.toServer(), "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"rejection_stats\",\"arguments\":{\"days\":7}}}");
+
+        var r = readJson(h.fromServer()).get("result");
+        assertThat(r.get("isError").asBoolean()).isFalse();
+        var d = JSON.readTree(r.get("content").get(0).get("text").asText());
+        assertThat(d.get("available").asBoolean()).isFalse();
+        assertThat(d.get("reason").asText()).contains("审计");
     }
 
     @Test

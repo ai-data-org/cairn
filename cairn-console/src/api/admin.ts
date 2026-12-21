@@ -782,6 +782,13 @@ export const api = {
     return http.get<AuditPage>(`/audit${qs ? '?' + qs : ''}`)
   },
 
+  /**
+   * 拒绝统计：按拒绝原因聚合最近 N 天的被拒查询，给出谁该修、怎么修、
+   * 哪些 relationship 受影响 —— 把拒绝变成一份模型修复清单（路线 L3.3）。
+   */
+  rejectionStats: (days = 7) =>
+    http.get<RejectionStats>(`/audit/rejection-stats?days=${days}`),
+
   // ── 权限策略（ADR-0007 默认拒绝）──
 
   /**
@@ -1083,6 +1090,32 @@ export interface AuditEntry {
 export interface AuditCount {
   key: string
   count: number
+}
+
+/** 一个拒绝原因的汇总（GET /api/v1/audit/rejection-stats）。 */
+export interface RejectionReasonStat {
+  reason: string
+  count: number
+  /** 谁来修：AGENT 自己能改 / MODEL_AUTHOR 改模型 / ADMIN 给权限；未知原因时缺失 */
+  fixableBy?: 'AGENT' | 'MODEL_AUTHOR' | 'ADMIN' | string
+  recoverable?: boolean
+  hint: string
+  suggestion?: string
+  /** 模型体检里同类的受影响关系名（如缺基数的那条 relationship） */
+  affectedRelationships?: string[]
+}
+
+/** 拒绝统计（GET /api/v1/audit/rejection-stats）。 */
+export interface RejectionStats {
+  /** `false` = 查不了（没接审计库 / 表不存在），**不是「没有拒绝」**。 */
+  available: boolean
+  reason?: string
+  period?: string
+  days?: number
+  totalRejections?: number
+  /** 按「谁来修」汇总的次数 */
+  byFixableBy?: Record<string, number>
+  byReason?: RejectionReasonStat[]
 }
 
 export interface AuditPage {

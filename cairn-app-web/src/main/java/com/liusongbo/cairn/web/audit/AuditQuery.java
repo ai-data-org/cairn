@@ -115,6 +115,29 @@ public class AuditQuery {
         return new Page(entries, total, f.page(), f.size(), stats);
     }
 
+    /** 一条被拒记录里统计需要的字段。不含参数值与 SQL。 */
+    public record RejectionRow(String reason, List<String> metrics) {
+    }
+
+    /**
+     * 时间窗内的被拒记录（只要 outcome=REJECTED）。
+     *
+     * <p>供拒绝原因统计使用：只取 reason 与 metrics，不取参数值/SQL/user 原文。
+     * 时间窗与 {@link Filter#days()} 同样限制在 1..365 天。
+     */
+    public List<RejectionRow> rejectionRows(int days) {
+        int d = Math.max(1, Math.min(days, 365));
+        Instant since = Instant.now().minus(Duration.ofDays(d));
+        List<CairnAudit> rows = mapper.selectList(new LambdaQueryWrapper<CairnAudit>()
+                .eq(CairnAudit::getOutcome, "REJECTED")
+                .ge(CairnAudit::getAtTime, since));
+        List<RejectionRow> out = new ArrayList<>();
+        for (CairnAudit r : rows) {
+            out.add(new RejectionRow(r.getReason(), AdminSupport.splitCsv(r.getMetrics())));
+        }
+        return out;
+    }
+
     private static Stats stats(List<CairnAudit> rows) {
         return new Stats(
                 outcomeHistogram(rows),

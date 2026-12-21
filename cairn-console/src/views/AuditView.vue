@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, type AuditEntry, type AuditPage } from '../api/admin'
+import { api, type AuditEntry, type AuditPage, type RejectionStats } from '../api/admin'
 import { errorMessage } from '../api/http'
 
 /**
@@ -35,6 +35,7 @@ const size = 50
 const loading = ref(false)
 const error = ref('')
 const result = ref<AuditPage | null>(null)
+const rejectionStats = ref<RejectionStats | null>(null)
 
 const entries = computed<AuditEntry[]>(() => result.value?.entries ?? [])
 const available = computed(() => result.value?.available === true)
@@ -59,17 +60,23 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    result.value = await api.queryAudit({
-      days: days.value,
-      user: userId.value.trim() || undefined,
-      outcome: outcome.value || undefined,
-      q: keyword.value.trim() || undefined,
-      page: page.value,
-      size,
-    })
+    const [pageResult, stats] = await Promise.all([
+      api.queryAudit({
+        days: days.value,
+        user: userId.value.trim() || undefined,
+        outcome: outcome.value || undefined,
+        q: keyword.value.trim() || undefined,
+        page: page.value,
+        size,
+      }),
+      api.rejectionStats(days.value).catch(() => null),
+    ])
+    result.value = pageResult
+    rejectionStats.value = stats
   } catch (e: unknown) {
     error.value = errorMessage(e)
     result.value = null
+    rejectionStats.value = null
   } finally {
     loading.value = false
   }
@@ -132,6 +139,24 @@ const OUTCOME_LABEL: Record<string, string> = {
   COMPILED: '只编译',
   REJECTED: '被拒',
   FAILED: '失败',
+}
+
+/** 谁来修的标签与说明。未知值不猜，显示原样。 */
+const FIXABLE_LABEL: Record<string, string> = {
+  AGENT: '调用方可改',
+  MODEL_AUTHOR: '改模型',
+  ADMIN: '找管理员',
+}
+
+const FIXABLE_TONE: Record<string, string> = {
+  AGENT: 'tag',
+  MODEL_AUTHOR: 'tag-warn',
+  ADMIN: 'tag-danger',
+}
+
+function fixableLabel(v: string | undefined): string {
+  if (!v) return '未知'
+  return FIXABLE_LABEL[v] ?? v
 }
 
 /** 展开 SQL 的那一行。一次只看一条 —— 同时展开多条会看不出是哪条。 */
@@ -279,6 +304,73 @@ onMounted(load)
           </ul>
           <p v-else class="field-note">没有用户记录。</p>
         </div>
+      </div>
+
+      <!-- 拒绝统计：不只数次数，还给「谁来修 / 怎么修 / 哪条关系受影响」——
+           把拒绝变成一份可执行的模型修复清单（路线 L3.3）。 -->
+      <div v-if="rejectionStats" class="rejection-panel">
+        <div class="rejection-head">
+          <h2 class="rejection-title">
+            拒绝统计
+            <span class="panel-sub">最近 {{ rejectionStats.days ?? days }} 天 · 按原因聚合 · 「拒绝」本身是正常结果，重复出现才说明模型或策略该改了</span>
+          </h2>
+          <span v-if="rejectionStats.available" class="rejection-total mono">
+            共 {{ rejectionStats.totalRejections ?? 0 }} 次被拒
+          </span>
+        </div>
+
+        <div v-if="!rejectionStats.available" class="note note-warn" role="alert">
+          <strong>查不到拒绝统计。</strong>
+          {{ rejectionStats.reason }}
+        </div>
+
+        <template v-else>
+          <div v-if="(rejectionStats.byReason?.length ?? 0) === 0" class="note">
+            这段时间没有被拒的查询 —— 没有需要修的拒绝原因。
+          </div>
+
+          <template v-else>
+            <div v-if="rejectionStats.byFixableBy" class="fixable-bars">
+              <span
+                v-for="(n, k) in rejectionStats.byFixableBy"
+                :key="k"
+                class="fixable-chip"
+              >
+                <span class="tag" :class="FIXABLE_TONE[k] || 'tag'">{{ fixableLabel(k) }}</span>
+                <b class="mono">{{ n }}</b>
+              </span>
+            </div>
+
+            <ul class="rejection-list">
+              <li
+                v-for="r in rejectionStats.byReason"
+                :key="r.reason"
+                class="rejection-item"
+              >
+                <div class="rejection-item-head">
+                  <span class="mono rejection-reason">{{ r.reason }}</span>
+                  <span class="tag" :class="FIXABLE_TONE[r.fixableBy || ''] || 'tag'">
+                    {{ fixableLabel(r.fixableBy) }}
+                  </span>
+                  <span class="mono rejection-count">{{ r.count }} 次</span>
+                </div>
+                <p class="rejection-hint">{{ r.hint }}</p>
+                <p v-if="r.suggestion" class="rejection-suggestion">
+                  <span class="rejection-label">怎么修</span>
+                  {{ r.suggestion }}
+                </p>
+                <p v-if="r.affectedRelationships?.length" class="rejection-relations">
+                  <span class="rejection-label">受影响关系</span>
+                  <span
+                    v-for="rel in r.affectedRelationships"
+                    :key="rel"
+                    class="mono rejection-rel"
+                  >{{ rel }}</span>
+                </p>
+              </li>
+            </ul>
+          </template>
+        </template>
       </div>
 
       <!-- 空态：说清是「这个条件没有」而不是「系统没有」 -->
@@ -480,6 +572,136 @@ onMounted(load)
 .top-count {
   flex: none;
   font-weight: 600;
+  color: var(--ink);
+}
+
+/* ── 拒绝统计面板 ── */
+.rejection-panel {
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+}
+
+.rejection-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rejection-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.rejection-title .panel-sub {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.rejection-total {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.fixable-bars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+
+.fixable-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+}
+
+.rejection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rejection-item {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-sunk);
+}
+
+.rejection-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 4px;
+}
+
+.rejection-reason {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.rejection-count {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.rejection-hint {
+  margin: 0 0 4px;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.rejection-suggestion,
+.rejection-relations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.rejection-label {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--off-soft);
+  color: var(--ink-faint);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.rejection-rel {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
   color: var(--ink);
 }
 

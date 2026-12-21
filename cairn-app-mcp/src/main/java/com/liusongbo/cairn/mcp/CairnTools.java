@@ -50,14 +50,6 @@ public final class CairnTools {
      */
     private final com.liusongbo.cairn.exec.QueryRunner runner;
 
-    public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
-                      ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner) {
-        this.model = model;
-        this.policy = policy;
-        this.dialect = dialect;
-        this.closure = closure == null ? ConceptClosure.none() : closure;
-        this.runner = runner;
-    }
 
     public SemanticModel model() {
         return model;
@@ -381,6 +373,58 @@ public final class CairnTools {
         }
         out.put("paths", list);
         return out;
+    }
+
+    // ────────────────────────────────────────────────────────
+    // rejection_stats —— 拒绝统计：按原因聚合，指出该改什么
+    // ────────────────────────────────────────────────────────
+
+    /**
+     * 最近 N 天的拒绝统计。由 {@code Main} 注入一个查询函数（查审计库 + 模型体检）。
+     * 为 null 时（测试/未接审计库）返回 available=false 的说明，不假装「没有拒绝」。
+     */
+    private final java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
+            rejectionStats;
+
+    /** 兼容构造：不带拒绝统计来源（返回 available=false）。 */
+    public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
+                      ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner) {
+        this(model, policy, dialect, closure, runner, null);
+    }
+
+    public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
+                      ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner,
+                      java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
+                              rejectionStats) {
+        this.model = model;
+        this.policy = policy;
+        this.dialect = dialect;
+        this.closure = closure == null ? ConceptClosure.none() : closure;
+        this.runner = runner;
+        this.rejectionStats = rejectionStats;
+    }
+
+    /**
+     * 拒绝统计：最近 N 天被拒查询按原因聚合，带 fixableBy / 修复建议 / 受影响的 relationship。
+     *
+     * @param days 时间窗（天），默认 7，限制 1..365
+     */
+    public Map<String, Object> rejectionStats(Integer days) {
+        int d = days == null ? 7 : Math.max(1, Math.min(days, 365));
+        if (rejectionStats == null) {
+            return com.liusongbo.cairn.web.audit.RejectionStatsView.unavailable(
+                    "MCP 没有连接 Cairn 审计库，查不到拒绝统计。").toMap();
+        }
+        try {
+            var view = rejectionStats.apply(d);
+            if (view == null) {
+                return com.liusongbo.cairn.web.audit.RejectionStatsView.unavailable(
+                        "拒绝统计不可用。").toMap();
+            }
+            return view.toMap();
+        } catch (RuntimeException e) {
+            return error("internal", "拒绝统计失败：" + e.getMessage());
+        }
     }
 
     // ────────────────────────────────────────────────────────

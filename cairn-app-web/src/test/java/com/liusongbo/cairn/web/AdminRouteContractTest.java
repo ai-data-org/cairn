@@ -294,6 +294,17 @@ class AdminRouteContractTest {
     }
 
     @Test
+    @DisplayName("/api/v1/audit/rejection-stats：GET 200（可用=false 表未建时也是 200）、其余 405 method")
+    void auditRejectionStats() throws Exception {
+        expect("/api/v1/audit/rejection-stats", new String[][]{
+                st(200), st(405, "method"), st(405, "method"), st(405, "method")});
+
+        var r = call("GET", "/api/v1/audit/rejection-stats?days=7", null);
+        var data = JSON.readTree(r.body()).get("data");
+        assertThat(data.has("available")).isTrue();
+    }
+
+    @Test
     @DisplayName("/api/v1/cluster/status：GET 200（读取同步状态）、其余 405 method")
     void clusterStatus() throws Exception {
         expect("/api/v1/cluster/status", new String[][]{

@@ -288,6 +288,49 @@ class CairnToolsTest {
         }
     }
 
+    @Nested
+    @DisplayName("rejection_stats")
+    class RejectionStats {
+
+        @Test
+        @DisplayName("注入统计来源时返回原因、次数、fixableBy 与受影响关系")
+        void returnsAggregatedStats() {
+            var view = com.liusongbo.cairn.web.audit.RejectionStatsView.build(7,
+                    List.of(new com.liusongbo.cairn.web.audit.AuditQuery.RejectionRow(
+                                    "MISSING_CARDINALITY", List.of("revenue")),
+                            new com.liusongbo.cairn.web.audit.AuditQuery.RejectionRow(
+                                    "MISSING_CARDINALITY", List.of("revenue")),
+                            new com.liusongbo.cairn.web.audit.AuditQuery.RejectionRow(
+                                    "FORBIDDEN", List.of("revenue"))),
+                    List.of(new com.liusongbo.cairn.spec.ossie.ModelLint.Finding(
+                            com.liusongbo.cairn.spec.ossie.ModelLint.Code.MISSING_CARDINALITY,
+                            com.liusongbo.cairn.spec.ossie.ModelLint.Severity.BLOCKING,
+                            "items_to_orders", "缺基数", "补上")));
+            var withStats = new CairnTools(tools.model(), Policies.open(), SqlDialect.MYSQL,
+                    ConceptClosure.none(), null, days -> view);
+
+            var out = withStats.rejectionStats(7);
+
+            assertThat(out.get("available")).isEqualTo(true);
+            assertThat(out.get("totalRejections")).isEqualTo(3);
+            @SuppressWarnings("unchecked")
+            var byReason = (List<Map<String, Object>>) out.get("byReason");
+            assertThat(byReason).hasSize(2);
+            assertThat(byReason.get(0).get("reason")).isEqualTo("MISSING_CARDINALITY");
+            assertThat(byReason.get(0).get("fixableBy")).isEqualTo("MODEL_AUTHOR");
+            assertThat(byReason.get(0).get("hint").toString()).contains("2 次");
+            assertThat(byReason.get(0).get("affectedRelationships")).isEqualTo(List.of("items_to_orders"));
+        }
+
+        @Test
+        @DisplayName("没有统计来源时明确说 available=false，不返回空列表误导")
+        void noSource() {
+            var out = tools.rejectionStats(7);
+            assertThat(out.get("available")).isEqualTo(false);
+            assertThat(out.get("reason").toString()).contains("审计");
+        }
+    }
+
     /** 把 Map 里的列表取成 List<String>，避免通配符推断问题。 */
     @SuppressWarnings("unchecked")
     private static java.util.List<String> strList(Object o) {
