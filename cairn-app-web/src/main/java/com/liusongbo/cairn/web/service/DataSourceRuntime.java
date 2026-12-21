@@ -76,6 +76,8 @@ public class DataSourceRuntime {
     /** 环境变量回落池：仅在注册表为空时按需构建；切到注册表后关闭。 */
     private volatile DataSources fallback;
     private volatile String lastReloadError;
+    /** 最近一次成功应用到运行态的数据源注册表指纹（多实例同步用；null = 尚未加载）。 */
+    private volatile String appliedFingerprint;
 
     @Autowired
     public DataSourceRuntime(ObjectProvider<DataSourceService> storeProvider,
@@ -131,6 +133,34 @@ public class DataSourceRuntime {
         this.fallback = initial;
         this.registryDriven = false;
         this.lastReloadError = null;
+        this.appliedFingerprint = fingerprintOf(storeSupplier.get());
+    }
+
+    /**
+     * 多实例同步用：若数据库里的数据源注册表相对本实例已应用的版本有变化，则重建连接池。
+     *
+     * <p>比较的是注册表状态指纹（含软删除与密文摘要），未变化时不建池、不打扰现有连接。
+     *
+     * @return 本次是否实际热替换成功
+     */
+    public boolean refreshIfChanged() {
+        String fp = fingerprintOf(storeSupplier.get());
+        if (fp == null || fp.equals(appliedFingerprint)) {
+            return false;
+        }
+        return reload();
+    }
+
+    private static String fingerprintOf(DataSourceService store) {
+        if (store == null) {
+            return null;
+        }
+        try {
+            return store.stateFingerprint();
+        } catch (RuntimeException e) {
+            log.warn("读取数据源注册表状态失败：{}", e.getMessage());
+            return null;
+        }
     }
 
     private void attach() {
@@ -160,6 +190,7 @@ public class DataSourceRuntime {
         reloadLock.lock();
         try {
             DataSourceService store = storeSupplier.get();
+            String fp = fingerprintOf(store);
             List<DataSourceConfig> configs;
             try {
                 configs = store == null ? List.of() : store.toConfigs();
@@ -205,6 +236,7 @@ public class DataSourceRuntime {
             this.registryPool = nextPool;
             this.registryDriven = drivenByRegistry;
             this.lastReloadError = null;
+            this.appliedFingerprint = fp;
 
             // 只有被换下来的注册表池才需要关；回落到环境变量的池复用同一个实例
             if (prevPool != null && prevPool != next) {

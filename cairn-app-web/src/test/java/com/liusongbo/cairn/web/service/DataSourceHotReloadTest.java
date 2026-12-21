@@ -38,9 +38,9 @@ class DataSourceHotReloadTest {
         var cipher = LocalMasterKeyCipher.fromBase64(Base64.getEncoder().encodeToString(key));
         service = new DataSourceService(
                 TestDb.mapper(cairnDb, com.liusongbo.cairn.web.mapper.CairnDataSourceMapper.class),
-                new CairnProperties(null, null, null, null, null, null), cipher, null);
+                new CairnProperties(null, null, null, null, null, null, null), cipher, null);
         runtime = new DataSourceRuntime(service,
-                new CairnProperties(null, null, null, null, null, null),
+                new CairnProperties(null, null, null, null, null, null, null),
                 "mysql",
                 () -> new DataSources(java.util.List.of()));
         runtime.initialize();
@@ -106,7 +106,7 @@ class DataSourceHotReloadTest {
         DataSources envSources = new DataSources(java.util.List.of(new DataSourceConfig(
                 "*", SqlDialect.MYSQL, bizUrl(env), "cairn", "pw", 2)));
         var rt = new DataSourceRuntime(service,
-                new CairnProperties(null, null, null, null, null, null), "mysql",
+                new CairnProperties(null, null, null, null, null, null, null), "mysql",
                 () -> envSources);
         rt.initialize();
         assertThat(rt.current().names()).containsExactly("*");
@@ -137,6 +137,51 @@ class DataSourceHotReloadTest {
         assertThat(runtime.current().names()).containsExactly("dw");
         assertThat(runtime.lastReloadError()).isNotNull();
         assertThat(service.listDataSources().get("reloadError")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("另一实例改了注册表：refreshIfChanged 检测到指纹变化后重建；未变化时不重建")
+    void refreshIfChangedRebuildsOnlyOnChange() throws Exception {
+        DataSource a = h2WithTable("hot_refresh");
+        // 模拟另一实例直接写库（绕过本实例的 DataSourceService 通知监听）
+        var mapper = TestDb.mapper(cairnDb,
+                com.liusongbo.cairn.web.mapper.CairnDataSourceMapper.class);
+        byte[] key = new byte[32];
+        java.util.Arrays.fill(key, (byte) 7);
+        var cipher = LocalMasterKeyCipher.fromBase64(Base64.getEncoder().encodeToString(key));
+        var row = new com.liusongbo.cairn.web.entity.CairnDataSource();
+        row.setName("dw");
+        row.setJdbcUrl(bizUrl(a));
+        row.setUsername("cairn");
+        row.setDialect("mysql");
+        row.setDescription("");
+        row.setPoolMaxSize(10);
+        row.setPoolMinIdle(2);
+        row.setPoolConnectionTimeoutMs(10_000L);
+        row.setPoolIdleTimeoutMs(600_000L);
+        row.setPoolMaxLifetimeMs(1_800_000L);
+        row.setPasswordEnc(cipher.encrypt("pw", "datasource:1"));
+        row.setPasswordAlg(cipher.algorithm());
+        row.setPasswordKeyId(cipher.keyId());
+        row.setPasswordUpdatedAt(java.time.Instant.now());
+        row.setRev(1);
+        row.setUpdatedBy("other-instance");
+        row.setUpdatedAt(java.time.Instant.now());
+        mapper.insert(row);
+
+        // 本实例尚未感知这条推入的行
+        assertThat(runtime.current().isEmpty()).isTrue();
+        assertThat(runtime.refreshIfChanged()).isTrue();
+        assertThat(runtime.current().names()).containsExactly("dw");
+        // 没变化时再次刷新：不重建
+        assertThat(runtime.refreshIfChanged()).isFalse();
+        // 另一实例软删除 → 指变 → 回到空
+        mapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<com.liusongbo.cairn.web.entity.CairnDataSource>()
+                .eq(com.liusongbo.cairn.web.entity.CairnDataSource::getName, "dw")
+                .set(com.liusongbo.cairn.web.entity.CairnDataSource::getDeletedAt,
+                        java.time.Instant.now()));
+        assertThat(runtime.refreshIfChanged()).isTrue();
+        assertThat(runtime.current().isEmpty()).isTrue();
     }
 
     private static DataSource h2WithTable(String name) throws Exception {

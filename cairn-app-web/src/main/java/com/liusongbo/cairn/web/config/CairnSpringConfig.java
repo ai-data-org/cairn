@@ -212,6 +212,23 @@ public class CairnSpringConfig {
         };
     }
 
+    /**
+     * 多实例运行态同步：请求进入前先比较库里状态并热替换（见 {@link ClusterSync}）。
+     *
+     * <p>只拦查询与配置台 API；静态资源、健康检查与 MCP 等不走这里。
+     */
+    @Bean
+    public org.springframework.boot.web.servlet.FilterRegistrationBean<ClusterSyncFilter>
+            cairnClusterSyncFilter(com.liusongbo.cairn.web.service.ClusterSync clusterSync) {
+        var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(
+                new ClusterSyncFilter(clusterSync));
+        reg.addUrlPatterns("/query", "/compile", "/models", "/api/v1/*");
+        reg.setName("cairnClusterSyncFilter");
+        // 在 Spring Security 过滤链（-100）之后执行，未认证请求不触发同步
+        reg.setOrder(0);
+        return reg;
+    }
+
     @Bean
     @ConditionalOnMissingBean
     public SecretCipher secretCipher(CairnProperties props) {

@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param ontology 本体文件
  * @param secret   密码加密主密钥
  * @param iam      iam-platform 用户/组织/角色/账号体系接入
+ * @param cluster  多实例运行态同步（共享同一个 Cairn 库）
  */
 @ConfigurationProperties(prefix = "cairn")
 public record CairnProperties(
@@ -48,7 +49,8 @@ public record CairnProperties(
         @DefaultValue Audit audit,
         @DefaultValue Ontology ontology,
         @DefaultValue Secret secret,
-        @DefaultValue Iam iam) {
+        @DefaultValue Iam iam,
+        @DefaultValue Cluster cluster) {
 
     private static final Logger log = LoggerFactory.getLogger(CairnProperties.class);
 
@@ -62,6 +64,7 @@ public record CairnProperties(
         ontology = ontology == null ? new Ontology(null) : ontology;
         secret = secret == null ? Secret.empty() : secret;
         iam = iam == null ? Iam.disabled() : iam;
+        cluster = cluster == null ? Cluster.defaults() : cluster;
     }
 
     /** 一组 JDBC 连接参数。 */
@@ -233,6 +236,25 @@ public record CairnProperties(
 
         public String userInfoUri() {
             return baseUrl + "/iam/principal";
+        }
+    }
+
+    /**
+     * 多实例运行态同步配置（ADR-0039）。
+     *
+     * <p>多个 Cairn 实例共享同一个 Cairn 库时，每个实例都会定期（以及在每个
+     * 查询/配置台请求前）比较库里的策略 rev、生效本体版本、数据源注册表指纹，
+     * 有变化就热替换。单实例部署也受益（无变化时只是一次轻量查询）。
+     *
+     * @param syncIntervalMs 后台轮询间隔（毫秒）；{@code <=0} 关闭定时轮询，只按请求同步
+     * @param syncOnRequest  是否在每个查询/配置台请求前先同步
+     */
+    public record Cluster(
+            @DefaultValue("2000") long syncIntervalMs,
+            @DefaultValue("true") boolean syncOnRequest) {
+
+        public static Cluster defaults() {
+            return new Cluster(2000, true);
         }
     }
 

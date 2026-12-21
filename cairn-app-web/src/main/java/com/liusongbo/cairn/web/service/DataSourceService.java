@@ -367,6 +367,28 @@ public class DataSourceService {
         return out;
     }
 
+    /**
+     * 数据源注册表状态指纹（含软删除行与密文摘要），供多实例同步判断是否需要重建连接池。
+     *
+     * <p>只返回摘要，不暴露明文或密文；随机 IV 让每次改密码后的密文不同，
+     * 因此密码变化也会产生新指纹。
+     */
+    public String stateFingerprint() {
+        List<CairnDataSource> rows = mapper.selectList(new LambdaQueryWrapper<CairnDataSource>()
+                .orderByAsc(CairnDataSource::getId));
+        StringBuilder sb = new StringBuilder();
+        for (CairnDataSource r : rows) {
+            sb.append(com.liusongbo.cairn.web.util.Fingerprints.canonical(
+                    r.getId(), r.getName(), r.getJdbcUrl(), r.getUsername(), r.getDialect(),
+                    r.getDescription(), r.getPasswordEnc(), r.getPasswordAlg(),
+                    r.getPasswordKeyId(), r.getPasswordUpdatedAt(), r.getPoolMaxSize(),
+                    r.getPoolMinIdle(), r.getPoolConnectionTimeoutMs(),
+                    r.getPoolIdleTimeoutMs(), r.getPoolMaxLifetimeMs(), r.getRev(),
+                    r.getUpdatedBy(), r.getUpdatedAt(), r.getDeletedAt()));
+        }
+        return com.liusongbo.cairn.web.util.Fingerprints.sha256(sb.toString());
+    }
+
     /** 通知监听者：注册表变了。监听器异常不影响已完成的写库与接口响应。 */
     private void notifyChanged(String kind, String name) {
         for (Consumer<Change> l : listeners) {

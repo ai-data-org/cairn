@@ -434,6 +434,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
       服务客户端，且 `cairn.*` 权限码已审核并分配到角色
 - [ ] 不启用 IAM 时：明确知道配置台无登录，仅部署在可信内网/反代认证之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」算，不是越大越好
+- [ ] 多实例部署：所有实例连同一个 Cairn 库、使用同一个 `CAIRN_MASTER_KEY`；配置变更在任一实例保存后，
+      其他实例在下一个请求前自动收敛（`GET /api/v1/cluster/status`），无需重启
 
 日常：
 
@@ -443,6 +445,7 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 | 发布会不会打断别人 | 发布弹窗的影响面，或 `GET /api/v1/versions/{id}/impact?days=7` |
 | 模型哪里配错了 | 配置台「体检」 |
 | 为什么查不了 | 看 422 的 `reason` 与 `diagnostics` |
+| 多个实例是不是都拿到最新配置 | `GET /api/v1/cluster/status` 看 `lastSyncAt` / `lastError` / `syncCount` |
 
 ---
 

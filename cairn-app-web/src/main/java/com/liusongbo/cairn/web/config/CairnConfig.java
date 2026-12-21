@@ -116,8 +116,8 @@ public final class CairnConfig {
     }
 
     /** 最近发布的本体：published_at 降序，同一时刻按名字升序。 */
-    static CairnOntology latestPublished(CairnOntologyMapper ontologies,
-                                         CairnOntologyVersionMapper versions) {
+    public static CairnOntology latestPublished(CairnOntologyMapper ontologies,
+                                                CairnOntologyVersionMapper versions) {
         record Candidate(CairnOntology ontology, Instant publishedAt) {
         }
         List<CairnOntology> all = ontologies.selectList(new LambdaQueryWrapper<CairnOntology>()

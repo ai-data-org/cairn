@@ -765,6 +765,7 @@ rules:                        # 按顺序匹配，第一条命中生效
 >    （新池建好后切换，再关闭旧池）—— `/query` 执行与发布前表/闭包表校验**无需重启**即可使用新配置。
 >    页面顶部会显示当前已生效的数据源列表与方言；若新配置建池失败，旧连接池保留并显示错误原因；
 >    「试连」仍是当场直连验证配置是否正确；
+>    **多实例部署时**：其他实例也会在下一个请求前/轮询间隔内自动重建连接池（见 §9.5），无需重启；
 > 3. 注册表里有数据源时优先用注册表；**注册表为空**时才回落到环境变量里的单通配数据源 `CAIRN_JDBC_URL`
 >    （那时未登记的前缀也能查）。这个切换也是动态的：删掉最后一个登记的数据源后立刻回落到环境变量配置；
 >    反过来登记后立刻以注册表为准；
@@ -818,6 +819,7 @@ rules:                        # 按顺序匹配，第一条命中生效
 | `/compile` | POST | 只编译、不执行（不碰业务库，没配数据源也能用） |
 | `/query` | POST | 编译并执行，返回数据 |
 | `/api/v1/meta` | GET | `{dialect, iamEnabled}` |
+| `/api/v1/cluster/status` | GET | 多实例同步状态：`{syncCount, lastSyncAt, syncIntervalMs, syncOnRequest, lastError}` |
 | `/api/v1/concepts` | GET | 生效本体的概念树 |
 | `/api/v1/search` | GET | 跨模型搜索（`q`、`kind`、`limit`） |
 | `/api/v1/try` | POST | 试查（`{user, roles, attrs, query}`；IAM 下忽略身份字段） |
@@ -1030,6 +1032,8 @@ export CAIRN_JDBC_PASSWORD='<密码>'
 | `CAIRN_POOL_SIZE` / `_MIN_IDLE` / `_CONNECTION_TIMEOUT_MS` / `_IDLE_TIMEOUT_MS` / `_MAX_LIFETIME_MS` | 10 / 2 / 10000 / 600000 / 1800000 | 业务库连接池默认值（注册表数据源可单独覆写） |
 | `CAIRN_AUDIT_SENSITIVE_FIELDS` | 空 | 逗号分隔；这些字段的筛选值在审计里脱敏 |
 | `CAIRN_ONTOLOGY_FILE` | 空 | 库里没有已发布本体时使用的本体文件；库里已发布的本体优先 |
+| `CAIRN_CLUSTER_SYNC_INTERVAL_MS` | `2000` | 多实例运行态同步的后台轮询间隔（毫秒）；`<=0` 关闭定时轮询，只按请求同步 |
+| `CAIRN_CLUSTER_SYNC_ON_REQUEST` | `true` | 每个 `/query`、`/compile`、`/models`、`/api/v1/*` 请求前先比较库里状态并热替换 |
 | `CAIRN_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARN` / `ERROR` |
 | `CAIRN_LEGACY_AUDIT_JDBC_URL`（及 `_USER` / `_PASSWORD`） | 空 | 旧独立审计库自动迁移（按 trace_id 幂等），迁完移除 |
 
@@ -1049,6 +1053,31 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 | `CAIRN_IAM_SESSION_STORE` | `redis` | `redis`（需 Redis）或 `memory`（仅测试/单机无 Redis） |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | `127.0.0.1` / `6379` / 空 | 会话与内省缓存 |
 | `CAIRN_IAM_DATASOURCES_<数据集>` | 无 | 可选 DATA 权限维度桥接，如 `CAIRN_IAM_DATASOURCES_ORDERS=order.data.orgScope`。**键名去掉连字符**；写成 `CAIRN_IAM_DATA_SOURCES_ORDERS` 会静默不生效 |
+
+### 9.3 多实例部署（共享同一个 Cairn 统一库）
+
+多个 Cairn 实例可以同时连同一个 Cairn 库与业务库（负载均衡/高可用），**不需要 Redis 或消息队列，
+实例之间也不需要互相可达**。每个实例都以库为唯一真相来源自动收敛（[ADR-0039](decisions/0039-multi-instance-consistency.md)）：
+
+| 配置变更 | 收敛方式 | 生效时机 |
+|---|---|---|
+| 数据源注册表（登记/修改/删除/密码/池参数/方言） | 比较注册表状态指纹（含软删除与密文摘要）；有变化才重建连接池并原子替换、同步默认方言 | 下一个请求前 / 后台轮询（默认 2s） |
+| 权限策略（整份保存或单条规则增删改、重排） | 比较 `cairn_access_policy.rev`；有变化才重新编译并热替换。**策略内容解析失败时查询侧 fail-closed 为全拒，不保留旧策略** | 同上 |
+| 本体发布 | 比较库里「最近发布」的本体版本（与 ADR-0020 同规则）；有变化才解析并让查询侧生效 | 同上 |
+| 模型发布新版本 | `StoreBackedProvider` 每次从库里读当前 PUBLISHED 版本（缓存键含 versionId） | 无需同步，天然一致 |
+
+- 触发点：① 每个 `/query`、`/compile`、`/models`、`/api/v1/*` 请求进入前（`CAIRN_CLUSTER_SYNC_ON_REQUEST`，
+  默认开）；② 后台定时轮询（`CAIRN_CLUSTER_SYNC_INTERVAL_MS`，默认 `2000`ms）。无变化时只做轻量 SELECT，
+  不重建池、不重新解析模型。单实例部署也照常工作。
+- 连接数估算：每个实例各自持有业务库连接池，总连接数 ≈ 实例数 × 池大小（`CAIRN_POOL_SIZE` 或注册表里单数据源配置）。
+- 同步状态：`GET /api/v1/cluster/status` 查看 `syncCount` / `lastSyncAt` / `lastError`；
+  日志里出现 `多实例运行态同步已启动：间隔 Nms`、`权限策略已同步到 rev=N`、`生效本体已同步：vN`、
+  `数据源已热更新为注册表配置：[...]` 说明收敛发生。
+- 运维注意：
+  - 所有实例必须使用**同一个 `CAIRN_MASTER_KEY`**（数据源密码密文由主密钥加密，换密钥实例解不开）；
+  - 所有实例的 `SPRING_DATASOURCE_*` 指向同一个 Cairn 库；`CAIRN_JDBC_*`/注册表指向同一批业务库；
+  - 若把 `CAIRN_CLUSTER_SYNC_ON_REQUEST` 关掉（只靠轮询），实例看到新配置的最大延迟是 `CAIRN_CLUSTER_SYNC_INTERVAL_MS`；
+  - IAM 会话（开启 IAM 时）仍需共享 Redis 存储（`CAIRN_IAM_SESSION_STORE=redis`），否则浏览器会话只在本实例有效。
 
 ---
 
@@ -1119,6 +1148,9 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 | 数据源页提示「未配置主密钥…」保存密码失败 | 没有 `CAIRN_MASTER_KEY` / `CAIRN_MASTER_KEY_FILE` | 配置主密钥后重启（已有密文必须用同一个密钥解） |
 | 登记数据源后在页面上仍查不到 / 报 `datasource_missing` | 名字与 `source` 前缀不一致；或该数据源缺密码/密码解不开/方言不认识被跳过 | 核对名字与 `source` 点号前缀；看数据源页顶部「已生效」列表与日志里的跳过原因；「试连」可先验证连通性（保存即热更新，无需重启） |
 | 数据源页提示「数据源热更新失败，服务仍在用之前的连接池」 | 新配置建池失败（如 JDBC URL 非法、驱动缺失） | 修正数据源配置并保存即可重试；期间查询仍使用旧连接池 |
+| 多实例部署时，在实例 A 改了策略/数据源/本体，实例 B 还是旧状态 | 实例 B 还没同步（`sync-on-request` 被关掉，或实例 B 没收到请求且轮询未到） | 默认下一个请求前就会同步；查 `GET /api/v1/cluster/status` 看 `lastSyncAt` 与 `lastError`；确认实例 B 连的是同一个 Cairn 库 |
+| 多实例里实例 B 报 `数据源「…」的密码无法解密` 或查不到数据源 | 各实例 `CAIRN_MASTER_KEY` 不一致 | 所有实例统一用同一个主密钥；密文由主密钥加密，不同密钥解不开 |
+| 某实例策略同步后所有查询返回 422 `FORBIDDEN`，日志有「策略 rev=… 解析失败，查询侧切换为全拒」 | 库里的策略规则被改坏（如直接改库），其他实例按 fail-closed 切全拒 | 在配置台修正策略并保存（rev+1），下一个同步自动恢复 |
 | 表单改完切到 YAML，注释没了 | 表单写回会重排 YAML 并丢注释 | 保留注释就只在 YAML 模式下编辑 |
 | 发布按钮灰色 | 有未保存改动（「未保存」标签）或当前是只读的已发布版本 | 先「保存」；要改已发布版本请先「＋ 新草稿」 |
 | 用 MCP 启动失败：「模型『default』没有已发布的版本」 | MCP 只服务 `default` 的已发布版本 | 在配置台发布一个名为 `default` 的模型 |
@@ -1142,6 +1174,7 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
       `cairn.*` 权限码已审核并分配到角色
 - [ ] 不启用 IAM 时：明确知道控制台无登录，仅部署在可信内网/反向代理认证之后
 - [ ] `CAIRN_POOL_SIZE` 按「实例数 × 并发」估算，不是越大越好
+- [ ] 多实例部署：所有实例连同一个 Cairn 库、使用同一个 `CAIRN_MASTER_KEY`；确认 `GET /api/v1/cluster/status` 有同步记录
 - [ ] 治理页确认：所有已发布模型「可用」、没有阻断问题、孤儿责任人为 0
 - [ ] 定时调 `POST /api/v1/health/run`（cron），把 `notifications` 转到通知渠道
 - [ ] 用「试查」或 curl 对每个关键指标手算一遍源表数字，确认结果一致
@@ -1158,6 +1191,9 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 | `Cairn 监听 :8080（…）` | 服务就绪 |
 | `本服务不做认证，配置台亦无登录。必须部署在内网或反向代理认证之后。` | 非 IAM 模式的风险提醒 |
 | `IAM 认证已启用：Bearer 内省 + 浏览器 OAuth2(PKCE) 会话（/bff/login）` | IAM 模式已开启 |
+| `多实例运行态同步已启动：间隔 Nms` | 后台轮询已启动（`cairn.cluster.sync-interval-ms`） |
+| `权限策略已同步到 rev=N（M 条规则）` / `生效本体已同步：vN（M 个概念）` | 本实例从库里拉到了其他实例保存的配置并热替换 |
+| `读取策略 rev=… 失败，查询侧暂切全拒（fail-closed）` | 读策略瞬间失败（如库连接抖动）；下次同步自动重试恢复 |
 
 ---
 
@@ -1168,4 +1204,4 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 - [示例：便利店](../examples/c-store/README.md) —— 组织/品类层级、日快照、退款负数行、口径校验
 - [设计稿](design.md) / [Apache Ossie 入门](ossie-primer.html) —— 理解模型格式与取舍
 - [本地开发](local-dev.md) —— 真库差分测试、Doris、IAM 联调、CI
-- [决策记录（ADR）](decisions/README.md) —— 38 条设计决策的「为什么」
+- [决策记录（ADR）](decisions/README.md) —— 39 条设计决策的「为什么」

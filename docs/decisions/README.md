@@ -43,6 +43,7 @@
 | [ADR-0036](0036-mybatis-plus-persistence.md) | ADR 0036：持久化改用 MyBatis-Plus + Lombok（取代手写 JDBC Store） | 接受 |
 | [ADR-0037](0037-policy-rules-table.md) | ADR 0037：权限策略规则拆表存储，YAML 作为导入/导出 | 接受 |
 | [ADR-0038](0038-iam-integration.md) | ADR-0038：接入 iam-platform 用户/组织/角色/账号体系 | 已采纳（阶段 1–5 全部完成） |
+| [ADR-0039](0039-multi-instance-consistency.md) | ADR-0039：多实例部署的运行态一致性 | 接受 |
 
 ## 新增 ADR
 

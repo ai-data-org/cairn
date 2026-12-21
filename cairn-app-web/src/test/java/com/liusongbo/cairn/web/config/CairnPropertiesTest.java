@@ -28,6 +28,8 @@ class CairnPropertiesTest {
         assertThat(p.pool().connectionTimeoutMs()).isEqualTo(10_000);
         assertThat(p.jdbc().configured()).isFalse();
         assertThat(p.secret().masterKey()).isEmpty();
+        assertThat(p.cluster().syncIntervalMs()).isEqualTo(2000);
+        assertThat(p.cluster().syncOnRequest()).isTrue();
     }
 
     @Test
@@ -51,6 +53,16 @@ class CairnPropertiesTest {
         assertThat(p.secret().masterKey()).isEqualTo("abc");
         assertThat(p.secret().masterKeyFile()).isEqualTo("/tmp/key");
         assertThat(p.jdbcDialect().name()).isEqualTo("mysql");
+    }
+
+    @Test
+    @DisplayName("多实例同步配置可绑定：间隔与按请求同步开关")
+    void bindsClusterKeys() {
+        var p = bind(Map.of(
+                "cairn.cluster.sync-interval-ms", 5000,
+                "cairn.cluster.sync-on-request", false));
+        assertThat(p.cluster().syncIntervalMs()).isEqualTo(5000);
+        assertThat(p.cluster().syncOnRequest()).isFalse();
     }
 
     @Test

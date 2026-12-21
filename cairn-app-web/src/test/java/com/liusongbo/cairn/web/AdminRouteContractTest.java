@@ -294,6 +294,21 @@ class AdminRouteContractTest {
     }
 
     @Test
+    @DisplayName("/api/v1/cluster/status：GET 200（读取同步状态）、其余 405 method")
+    void clusterStatus() throws Exception {
+        expect("/api/v1/cluster/status", new String[][]{
+                st(200), st(405, "method"), st(405, "method"), st(405, "method")});
+
+        var r = call("GET", "/api/v1/cluster/status", null);
+        var data = JSON.readTree(r.body()).get("data");
+        assertThat(data.has("syncCount")).isTrue();
+        assertThat(data.has("syncIntervalMs")).isTrue();
+        assertThat(data.has("syncOnRequest")).isTrue();
+        assertThat(data.has("lastError")).isTrue();
+        assertThat(data.get("syncCount").asInt()).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
     @DisplayName("/api/v1/iam/roles、/users：GET 200（IAM 关闭时 enabled=false）、其余 405 method")
     void iamDirectoryEndpoints() throws Exception {
         expect("/api/v1/iam/roles", new String[][]{

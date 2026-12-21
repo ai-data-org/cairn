@@ -78,6 +78,16 @@ cairn:
     master-key: ""
     master-key-file: ""
 
+  # ── 多实例运行态同步（ADR-0039）──
+  # 多个 Cairn 实例共享同一个 Cairn 库时，各实例定期（以及每个查询/配置台请求前）
+  # 比较库里的策略 rev、生效本体版本、数据源注册表指纹，有变化就热替换。
+  # 等价环境变量：CAIRN_CLUSTER_SYNC_INTERVAL_MS / CAIRN_CLUSTER_SYNC_ON_REQUEST
+  cluster:
+    # 后台轮询间隔（毫秒）；<=0 关闭定时轮询，只按请求同步
+    sync-interval-ms: 2000
+    # 是否在每个查询/配置台请求前先同步（保证下一个请求一定看到最新配置）
+    sync-on-request: true
+
   # ── iam-platform 用户/组织/角色/账号体系（ADR-0038）──
   # 默认关闭：保持 X-Cairn-* 头模式（需部署在可信网关/内网之后）。
   # 开启后所有查询/配置台接口要求认证（Bearer 或浏览器会话），伪造头被忽略。
