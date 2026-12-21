@@ -39,6 +39,11 @@ public class ConsoleController {
         String contentType = contentTypeOf(p);
         if (body == null) {
             if (p.contains(".")) {
+                // 先确认前端到底建没建：前端没构建时 assets/*.js 同样不存在，
+                // 返回 404 会让人以为「路径写错了」，而真正的原因是 no_console。
+                if (readResource("/console/index.html") == null) {
+                    return noConsole();
+                }
                 // 有扩展名但找不到 → 真的没有这个文件
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -48,16 +53,21 @@ public class ConsoleController {
             body = readResource("/console/index.html");
             contentType = "text/html; charset=utf-8";
             if (body == null) {
-                String msg = "前端未构建。在 cairn-console 目录执行 npm run build，"
-                        + "然后把 dist 内容放到 classpath 的 /console/ 下。";
-                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(Result.error("no_console", msg));
+                return noConsole();
             }
         }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
                 .body(body);
+    }
+
+    /** 前端产物不存在时的明确提示 —— 不是 404，那会让人以为服务挂了。 */
+    private static ResponseEntity<?> noConsole() {
+        String msg = "前端未构建。在 cairn-console 目录执行 npm run build，"
+                + "然后把 dist 内容放到 classpath 的 /console/ 下。";
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Result.error("no_console", msg));
     }
 
     private static byte[] readResource(String name) {

@@ -94,11 +94,17 @@ class IamPermissionEndpointTest {
         h2.setUser("sa");
         SemanticModel model = OssieLoader.load(new ByteArrayInputStream(
                 MODEL.getBytes(StandardCharsets.UTF_8)), "<perm>");
-        server = CairnApplication.start(
-                CairnApplication.Config.ofModel(model, 0, Policies.open())
-                        .dataSource(h2)
-                        .iamEnabled(true)
-                        .introspector(introspector));
+        // 会话走内存实现：默认的 redis 需要真实 Redis，CI 上没有 → 请求会 500
+        System.setProperty("cairn.iam.session-store", "memory");
+        try {
+            server = CairnApplication.start(
+                    CairnApplication.Config.ofModel(model, 0, Policies.open())
+                            .dataSource(h2)
+                            .iamEnabled(true)
+                            .introspector(introspector));
+        } finally {
+            System.clearProperty("cairn.iam.session-store");
+        }
         http = HttpClient.newHttpClient();
     }
 
