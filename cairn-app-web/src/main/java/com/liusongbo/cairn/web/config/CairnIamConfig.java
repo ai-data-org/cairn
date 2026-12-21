@@ -1,8 +1,8 @@
 package com.liusongbo.cairn.web.config;
 
-import com.liusongboyy.iam.client.IamDataScopeClient;
 import com.liusongboyy.iam.client.IamIntrospector;
 import com.liusongboyy.iam.client.IamPermissionReporter;
+import com.liusongbo.cairn.web.security.IamDataScopeClient;
 import com.liusongbo.cairn.web.security.IamDataScopeGate;
 import com.liusongbo.cairn.web.service.CairnQueryService;
 import com.liusongbo.cairn.web.controller.BffController;

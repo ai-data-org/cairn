@@ -1,6 +1,5 @@
 package com.liusongbo.cairn.web.security;
 
-import com.liusongboyy.iam.client.IamDataScopeClient;
 import com.liusongbo.cairn.spec.auth.AccessPolicy;
 import com.liusongbo.cairn.spec.auth.Policies;
 import com.liusongbo.cairn.spec.auth.Principal;

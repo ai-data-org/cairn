@@ -23,6 +23,11 @@ COPY cairn-common-exec/pom.xml cairn-common-exec/
 COPY cairn-common-ontology/pom.xml cairn-common-ontology/
 COPY cairn-app-web/pom.xml cairn-app-web/
 COPY cairn-app-mcp/pom.xml cairn-app-mcp/
+# iam-client 没有发布到 Maven 中央仓库，先从公开的上游仓库装进构建镜像的本地仓库。
+# 不装的话：干净的构建机上 cairn-app-web 会编译失败（找不到 com.liusongboyy.iam）。
+RUN git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform \
+ && mvn -B -q -f /tmp/iam-platform/pom.xml -DskipTests install -pl iam-client -am \
+ && rm -rf /tmp/iam-platform
 RUN mvn -B -q dependency:go-offline -DskipTests || true
 
 COPY cairn-common-spec/src cairn-common-spec/src
