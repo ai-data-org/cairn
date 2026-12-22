@@ -378,10 +378,16 @@ public final class CairnMcpServer {
             String name, String description, McpSchema.JsonSchema schema,
             BiFunction<McpSyncServerExchange, McpSchema.CallToolRequest,
                     McpSchema.CallToolResult> handler) {
+        // annotations 全部只读：9 个工具不会改动模型、策略、数据源或业务库
+        // （query_metrics 只执行编译后的 SELECT / 只读方言 SQL）。
+        // readOnlyHint=true 让 MCP 客户端（如 agentscope 的 McpClientManager）
+        // 把工具判为只读、不经人工确认即可调用；缺省时部分客户端默认按「需确认」处理。
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name(name)
                 .description(description)
                 .inputSchema(schema)
+                .annotations(new McpSchema.ToolAnnotations(
+                        null, true, false, true, false, null))
                 .build();
         // 工具级错误必须是 CallToolResult(isError=true)，不是 JSON-RPC 错误：
         // 后者会让客户端认为整条连接/协议有问题，而「模型没发布」「参数不对」

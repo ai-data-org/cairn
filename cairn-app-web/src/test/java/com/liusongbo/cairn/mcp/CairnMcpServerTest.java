@@ -166,6 +166,14 @@ class CairnMcpServerTest {
                 "get_dimensions", "query_metrics", "join_paths",
                 "lineage", "field_impact", "explain_rejection");
 
+        // 每个工具都带只读注解（stdio 与 HTTP 共用 toolSpecs）
+        for (var t : tools) {
+            var ann = t.get("annotations");
+            assertThat(ann).as("工具 %s 的 annotations", t.get("name").asText()).isNotNull();
+            assertThat(ann.get("readOnlyHint").asBoolean()).isTrue();
+            assertThat(ann.get("destructiveHint").asBoolean()).isFalse();
+        }
+
         // query_metrics 必须要求 metrics
         var qm = byName.get("query_metrics").get("inputSchema");
         assertThat(qm.get("type").asText()).isEqualTo("object");

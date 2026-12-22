@@ -982,6 +982,9 @@ MCP 有两种接入方式，工具与语义完全相同（9 个工具）：
 
 HTTP 方式与配置台同端口，**不需要单独起进程**；工具调用读的是当前发布的模型/策略/本体/数据源，
 发布与热更新后下一次调用即生效，并写入 `cairn_audit`（与 `/query` 同一张表）。
+9 个工具都带 MCP 注解 `annotations.readOnlyHint=true`、`destructiveHint=false`、
+`idempotentHint=true`、`openWorldHint=false`（只读、不改任何配置或业务库）——
+支持注解的客户端（如 agentscope 的 `McpClientManager`）会据此把工具判为只读、不经人工确认即可调用。
 `CAIRN_MCP_ENABLED=false` 可完全关闭 HTTP 端点；`CAIRN_MCP_SSE_ENABLED=false` 只保留 Streamable HTTP。
 细节与取舍见 [ADR-0040](decisions/0040-mcp-http-transport.md)。
 

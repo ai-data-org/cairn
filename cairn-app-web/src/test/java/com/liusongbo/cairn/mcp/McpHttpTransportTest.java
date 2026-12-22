@@ -142,6 +142,19 @@ class McpHttpTransportTest {
             assertThat(tools).hasSize(9);
             assertThat(tools).extracting(McpSchema.Tool::name)
                     .contains("list_metrics", "query_metrics", "rejection_stats");
+            // 所有工具都是只读：annotations.readOnlyHint=true，
+            // 让 agentscope 等客户端默认放行而不是按「需确认」拦下
+            assertThat(tools).allSatisfy(t -> {
+                assertThat(t.annotations()).as("工具 %s 的 annotations", t.name()).isNotNull();
+                assertThat(t.annotations().readOnlyHint())
+                        .as("工具 %s 的 readOnlyHint", t.name()).isTrue();
+                assertThat(t.annotations().destructiveHint())
+                        .as("工具 %s 的 destructiveHint", t.name()).isFalse();
+                assertThat(t.annotations().idempotentHint())
+                        .as("工具 %s 的 idempotentHint", t.name()).isTrue();
+                assertThat(t.annotations().openWorldHint())
+                        .as("工具 %s 的 openWorldHint", t.name()).isFalse();
+            });
 
             var r = client.callTool(new McpSchema.CallToolRequest("query_metrics", Map.of(
                     "metrics", List.of("revenue"),
