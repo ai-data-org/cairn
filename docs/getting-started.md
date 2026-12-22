@@ -51,7 +51,7 @@ chasm trap（两个事实表直接 join 互相乘）、跨粒度聚合不可加�
 | 审计 | 记录谁在什么时候查了什么、结果如何（只记意图与事实，不记返回数据） |
 | 证据包 | 每次成功的查询都附带「这个数字凭什么对」的逐条判定 |
 | 配置管理台 | Vue 3 网页：模型、本体、血缘、试查、策略、审计、治理、数据源 |
-| MCP 接入 | stdio MCP server，9 个工具给 AI Agent 用 |
+| MCP 接入 | 9 个工具给 AI Agent 用；stdio 与 Web 进程内置的 HTTP/SSE（`/mcp`）两种传输 |
 
 ---
 
@@ -97,7 +97,7 @@ Cairn 库**（默认 8080）。Cairn 库（模型、本体、策略、数据源�
 | 驱动 | MySQL Connector/J、PostgreSQL JDBC（`cairn-common-exec` 运行时依赖） | 内核模块不依赖驱动 |
 | 测试 | JUnit 5.11.4 + AssertJ 3.27 + JaCoCo（`mvn verify` 查覆盖率门禁） | 差分测试跑真实 MySQL / PostgreSQL |
 | 控制台前端 | **Vue 3.5 + vue-router 4.5 + Vite 6 + TypeScript 5.7** | 产物打进 `cairn-app-web` 静态资源，访问 `/console/` |
-| MCP | MCP Java SDK 0.17.2（`mcp-json-jackson3`） | stdio 传输，9 个工具 |
+| MCP | MCP Java SDK 0.17.2（`mcp-json-jackson3`） | stdio + Streamable HTTP（`/mcp`）+ 旧版 HTTP+SSE（`/sse`），9 个工具 |
 | 容器 | 多阶段 Dockerfile：`node:22-alpine` → `maven:3.9-eclipse-temurin-21` → `eclipse-temurin:21-jre` | 非 root 运行，自带 `HEALTHCHECK` |
 
 ### 3.2 模块结构
@@ -108,10 +108,10 @@ cairn/
 │                             （纯库，无 Spring，可嵌入任何 JVM 服务）
 ├── cairn-common-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
 ├── cairn-common-exec/        SQL 执行、连接池、差分测试；数据库驱动只在这个模块里
-├── cairn-app-web/            Spring Boot 应用：查询端点 + 配置台 + 静态资源
-├── cairn-app-mcp/            MCP server（stdio）：list_metrics / describe_metric /
-│                             get_dimensions / query_metrics / explain_rejection /
-│                             rejection_stats / lineage / field_impact / join_paths
+├── cairn-app-web/            Spring Boot 应用：查询端点 + 配置台 + 静态资源 + MCP HTTP/SSE 端点
+├── cairn-app-mcp/            MCP server（stdio 启动入口；工具实现在 cairn-app-web 共用）：
+│                             list_metrics / describe_metric / get_dimensions / query_metrics /
+│                             explain_rejection / rejection_stats / lineage / field_impact / join_paths
 ├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
 ├── examples/                 可运行示例：retail、c-store（便利店）、TPC-DS、minimal
 ├── docs/                     设计文档、SOP、本地开发、ADR
@@ -823,6 +823,8 @@ rules:                        # 按顺序匹配，第一条命中生效
 | `/models` | GET | 已发布模型名列表 |
 | `/compile` | POST | 只编译、不执行（不碰业务库，没配数据源也能用） |
 | `/query` | POST | 编译并执行，返回数据 |
+| `/mcp` | POST/GET/DELETE | MCP Streamable HTTP 端点（9 个工具，见 §8.2；`CAIRN_MCP_ENABLED=false` 可关） |
+| `/sse` + `/mcp/message` | GET / POST | MCP 旧版 HTTP+SSE 传输（`CAIRN_MCP_SSE_ENABLED=false` 可关） |
 | `/api/v1/meta` | GET | `{dialect, iamEnabled}` |
 | `/api/v1/cluster/status` | GET | 多实例同步状态：`{syncCount, lastSyncAt, syncIntervalMs, syncOnRequest, lastError}` |
 | `/api/v1/audit/rejection-stats` | GET | 拒绝统计（`days` 默认 7）：按原因聚合、`fixableBy`、建议、受影响关系 |
@@ -841,9 +843,19 @@ rules:                        # 按顺序匹配，第一条命中生效
 | `groupBy` | 否 | 分组字段数组，`dataset.field` 或 `field` |
 | `filters` | 否 | 筛选条件数组 |
 | `grain` | 否 | `day` / `month` / `year`，默认 `day` |
+| `timeRange` | 否 | 时间范围筛选 `{field, from, to}`；半开区间 `[from, to)`，`from`/`to` 至少给一个，`from < to` |
+| `orderBy` | 否 | 排序数组；每项 `{field, direction}`（`direction` 可省略，默认 `asc`），或字符串 `"revenue"` / `"revenue desc"` |
 | `limit` | 否 | 行数上限（全局默认 1000 行 / 30 秒超时） |
 | `model` | 否 | 模型名，**默认 `"default"`**——查别的模型必须显式传 |
 | `dialect` | 否 | 不传用服务端配置的方言；多数据源方言不一致时请求必须显式指定 |
+
+`timeRange.field` 必须是模型里的**时间字段**（不是分组/指标），时间也支持 ISO 日期 `2026-01-01` 或本地时间戳
+`2026-01-01T00:00:00`；日期边界按日期列处理，时间戳边界按时间戳处理。`from`/`to` 全缺、格式不认识、
+或 `from >= to` 属请求体不合法（400）；字段不是时间字段属编译拒绝（422 `INVALID_TIME_RANGE`）。
+`orderBy.field` 必须是**本次查询选中的指标或分组字段**（按全名或分组名引用），方向接受
+`asc`/`ascending`/`升序`、`desc`/`descending`/`降序`（大小写不敏感）。排序字段不在
+本次查询的指标/分组里会被编译拒绝（422 `INVALID_ORDER_BY`），方向写法不合法则 400。
+排序只能作用在聚合后的结果上，不能按未选中的字段排序。
 
 筛选条件的允许键：`field`、`operator`、`value`、`hierarchyConcept`。
 操作符：`EQ`、`NE`、`GT`、`GTE`、`LT`、`LTE`、`IN`、`NOT_IN`、`IS_NULL`、`STARTS_WITH`、
@@ -918,6 +930,8 @@ rules:                        # 按顺序匹配，第一条命中生效
 | `NON_ADDITIVE_MEASURE` | 不可加指标被要求跨粒度合并（如 `COUNT(DISTINCT …)`） | AGENT |
 | `CONSTRAINT_VIOLATED` | 本体约束与查询条件冲突 | AGENT |
 | `MISSING_WINDOW_GROUP_BY` | 窗口函数的排序列不在 GROUP BY 里 | AGENT |
+| `INVALID_ORDER_BY` | 排序字段不在本次查询的指标/分组里，或方向不合法 | AGENT |
+| `INVALID_TIME_RANGE` | `timeRange` 的字段不是时间字段或不存在 | AGENT |
 | `INVALID_QUERY` | 查询本身不合法 | AGENT |
 | `MISSING_CARDINALITY` | 关系没声明基数 → 无法证明 join 不放大 | MODEL_AUTHOR |
 | `UNREACHABLE` | 关系图里连不到目标数据集 | MODEL_AUTHOR |
@@ -959,7 +973,31 @@ rules:                        # 按顺序匹配，第一条命中生效
 
 ### 8.2 MCP server
 
-MCP server 走 **stdio**，Claude Desktop / Claude Code 可直接接。它与配置台读同一个
+MCP 有两种接入方式，工具与语义完全相同（9 个工具）：
+
+| 方式 | 入口 | 身份 | 数据源 |
+|---|---|---|---|
+| **HTTP / SSE**（Web 进程内置） | `POST /mcp`（Streamable HTTP，2025-03-26）或 `GET /sse` + `POST /mcp/message`（旧版 2024-11-05） | 随 `/query`：IAM 模式要 Bearer；关闭时信任 `X-Cairn-*` 头 | 配置台登记的数据源（热更新），模型取名为 `default` 的已发布版本 |
+| **stdio**（本地子进程） | `./bin/cairn mcp` | 无认证（`Principal.anonymous()`） | 环境变量里的单通配 `CAIRN_JDBC_URL` |
+
+HTTP 方式与配置台同端口，**不需要单独起进程**；工具调用读的是当前发布的模型/策略/本体/数据源，
+发布与热更新后下一次调用即生效，并写入 `cairn_audit`（与 `/query` 同一张表）。
+`CAIRN_MCP_ENABLED=false` 可完全关闭 HTTP 端点；`CAIRN_MCP_SSE_ENABLED=false` 只保留 Streamable HTTP。
+细节与取舍见 [ADR-0040](decisions/0040-mcp-http-transport.md)。
+
+**远程客户端接入（Streamable HTTP，推荐）**：
+
+```bash
+# IAM 关闭（默认）：身份头随请求带；必须部署在可信网关之后
+# IAM 开启：Authorization: Bearer <IAM opaque token>
+```
+
+Claude Code / 支持 Streamable HTTP 的客户端配置示例（URL 指向 `http://<host>:8080/mcp`，
+IAM 模式加 `Authorization: Bearer …` 头）。旧客户端用 `http://<host>:8080/sse`。
+MCP 端点与 `/query` 使用同一套模型与策略：**需要先在配置台把模型发布为 `default`**，
+否则工具返回「模型『default』没有已发布的版本…」的 `isError` 结果（服务本身不报错）。
+
+**stdio 方式**：Claude Desktop / Claude Code 可直接接。它与配置台读同一个
 Cairn 统一库，但**只服务名为 `default` 的已发布模型**——启动时会读 `default` 的当前发布版本，
 没有就会失败退出（提示「模型『default』没有已发布的版本…请在配置台发布一个版本」）。
 **所以要让 MCP 工作，请把你要服务的模型命名为 `default` 并发布**（或把模型内容发布到 `default`）。
@@ -995,10 +1033,11 @@ export CAIRN_JDBC_PASSWORD='<密码>'
 }
 ```
 
-注意：
+注意（以下仅指 **stdio** 方式）：
 
-- MCP **只认环境变量里的单通配业务库 `CAIRN_JDBC_URL`**，不读配置台的数据源注册表；
-- MCP 不经过 IAM（stdio 不在浏览器 OAuth 范围内），默认用库里的权限策略，`--open` 仅本地开发；
+- stdio MCP **只认环境变量里的单通配业务库 `CAIRN_JDBC_URL`**，不读配置台的数据源注册表；
+- stdio MCP 不经过 IAM（stdio 不在浏览器 OAuth 范围内），默认用库里的权限策略，`--open` 仅本地开发；
+  HTTP/SSE 方式则与 `/query` 一样受 IAM 认证与数据范围闸门约束；
 - 没配业务库时 MCP 仍可启动：`query_metrics` 只编译返回 SQL、不执行；
 - stdout 是协议通道，所有日志走 stderr（不要自己往 stdout 打印东西）。
 
@@ -1040,7 +1079,10 @@ export CAIRN_JDBC_PASSWORD='<密码>'
 | `CAIRN_AUDIT_SENSITIVE_FIELDS` | 空 | 逗号分隔；这些字段的筛选值在审计里脱敏 |
 | `CAIRN_ONTOLOGY_FILE` | 空 | 库里没有已发布本体时使用的本体文件；库里已发布的本体优先 |
 | `CAIRN_CLUSTER_SYNC_INTERVAL_MS` | `2000` | 多实例运行态同步的后台轮询间隔（毫秒）；`<=0` 关闭定时轮询，只按请求同步 |
-| `CAIRN_CLUSTER_SYNC_ON_REQUEST` | `true` | 每个 `/query`、`/compile`、`/models`、`/api/v1/*` 请求前先比较库里状态并热替换 |
+| `CAIRN_CLUSTER_SYNC_ON_REQUEST` | `true` | 每个 `/query`、`/compile`、`/models`、`/api/v1/*`、`/mcp`、`/sse`、`/mcp/message` 请求前先比较库里状态并热替换 |
+| `CAIRN_MCP_ENABLED` | `true` | 是否挂载 MCP HTTP/SSE 端点（`/mcp`、`/sse`、`/mcp/message`） |
+| `CAIRN_MCP_SSE_ENABLED` | `true` | 是否挂旧版 HTTP+SSE 传输（`/sse`、`/mcp/message`） |
+| `CAIRN_MCP_KEEP_ALIVE_MS` | `0` | SSE 心跳间隔（毫秒），0 关闭 |
 | `CAIRN_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARN` / `ERROR` |
 | `CAIRN_LEGACY_AUDIT_JDBC_URL`（及 `_USER` / `_PASSWORD`） | 空 | 旧独立审计库自动迁移（按 trace_id 幂等），迁完移除 |
 
@@ -1160,8 +1202,9 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 | 某实例策略同步后所有查询返回 422 `FORBIDDEN`，日志有「策略 rev=… 解析失败，查询侧切换为全拒」 | 库里的策略规则被改坏（如直接改库），其他实例按 fail-closed 切全拒 | 在配置台修正策略并保存（rev+1），下一个同步自动恢复 |
 | 表单改完切到 YAML，注释没了 | 表单写回会重排 YAML 并丢注释 | 保留注释就只在 YAML 模式下编辑 |
 | 发布按钮灰色 | 有未保存改动（「未保存」标签）或当前是只读的已发布版本 | 先「保存」；要改已发布版本请先「＋ 新草稿」 |
-| 用 MCP 启动失败：「模型『default』没有已发布的版本」 | MCP 只服务 `default` 的已发布版本 | 在配置台发布一个名为 `default` 的模型 |
-| MCP 查不到数据 / 报数据源缺失 | MCP 只读环境变量 `CAIRN_JDBC_URL`，不读数据源注册表 | 在 MCP 的环境变量里配 `CAIRN_JDBC_*` |
+| 用 MCP（stdio 或 HTTP）报「模型『default』没有已发布的版本」 | MCP 只服务 `default` 的已发布版本 | 在配置台发布一个名为 `default` 的模型 |
+| stdio MCP 查不到数据 / 报数据源缺失 | stdio MCP 只读环境变量 `CAIRN_JDBC_URL`，不读数据源注册表 | 在 MCP 的环境变量里配 `CAIRN_JDBC_*`；或用 HTTP/SSE 端点（读注册表） |
+| HTTP MCP 调不通（401/404） | IAM 模式下没带 Bearer；或 `CAIRN_MCP_ENABLED=false`；或旧客户端只支持 `/sse` | 带 `Authorization: Bearer <token>`；检查 `CAIRN_MCP_ENABLED`/`CAIRN_MCP_SSE_ENABLED`；新客户端用 `/mcp` |
 | IAM 模式登录后跳转报 redirect_uri 不匹配 | `IAM_BFF_REDIRECT_URI` 与 IAM 登记的不一致 | 两者改成同一个浏览器可访问地址 |
 | IAM 模式接口返回 503 `iam_unavailable` | 连不上 IAM（地址/网络/客户端凭据/Redis） | 检查 `IAM_BASE_URL`、网络、`IAM_RESOURCE_ID/SECRET`、Redis |
 | 数据源密码存了但连不上 | 账号/URL/网络/驱动问题 | 点「试连」看驱动原始错误；Doris 的 JDBC URL 必须带库名 |
@@ -1211,4 +1254,4 @@ Cairn 库连接池用 Spring Boot 原生变量：`SPRING_DATASOURCE_HIKARI_MAXIM
 - [示例：便利店](../examples/c-store/README.md) —— 组织/品类层级、日快照、退款负数行、口径校验
 - [设计稿](design.md) / [Apache Ossie 入门](ossie-primer.html) —— 理解模型格式与取舍
 - [本地开发](local-dev.md) —— 真库差分测试、Doris、IAM 联调、CI
-- [决策记录（ADR）](decisions/README.md) —— 39 条设计决策的「为什么」
+- [决策记录（ADR）](decisions/README.md) —— 40 条设计决策的「为什么」

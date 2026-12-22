@@ -179,6 +179,28 @@ public enum RejectionReason {
     RECURSION_UNSUPPORTED(false, FixableBy.ADMIN),
 
     /**
+     * 排序字段不是本次查询选出的列。
+     *
+     * <p>ORDER BY 只允许按已经选出的结果列排序（指标名或 groupBy 里的维度引用）。
+     * 排序一个没被选出来的列，在不同库里表现不一 —— 有的允许、有的报错、
+     * 有的按另一套规则解释。只允许已选出的列，语义明确且各库一致。
+     *
+     * <p>这是**调用方自己能改**的：把字段加进 metrics/groupBy，或改成已有的一项。
+     */
+    INVALID_ORDER_BY(true, FixableBy.AGENT),
+
+    /**
+     * 时间范围用错了字段或取值。
+     *
+     * <p>时间范围（{@code [from, to)}）只能作用在模型里声明为时间维度的字段上；
+     * 对字符串、数字列做时间比较，在不同库上会各自做隐式转换或报错，
+     * 结果不可预期。取值格式与先后顺序也在构造 {@code TimeRange} 时校验。
+     *
+     * <p>这是**调用方自己能改**的：换一个时间字段、改格式或调整起止。
+     */
+    INVALID_TIME_RANGE(true, FixableBy.AGENT),
+
+    /**
      * 查询本身在语义上无意义 —— 例如没有任何指标。
      *
      * <p>{@code false} 表示「这不是一个可修复的拒绝」，而是调用方的 bug。
@@ -282,6 +304,8 @@ public enum RejectionReason {
             case HIERARCHY_UNBOUND -> "模型里没有声明这个概念上的父子关系，层级筛选展开不了";
             case HIERARCHY_ANCHOR -> "层级关系用一列不唯一的字段当节点身份，展开出来的不是你以为的那棵树";
             case RECURSION_UNSUPPORTED -> "当前数据库不支持递归查询，层级筛选无法执行";
+            case INVALID_ORDER_BY -> "排序字段不是本次查询选出的指标或分组维度";
+            case INVALID_TIME_RANGE -> "时间范围只能作用在模型里的时间字段上";
             case INVALID_QUERY -> "查询本身不成立";
         };
     }
@@ -306,6 +330,8 @@ public enum RejectionReason {
             case HIERARCHY_UNBOUND -> "在模型的关系上加层级声明；或改用普通的 IN 精确列出要包含的值";
             case HIERARCHY_ANCHOR -> "在模型里把这条层级关系的 to_columns 改成该表的主键列";
             case RECURSION_UNSUPPORTED -> "换一个支持递归 CTE 的数据库，或联系管理员把层级预先展开成一张表";
+            case INVALID_ORDER_BY -> "排序字段只能是本次查询的指标名或 groupBy 里的维度引用：把它加进 metrics/groupBy，或改成已有的一项";
+            case INVALID_TIME_RANGE -> "用模型里标记为时间维度的字段名，日期写成 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm[:ss]，且 from 早于 to";
             case INVALID_QUERY -> "这是调用方错误：查询结构不完整";
         };
     }

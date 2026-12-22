@@ -183,6 +183,8 @@ Redis 用 `spring.data.redis.*`（`REDIS_HOST/REDIS_PORT/REDIS_PASSWORD`）。
 ### 9. MCP（cairn-app-mcp）
 
 - **本次不改 MCP 代码**：MCP server 走 stdio，没有浏览器，也不在 OAuth 授权码流程内。
+  （后续 [ADR-0040](0040-mcp-http-transport.md) 增加的 HTTP/SSE 传输在 Web 进程内，走 Spring
+  Security 链与 IAM 主体，与本 ADR 的 Bearer/会话语义一致；stdio 部分仍按本节描述。）
   它当前用 `Principal.anonymous()`（`CairnMcpServer.principal` 返回匿名主体），
   权限由部署方在客户端配置里用 `--open` 或库里的策略决定。
 - 若未来需要把 IAM 身份带进 MCP：由 MCP 宿主注入 `Principal`（`CairnTools` 的每个方法

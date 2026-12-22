@@ -119,9 +119,9 @@ cairn/
 ├── cairn-common-ontology/    本体推理：子类型闭包（层级递归见 ADR-0029）
 ├── cairn-common-exec/        SQL 执行、连接池、差分测试。内核不依赖数据库驱动，
 │                             驱动只在这个模块里
-├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源
-├── cairn-app-mcp/            MCP server（stdio）：9 个工具，含 lineage / field_impact / rejection_stats /
-│                             join_paths；query_metrics 带回证据包
+├── cairn-app-web/            Spring Boot 应用：查询端点、配置台、静态资源、MCP HTTP/SSE 端点（/mcp、/sse）
+├── cairn-app-mcp/            MCP server（stdio 启动入口）：9 个工具，含 lineage / field_impact / rejection_stats /
+│                             join_paths；query_metrics 带回证据包（工具实现与 web 共用）
 ├── cairn-console/            配置台前端（Vue 3 + Vite + TypeScript）
 ├── examples/                 可运行示例：零售、便利店（建表/种子/本体/模型/校验）、TPC-DS
 ├── docs/                     设计文档、SOP、本地开发指南与 ADR
@@ -161,7 +161,7 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 - 加载 → 权限 → 规划 → 生成 SQL，带 HTTP 服务
 - 配置管理台（模型/本体编辑、体检、预览、发布、影响面回放）
 - 本体子类型闭包（`extends`），按父概念筛选自动展开
-- MCP server（stdio），9 个工具，`get_dimensions` 只返回安全维度
+- MCP server（stdio 与 Web 进程内置的 HTTP/SSE 两种传输），9 个工具，`get_dimensions` 只返回安全维度
 
 **M6（能交给运维）已完成**：权限策略（声明式 YAML + 配置界面 + 试算）、
 审计查询界面、数据源注册（密码加密落库、连接池可配、热更新无需重启）、Dockerfile + compose。
@@ -197,6 +197,19 @@ web（查询 + 配置台）与 MCP 已可用，本体只做子类型闭包。
 **多实例部署的运行态一致性**：多个实例共享同一个 Cairn 库时，不需要 Redis 或消息队列 ——
 每个实例比较库里的数据源注册表指纹、策略 rev、生效本体版本，有变化才热替换；
 触发点是每个请求进入前与后台轮询（默认 2 秒），`GET /api/v1/cluster/status` 可查同步状态（ADR-0039）。
+
+**查询的排序与时间范围**：`/compile`、`/query` 与 MCP 的 `query_metrics` / `explain_rejection`
+都接受 `orderBy`（`[{field, direction}]`，字段必须是本次查询选中的指标或维度）与
+`timeRange`（`{field, from, to}`，半开区间，字段必须是时间维度）。不合法的排序/时间
+分别以 `INVALID_ORDER_BY` / `INVALID_TIME_RANGE` 拒绝，不会悄悄忽略。
+
+**`AGG(...)` 组合指标校验**：模型里的 `AGG(dataset.metric)`（把另一个数据集上的指标聚合过来）
+在加载与编译时校验引用、跨数据集与循环依赖，并在规划时展开为可证明的聚合单元；
+写错会被拒绝，不会生成错误数字。
+
+**MCP 的 HTTP/SSE 传输**：除了 stdio，Web 进程也内置 MCP 端点 ——
+Streamable HTTP（`/mcp`）与旧版 HTTP+SSE（`/sse` + `/mcp/message`），与 stdio 共用 9 个工具，
+并复用配置台的模型/策略/数据源/审计与 IAM 身份（ADR-0040）。
 
 ```bash
 ./bin/cairn load examples/tpcds.yaml          # 打印结构摘要
@@ -276,10 +289,18 @@ curl -X POST localhost:8080/compile \
   -H 'Content-Type: application/json' \
   -H 'X-Cairn-User: u1' -H 'X-Cairn-Attr-region: %E5%8D%8E%E4%B8%9C' \
   -d '{"metrics":["revenue"],"groupBy":["customers.region"]}'
+
+# 排序 + 时间范围（同为允许的顶层键）
+curl -X POST localhost:8080/compile \
+  -H 'Content-Type: application/json' \
+  -d '{"metrics":["revenue"],"groupBy":["customers.region"],
+       "timeRange":{"field":"orders.order_date","from":"2026-01-01","to":"2026-02-01"},
+       "orderBy":[{"field":"revenue","direction":"desc"}],"limit":5}'
 ```
 
-返回 `{"status":"compiled","sql":...,"params":[...]}` 或
+返回 `{"status":"compiled","sql":...,"params":[...],"plan":{...}}` 或
 `{"status":"rejected","reason":...,"diagnostics":[...],"alternatives":[...]}`。
+未知的请求键一律 400 —— 防止「以为筛了、其实没筛」。
 
 **差分测试**在真实 MySQL / PostgreSQL 上跑，把生成的 SQL 与手写的正确 SQL 对照：
 
@@ -305,7 +326,7 @@ CI 起 MySQL 与 PostgreSQL 的 service container，**并检查差分测试没�
 - [SOP](docs/sop.md) —— 从零到一个能查的语义模型
 - [本地开发](docs/local-dev.md) —— 真库差分测试、IAM 联调与 CI
 - [示例](examples/) —— 零售、便利店 Demo 与 TPC-DS 模型
-- [决策记录（ADR）](docs/decisions/README.md) —— 39 条设计决策的索引
+- [决策记录（ADR）](docs/decisions/README.md) —— 40 条设计决策的索引
 
 ## 本体层
 
@@ -559,7 +580,8 @@ bin/cairn serve --port 18090
 完整的本地联调步骤（Redis + IAM 9000 + 登记 + 启动 + 浏览器登录 + Bearer 验收）见
 [ADR-0038](docs/decisions/0038-iam-integration.md) 与 [docs/local-dev.md](docs/local-dev.md)。
 仓库根目录的 [`.env.example`](.env.example) 只列变量名与占位符，可复制到被 gitignore 的
-`.env` 后填入真实值。MCP（stdio）不经过 IAM，见 ADR-0038「MCP」一节。
+`.env` 后填入真实值。MCP 的 HTTP/SSE 端点与 `/query` 共用 IAM 认证与数据范围闸门；
+stdio MCP 不经过 IAM，见 ADR-0038「MCP」一节与 [ADR-0040](docs/decisions/0040-mcp-http-transport.md)。
 
 ### Docker
 
@@ -576,7 +598,30 @@ compose 里 IAM 默认关闭（配置台无登录，仅限本地）；要接 IAM
 
 ## Agent 接入（MCP）
 
-MCP server 走 stdio，Claude Desktop / Claude Code 可直接接：
+MCP 有两种接入方式，9 个工具相同：
+
+- **HTTP / SSE（Web 进程内置，推荐远程接入）**：Streamable HTTP 端点 `http://<host>:8080/mcp`
+  （2025-03-26），旧客户端用 `http://<host>:8080/sse` + `/mcp/message`（2024-11-05）。
+  服务名为 `default` 的已发布模型，复用配置台的数据源、策略与审计，工具调用写入
+  `cairn_audit`；身份随 `/query`（IAM 模式 `Authorization: Bearer …`，关闭时 `X-Cairn-*` 头）。
+  `CAIRN_MCP_ENABLED=false` 可关闭，`CAIRN_MCP_SSE_ENABLED=false` 只保留 `/mcp`。
+  详见 [docs/getting-started.md §8.2](docs/getting-started.md) 与 [ADR-0040](docs/decisions/0040-mcp-http-transport.md)。
+
+  客户端（Claude Code / 支持 Streamable HTTP 的 MCP 客户端）配置示例：
+
+  ```json
+  {
+    "mcpServers": {
+      "cairn": {
+        "type": "http",
+        "url": "http://127.0.0.1:8080/mcp",
+        "headers": { "Authorization": "Bearer <IAM opaque token>" }
+      }
+    }
+  }
+  ```
+
+- **stdio（本地子进程）**：Claude Desktop / Claude Code 可直接接：
 
 ```bash
 # 与配置台同一份（从 Cairn 统一库取「default」当前发布的版本）
@@ -624,7 +669,9 @@ export SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=...
 不是另写一套判定 —— 两条规则迟早会分歧，而分歧的表现是
 「agent 被告知安全、真查却被拒绝」。
 
-`query_metrics` **不接受任意 SQL**，只有指标 + 维度 + 筛选（ADR-0008）。
+`query_metrics` **不接受任意 SQL**，只有指标 + 维度 + 筛选（ADR-0008），
+并支持 `timeRange`（时间范围 `{field, from, to}`）与 `orderBy`（`[{field, direction}]`）——
+两个端点（`/compile`、`/query`）同样支持这两个键。
 
 > stdio 模式下 stdout 是协议通道。本模块的 logback 配置把所有日志（含
 > logback 自身的状态输出）转到 stderr —— 一行日志混进去客户端就报 parse error。

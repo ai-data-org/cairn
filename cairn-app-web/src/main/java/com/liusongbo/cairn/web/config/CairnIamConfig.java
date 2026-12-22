@@ -286,7 +286,9 @@ public class CairnIamConfig {
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfRepository)
                         .csrfTokenRequestHandler(csrfHandler)
-                        .ignoringRequestMatchers("/compile", "/query"))
+                        // MCP HTTP/SSE 由 Bearer/会话认证，客户端不带 CSRF 头
+                        .ignoringRequestMatchers("/compile", "/query",
+                                "/mcp", "/sse", "/mcp/message"))
                 .logout(logout -> logout
                         .logoutUrl("/bff/logout")
                         .logoutRequestMatcher(PathPatternRequestMatcher.pathPattern(

@@ -109,6 +109,14 @@ public final class QueryBinder {
                                List<String> metricNames,
                                List<String> dimensionRefs,
                                List<com.liusongbo.cairn.spec.ir.Filter> filters) {
+        return bind(model, metricNames, dimensionRefs, filters, null);
+    }
+
+    public static Binding bind(SemanticModel model,
+                               List<String> metricNames,
+                               List<String> dimensionRefs,
+                               List<com.liusongbo.cairn.spec.ir.Filter> filters,
+                               com.liusongbo.cairn.spec.ir.TimeRange timeRange) {
         List<BoundMetric> metrics = new ArrayList<>();
         List<BoundDimension> dimensions = new ArrayList<>();
         List<BoundDimension> boundFilters = new ArrayList<>();
@@ -174,23 +182,47 @@ public final class QueryBinder {
             }
         }
 
+        // 时间范围作用在某个时间字段上，与筛选字段一样需要把它的表加入 join。
+        if (timeRange != null && seenFilterFields.add(timeRange.field())) {
+            switch (model.lookupField(timeRange.field())) {
+                case SemanticModel.FieldLookup.Found found ->
+                        boundFilters.add(new BoundDimension(
+                                timeRange.field(), found.dataset(), found.field(), found.role()));
+                case SemanticModel.FieldLookup.NotFound ignored -> {
+                    // 由 Planner 报 INVALID_TIME_RANGE，提示更准确
+                }
+                case SemanticModel.FieldLookup.Ambiguous ignored -> {
+                    // 同上
+                }
+            }
+        }
+
         return new Binding(metrics, dimensions, boundFilters, problems);
     }
 
     private static BoundMetric toBound(Metric m, SemanticModel model) {
+        // 模型级指标里的 AGG(dataset.metric) 先展开成被引用指标的实际表达式。
+        // 展开后它与普通的 `dataset.field` 表达式走同一条渲染路径：
+        // 字段都带 dataset 前缀，渲染器把前缀换成别名。
+        String expression = m.isDatasetScoped()
+                ? m.expression()
+                : com.liusongbo.cairn.spec.model.ExpressionInspector.expandAggMetrics(
+                        model.datasets(), model.metrics(), m.expression());
+
         // dataset-scoped 指标的 owner 就是它读的表。
-        // model-scoped 指标要问「表达式里聚合了哪些表」——
+        // model-scoped 指标要问「表达式里聚合了哪些表」（含 AGG 引用的指标）——
         // 恰好一张 → 就是它;零张或两张以上 → null,后续分治聚合会处理或拒绝。
         String dataset = m.owner();
         if (dataset == null) {
             Set<String> referenced = com.liusongbo.cairn.spec.model.ExpressionInspector
-                    .referencedDatasets(m.expression(), model.datasets().keySet());
+                    .referencedDatasets(expression, model.datasets().keySet());
             dataset = referenced.size() == 1 ? referenced.iterator().next() : null;
         }
-        return new BoundMetric(
-                m.name(), dataset, m.expression(),
-                m.additive() && !com.liusongbo.cairn.spec.model.ExpressionInspector.isNonAdditive(m.expression()),
-                false);
+        // 可加性要连同 AGG 引用的指标一起看：被引用指标里有 COUNT(DISTINCT) 时，
+        // 外层即使写成 SUM 也不能跨粒度合并。
+        boolean additive = com.liusongbo.cairn.spec.model.ExpressionInspector.isAdditive(
+                model.datasets(), model.metrics(), m.name());
+        return new BoundMetric(m.name(), dataset, expression, additive, false);
     }
 
     private static CompileResult.Diagnostic unknownMetric(SemanticModel model, String name) {

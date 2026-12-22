@@ -117,6 +117,9 @@ public final class CairnSecurityJson {
                 || path.equals("/compile")
                 || path.equals("/query")
                 || path.equals("/models")
+                || path.equals("/mcp")
+                || path.equals("/mcp/message")
+                || path.equals("/sse")
                 || path.equals("/bff/logout")) {
             return true;
         }

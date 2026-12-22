@@ -20,7 +20,7 @@ Cairn 是一个只输出可证明正确数字的语义层。下面按阅读目�
 | [设计稿](design.md) | 问题定义、总体架构、编译管线、本体、MCP、测试策略 |
 | [设计稿（HTML）](design.html) | 设计稿的单页可视化版本 |
 | [Apache Ossie 入门](ossie-primer.html) | Ossie 模型格式导读与 Cairn 的刻意偏离 |
-| [ADR 索引](decisions/README.md) | 39 条架构决策记录（含背景、取舍与后果） |
+| [ADR 索引](decisions/README.md) | 40 条架构决策记录（含背景、取舍与后果） |
 | [与 Datus-agent 的对比](datus-comparison.md) | 同赛道两种正确性立场 |
 | [Agent 路线](agent-roadmap.md) | 从语义接口到证据包的能力演进 |
 | [产品规划](product-plan.md) | 早期企业化阶段规划（M6–M8 已落地，保留作历史记录） |

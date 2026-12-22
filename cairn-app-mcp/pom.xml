@@ -21,50 +21,6 @@
       <groupId>com.liusongbo.cairn</groupId>
       <artifactId>cairn-app-web</artifactId>
     </dependency>
-    <!--
-      官方 Java MCP SDK。
-
-      为什么用官方 SDK 而不是手写 JSON-RPC：协议有初始化握手、能力协商、
-      会话管理、错误码约定。手写这些没有价值，而写错的表现是
-      「Claude 连上了但看不到工具」—— 没有协议层的可观测性时极难排查。
-
-      SDK 默认传递依赖 mcp-json-jackson2（Jackson 2）。Cairn 全栈使用
-      Spring Boot 4 自带的 Jackson 3（tools.jackson），所以排除 Jackson 2
-      实现，改用 mcp-json-jackson3 的 JacksonMcpJsonMapper（它实现的是
-      0.17.2 的 McpJsonMapper 接口，可以直接配给 SDK）。
-    -->
-    <dependency>
-      <groupId>io.modelcontextprotocol.sdk</groupId>
-      <artifactId>mcp</artifactId>
-      <version>${mcp.sdk.version}</version>
-      <exclusions>
-        <exclusion>
-          <groupId>io.modelcontextprotocol.sdk</groupId>
-          <artifactId>mcp-json-jackson2</artifactId>
-        </exclusion>
-      </exclusions>
-    </dependency>
-    <!--
-      Jackson 版的 JSON 映射。SDK 把 JSON 实现做成了可插拔，
-      默认没有绑定任何实现 —— 不显式引入的话运行时报
-      "No McpJsonMapper found"，而那个错误发生在启动阶段，看不出是缺依赖。
-    -->
-    <dependency>
-      <groupId>io.modelcontextprotocol.sdk</groupId>
-      <artifactId>mcp-json</artifactId>
-      <version>${mcp.sdk.version}</version>
-    </dependency>
-    <dependency>
-      <groupId>io.modelcontextprotocol.sdk</groupId>
-      <artifactId>mcp-json-jackson3</artifactId>
-      <version>2.0.0-M2</version>
-      <exclusions>
-        <exclusion>
-          <groupId>io.modelcontextprotocol.sdk</groupId>
-          <artifactId>mcp-core</artifactId>
-        </exclusion>
-      </exclusions>
-    </dependency>
     <!-- 仅测试：MCP 协议测试用 H2 内存库作为 Cairn 库 -->
     <dependency>
       <groupId>com.h2database</groupId>
@@ -78,4 +34,23 @@
       <artifactId>logback-classic</artifactId>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <configuration>
+          <!--
+            本模块只剩 stdio 入口 Main 与 EOF 信号流；协议/工具实现已移到
+            cairn-app-web（cairn serve 要承载 HTTP/SSE 传输）。Main 是进程入口，
+            很难在 JVM 内覆盖，排除它，门禁统计 EofSignalingInputStream 等可测代码。
+          -->
+          <excludes>
+            <exclude>com/liusongbo/cairn/mcp/Main*.class</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

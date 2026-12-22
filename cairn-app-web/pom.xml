@@ -99,6 +99,42 @@
       <groupId>org.springframework.session</groupId>
       <artifactId>spring-session-data-redis</artifactId>
     </dependency>
+    <!--
+      官方 Java MCP SDK（io.modelcontextprotocol.sdk:0.17.2）。MCP 协议的 core
+      （工具定义/服务端/JSON 映射）放在 web 模块，因为 cairn serve 同时承载
+      stdio 之外的 HTTP/SSE 传输（运维与工程接入）；cairn-app-mcp 只保留 stdio 入口。
+
+      SDK 默认传递依赖 mcp-json-jackson2（Jackson 2）。Cairn 全栈使用
+      Spring Boot 4 自带的 Jackson 3（tools.jackson），所以排除 Jackson 2
+      实现，改用 mcp-json-jackson3 的 JacksonMcpJsonMapper。
+    -->
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp</artifactId>
+      <version>${mcp.sdk.version}</version>
+      <exclusions>
+        <exclusion>
+          <groupId>io.modelcontextprotocol.sdk</groupId>
+          <artifactId>mcp-json-jackson2</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp-json</artifactId>
+      <version>${mcp.sdk.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.modelcontextprotocol.sdk</groupId>
+      <artifactId>mcp-json-jackson3</artifactId>
+      <version>2.0.0-M2</version>
+      <exclusions>
+        <exclusion>
+          <groupId>io.modelcontextprotocol.sdk</groupId>
+          <artifactId>mcp-core</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

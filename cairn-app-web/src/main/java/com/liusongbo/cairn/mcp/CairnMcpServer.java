@@ -1,5 +1,6 @@
 package com.liusongbo.cairn.mcp;
 
+import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
 import io.modelcontextprotocol.server.McpServer;
@@ -8,6 +9,8 @@ import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
+import io.modelcontextprotocol.spec.McpServerTransportProvider;
+import io.modelcontextprotocol.spec.McpStreamableServerTransportProvider;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,14 +45,58 @@ import java.util.function.BiFunction;
  */
 public final class CairnMcpServer {
 
-    private final CairnTools tools;
+    /**
+     * 为每次工具调用解析身份的钩子。
+     *
+     * <p>stdio 下默认匿名（本地可信通道）；HTTP/SSE 下由传输层从认证上下文
+     * （IAM 已认证主体，或 IAM 关闭时的 {@code X-Cairn-*} 头）解析后，
+     * 经 {@code McpTransportContext} 带进来。**绝不从工具参数取身份** ——
+     * 参数是 agent 写的，能被伪造。
+     */
+    @FunctionalInterface
+    public interface PrincipalResolver {
+        com.liusongbo.cairn.spec.auth.Principal resolve(McpTransportContext context);
+    }
+
+    /** 传输上下文中保存 Cairn 主体（键由其内层使用）。 */
+    public static final String PRINCIPAL_KEY = "cairn.principal";
+
+    private static final PrincipalResolver ANONYMOUS =
+            ctx -> com.liusongbo.cairn.spec.auth.Principal.anonymous();
+
+    private final java.util.function.Supplier<CairnTools> toolsSupplier;
+    private final PrincipalResolver principalResolver;
 
     public CairnMcpServer(CairnTools tools) {
-        this.tools = tools;
+        this(() -> tools, ANONYMOUS);
+    }
+
+    public CairnMcpServer(CairnTools tools, PrincipalResolver principalResolver) {
+        this(() -> tools, principalResolver);
     }
 
     /**
-     * 起服务。
+     * 每次工具调用都取当前快照。
+     *
+     * <p>HTTP/SSE 模式下模型、策略、本体、数据源都可能热更新（配置台发布、
+     * 数据源注册表重载），固定一份 {@link CairnTools} 会让 MCP 看到过期配置。
+     */
+    public CairnMcpServer(java.util.function.Supplier<CairnTools> toolsSupplier,
+                          PrincipalResolver principalResolver) {
+        this.toolsSupplier = toolsSupplier;
+        this.principalResolver = principalResolver == null ? ANONYMOUS : principalResolver;
+    }
+
+    private CairnTools tools() {
+        CairnTools t = toolsSupplier == null ? null : toolsSupplier.get();
+        if (t == null) {
+            throw new IllegalStateException("MCP 工具当前不可用：没有可服务的模型");
+        }
+        return t;
+    }
+
+    /**
+     * 起 stdio 服务。
      *
      * <p>**不阻塞** —— 返回的 {@link McpSyncServer} 由调用方持有，
      * 进程生命周期的管理（stdio 模式下就是等 stdin 关闭）留给 Main。
@@ -71,6 +118,30 @@ public final class CairnMcpServer {
                 .build();
     }
 
+    /**
+     * 把同一套工具挂到 Streamable HTTP 传输上（{@code /mcp}，单端点 POST/GET/DELETE）。
+     *
+     * @param transport 已配置好 contextExtractor 的 SDK servlet 传输
+     */
+    public McpSyncServer start(McpStreamableServerTransportProvider transport) {
+        return McpServer.sync(transport)
+                .serverInfo("cairn", "0.1.0")
+                .instructions(instructions())
+                .tools(toolSpecs(CairnMcpJson.mapper()))
+                .build();
+    }
+
+    /**
+     * 把同一套工具挂到旧版 HTTP+SSE 传输上（{@code /sse} + 消息端点）。
+     */
+    public McpSyncServer start(McpServerTransportProvider transport) {
+        return McpServer.sync(transport)
+                .serverInfo("cairn", "0.1.0")
+                .instructions(instructions())
+                .tools(toolSpecs(CairnMcpJson.mapper()))
+                .build();
+    }
+
     // ────────────────────────────────────────────────────────
     // 工具定义
     // ────────────────────────────────────────────────────────
@@ -78,15 +149,15 @@ public final class CairnMcpServer {
     private List<McpServerFeatures.SyncToolSpecification> toolSpecs(McpJsonMapper jsonMapper) {
         List<McpServerFeatures.SyncToolSpecification> specs = new ArrayList<>();
 
-        specs.add(tool("list_metrics",
+        specs.add(tool(jsonMapper, "list_metrics",
                 "列出当前语义层里可用的指标。"
                         + "返回每个指标的业务含义、所属数据集、是否可以跨粒度合并。"
                         + "forbidden=true 表示当前身份无权使用。",
                 objectSchema(Map.of(), List.of()),
                 (exchange, req) -> ok(jsonMapper,
-                        Map.of("metrics", tools.listMetrics(principal(exchange))))));
+                        Map.of("metrics", tools().listMetrics(principal(exchange))))));
 
-        specs.add(tool("describe_metric",
+        specs.add(tool(jsonMapper, "describe_metric",
                 "一个指标的完整说明：表达式、口径、所属表，"
                         + "以及**能安全组合的维度**和**不能用的维度及其原因**。"
                         + "回答用户「这个指标怎么算的」「能不能按某维度拆」时用。",
@@ -101,13 +172,13 @@ public final class CairnMcpServer {
                     }
                     try {
                         return ok(jsonMapper,
-                                tools.describeMetric(metric, principal(exchange)));
+                                tools().describeMetric(metric, principal(exchange)));
                     } catch (IllegalArgumentException e) {
                         return err(jsonMapper, e.getMessage());
                     }
                 }));
 
-        specs.add(tool("get_dimensions",
+        specs.add(tool(jsonMapper, "get_dimensions",
                 "某个指标能**安全**组合的维度名。"
                         + "这里不含会 fan-out、会泄露或被策略拒绝的维度 —— "
                         + "直接用返回的维度做 groupBy 一定能编译通过。",
@@ -120,7 +191,7 @@ public final class CairnMcpServer {
                         return err(jsonMapper, "缺少参数 metric");
                     }
                     try {
-                        var scan = tools.dimensionDetails(metric, principal(exchange));
+                        var scan = tools().dimensionDetails(metric, principal(exchange));
                         // 只给安全的 —— 这是 get_dimensions 的承诺。
                         // 但带上 required/reason：agent 不必先撞一次拒绝才知道
                         // 哪个维度是必须的。
@@ -144,7 +215,7 @@ public final class CairnMcpServer {
                     }
                 }));
 
-        specs.add(tool("query_metrics",
+        specs.add(tool(jsonMapper, "query_metrics",
                 "执行一次指标查询。成功返回数据（或只看 SQL），"
                         + "被拒绝时返回 reason / explain / suggestion / alternatives，"
                         + "可直接按 alternatives 重试。**不接受任意 SQL** —— "
@@ -166,21 +237,39 @@ public final class CairnMcpServer {
                                 "items", Map.of("type", "object")),
                         "grain", Map.of("type", "string",
                                 "description", "day / month / year，默认 day"),
+                        "timeRange", Map.of("type", "object",
+                                "description", "时间范围 {field, from, to}，半开区间 [from, to)；"
+                                        + "field 必须是时间维度（dimension.is_time），from/to 写 "
+                                        + "YYYY-MM-DD 或 YYYY-MM-DDTHH:mm[:ss]，两端至少给一个"),
+                        "orderBy", Map.of("type", "array",
+                                "description", "排序数组，每项 {field, direction}（asc/desc）。"
+                                        + "field 只能是本次查询的指标名或 groupBy 里的维度引用",
+                                "items", Map.of("type", "object",
+                                        "properties", Map.of(
+                                                "field", Map.of("type", "string"),
+                                                "direction", Map.of("type", "string",
+                                                        "description", "asc（默认）或 desc")))),
                         "limit", Map.of("type", "integer",
                                 "description", "行数上限")),
                         List.of("metrics")),
                 (exchange, req) -> {
-                    var result = tools.queryMetrics(
+                    try {
+                        var result = tools().queryMetrics(
                             strList(req.arguments(), "metrics"),
                             strList(req.arguments(), "groupBy"),
                             filterList(req.arguments(), "filters"),
                             str(req.arguments(), "grain"),
+                            timeRangeArg(req.arguments()),
+                            orderByList(req.arguments(), "orderBy"),
                             intOrNull(req.arguments(), "limit"),
                             principal(exchange));
-                    return render(jsonMapper, result);
+                        return render(jsonMapper, result);
+                    } catch (IllegalArgumentException e) {
+                        return err(jsonMapper, e.getMessage());
+                    }
                 }));
 
-        specs.add(tool("lineage",
+        specs.add(tool(jsonMapper, "lineage",
                 "一个指标的来源：它读了哪些物理表、语义 dataset、字段。"
                         + "回答「这个数字怎么算出来的」「它读的是哪张表」。",
                 objectSchema(Map.of(
@@ -191,10 +280,10 @@ public final class CairnMcpServer {
                     if (m == null || m.isBlank()) {
                         return err(jsonMapper, "缺少参数 metric");
                     }
-                    return render(jsonMapper, tools.lineage(m));
+                    return render(jsonMapper, tools().lineage(m));
                 }));
 
-        specs.add(tool("field_impact",
+        specs.add(tool(jsonMapper, "field_impact",
                 "反过来问：改一个字段会影响谁。返回受影响的指标，"
                         + "以及这个字段用在哪些关系里 —— "
                         + "只用于 join 的字段（如外键）不影响指标值，但会让 join 条件变。"
@@ -208,10 +297,10 @@ public final class CairnMcpServer {
                     if (f == null || f.isBlank()) {
                         return err(jsonMapper, "缺少参数 field");
                     }
-                    return render(jsonMapper, tools.fieldImpact(f));
+                    return render(jsonMapper, tools().fieldImpact(f));
                 }));
 
-        specs.add(tool("join_paths",
+        specs.add(tool(jsonMapper, "join_paths",
                 "两张表之间的所有 join 路径，以及**每一步会不会放大行数**。"
                         + "回答「从 A 汇总到 B 该怎么走」「有几条路径」「哪条安全」。"
                         + "provenSafe=true 的路径可以在任何聚合下安全使用；"
@@ -228,10 +317,10 @@ public final class CairnMcpServer {
                     if (from == null || from.isBlank() || to == null || to.isBlank()) {
                         return err(jsonMapper, "需要 from 与 to 两个 dataset 名");
                     }
-                    return render(jsonMapper, tools.joinPaths(from, to));
+                    return render(jsonMapper, tools().joinPaths(from, to));
                 }));
 
-        specs.add(tool("rejection_stats",
+        specs.add(tool(jsonMapper, "rejection_stats",
                 "最近 N 天被拒绝的查询按原因聚合：每条原因有多少次、该由谁修"
                         + "（AGENT 自己能改 / MODEL_AUTHOR 改模型 / ADMIN 给权限）、"
                         + "怎么修、以及模型体检里对应的受影响关系名。"
@@ -243,13 +332,13 @@ public final class CairnMcpServer {
                 (exchange, req) -> {
                     try {
                         Integer days = intOrNull(req.arguments(), "days");
-                        return render(jsonMapper, tools.rejectionStats(days));
+                        return render(jsonMapper, tools().rejectionStats(days));
                     } catch (IllegalArgumentException e) {
                         return err(jsonMapper, e.getMessage());
                     }
                 }));
 
-        specs.add(tool("explain_rejection",
+        specs.add(tool(jsonMapper, "explain_rejection",
                 "解释一次查询为什么会被拒绝。参数与 query_metrics 相同 —— "
                         + "把失败的那次原样传进来。返回原因、可操作的修复建议，"
                         + "以及能直接重试的替代方案。",
@@ -260,22 +349,32 @@ public final class CairnMcpServer {
                                 "items", Map.of("type", "string")),
                         "filters", Map.of("type", "array",
                                 "items", Map.of("type", "object")),
-                        "grain", Map.of("type", "string")),
+                        "grain", Map.of("type", "string"),
+                        "timeRange", Map.of("type", "object"),
+                        "orderBy", Map.of("type", "array",
+                                "items", Map.of("type", "object"))),
                         List.of("metrics")),
                 (exchange, req) -> {
-                    var result = tools.explainRejection(
-                            strList(req.arguments(), "metrics"),
-                            strList(req.arguments(), "groupBy"),
-                            filterList(req.arguments(), "filters"),
-                            str(req.arguments(), "grain"),
-                            principal(exchange));
-                    return render(jsonMapper, result);
+                    try {
+                        var result = tools().explainRejection(
+                                strList(req.arguments(), "metrics"),
+                                strList(req.arguments(), "groupBy"),
+                                filterList(req.arguments(), "filters"),
+                                str(req.arguments(), "grain"),
+                                timeRangeArg(req.arguments()),
+                                orderByList(req.arguments(), "orderBy"),
+                                principal(exchange));
+                        return render(jsonMapper, result);
+                    } catch (IllegalArgumentException e) {
+                        return err(jsonMapper, e.getMessage());
+                    }
                 }));
 
         return specs;
     }
 
     private static McpServerFeatures.SyncToolSpecification tool(
+            McpJsonMapper jsonMapper,
             String name, String description, McpSchema.JsonSchema schema,
             BiFunction<McpSyncServerExchange, McpSchema.CallToolRequest,
                     McpSchema.CallToolResult> handler) {
@@ -284,7 +383,21 @@ public final class CairnMcpServer {
                 .description(description)
                 .inputSchema(schema)
                 .build();
-        return new McpServerFeatures.SyncToolSpecification(tool, null, handler);
+        // 工具级错误必须是 CallToolResult(isError=true)，不是 JSON-RPC 错误：
+        // 后者会让客户端认为整条连接/协议有问题，而「模型没发布」「参数不对」
+        // 是工具层面的正常失败，连接应该继续可用。
+        BiFunction<McpSyncServerExchange, McpSchema.CallToolRequest,
+                McpSchema.CallToolResult> guarded = (exchange, req) -> {
+            try {
+                return handler.apply(exchange, req);
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                return err(jsonMapper, e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage());
+            } catch (RuntimeException e) {
+                return err(jsonMapper, "工具执行失败：" + e.getClass().getSimpleName());
+            }
+        };
+        return new McpServerFeatures.SyncToolSpecification(tool, null, guarded);
     }
 
     /** 构造一个简单的 object schema。 */
@@ -362,14 +475,23 @@ public final class CairnMcpServer {
     // ────────────────────────────────────────────────────────
 
     /**
-     * 身份。stdio 客户端是本地可信方，默认匿名。
+     * 身份。stdio 客户端是本地可信方，默认匿名；HTTP/SSE 的身份来自
+     * 传输层 contextExtractor 放入的 {@link McpTransportContext}。
      *
      * <p>**不从参数解析身份** —— 工具参数是 agent 写的，能被伪造。
-     * 将来若要区分身份，应当是进程启动时的配置或传输层元数据，
-     * 而不是工具调用里的一个字符串。
      */
-    private static com.liusongbo.cairn.spec.auth.Principal principal(McpSyncServerExchange exchange) {
-        return com.liusongbo.cairn.spec.auth.Principal.anonymous();
+    private com.liusongbo.cairn.spec.auth.Principal principal(McpSyncServerExchange exchange) {
+        McpTransportContext ctx;
+        try {
+            ctx = exchange.transportContext();
+        } catch (RuntimeException e) {
+            ctx = McpTransportContext.EMPTY;
+        }
+        Object direct = ctx == null ? null : ctx.get(PRINCIPAL_KEY);
+        if (direct instanceof com.liusongbo.cairn.spec.auth.Principal p) {
+            return p;
+        }
+        return principalResolver.resolve(ctx == null ? McpTransportContext.EMPTY : ctx);
     }
 
     private static String str(Map<String, Object> args, String key) {
@@ -405,6 +527,40 @@ public final class CairnMcpServer {
             return out;
         }
         throw new IllegalArgumentException("参数 " + key + " 应为数组");
+    }
+
+    /** 解析 timeRange 参数为 Map；类型不对时抛 IllegalArgumentException。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> timeRangeArg(Map<String, Object> args) {
+        Object v = args == null ? null : args.get("timeRange");
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        throw new IllegalArgumentException("参数 timeRange 应为对象 {field, from, to}");
+    }
+
+    /** 解析 orderBy 参数为对象数组。 */
+    private static List<Map<String, Object>> orderByList(Map<String, Object> args, String key) {
+        Object v = args == null ? null : args.get(key);
+        if (v == null) {
+            return List.of();
+        }
+        if (v instanceof List<?> list) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object o : list) {
+                if (!(o instanceof Map)) {
+                    throw new IllegalArgumentException("orderBy 的每一项都应是对象 {field, direction}");
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) o;
+                out.add(m);
+            }
+            return out;
+        }
+        throw new IllegalArgumentException("参数 orderBy 应为数组");
     }
 
     @SuppressWarnings("unchecked")

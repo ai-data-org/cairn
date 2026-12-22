@@ -853,6 +853,12 @@ List&lt;Alternative&gt; alternatives) {}
           <span class="tag">M9–M10</span>
           <div><b>层级与证据</b><span>递归 CTE / 闭包表;每次成功查询带证据包</span></div>
         </div>
+        <div class="milestone">
+          <span class="tag">后续</span>
+          <div><b>运维与治理增强</b><span>IAM 集成(ADR-0038)、多实例运行态同步(ADR-0039)、
+            数据源热更新、拒绝统计、MCP HTTP/SSE 传输(ADR-0040)、
+            orderBy / timeRange 与 AGG() 校验</span></div>
+        </div>
       </div>
     </section>
 
@@ -907,6 +913,11 @@ List&lt;Alternative&gt; alternatives) {}
             <tr><td><code>SemanticModel</code></td><td>构造即校验,不存在「半残模型」</td></tr>
             <tr><td><code>QueryService</code></td><td>编译期权限、审计、证据包与多方言执行</td></tr>
             <tr><td><code>Console</code></td><td>模型/本体/血缘/试查/权限策略/审计/治理/数据源</td></tr>
+            <tr><td><code>MCP HTTP/SSE</code></td><td><code>/mcp</code> + <code>/sse</code>
+              与 stdio 共用 9 个工具,复用 IAM 身份、策略、数据源与审计</td></tr>
+            <tr><td><code>MetricQuery</code></td><td>支持 <code>orderBy</code> 与
+              <code>timeRange</code>;非法组合以 <code>INVALID_ORDER_BY</code> /
+              <code>INVALID_TIME_RANGE</code> 拒绝</td></tr>
           </tbody>
         </table>
       </div>

@@ -49,6 +49,10 @@ class CairnToolsTest {
                     datatype: String
                   - name: customer_id
                     expression: {sql: customer_id}
+                  - name: order_date
+                    expression: {sql: order_date}
+                    datatype: Date
+                    dimension: {is_time: true}
                 metrics:
                   - name: revenue
                     expression: {sql: SUM(amount)}
@@ -528,6 +532,106 @@ class CairnToolsTest {
                             "hierarchyConcept", "Region"))))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("IN_SUBTREE");
+        }
+    }
+
+    @Nested
+    @DisplayName("orderBy 与 timeRange")
+    class OrderRange {
+
+        @Test
+        @DisplayName("orderBy + timeRange 进 SQL，plan 回显")
+        void compiledWithOrderAndRange() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of("orders.region"),
+                    List.of(), null,
+                    Map.of("field", "orders.order_date", "from", "2026-01-01", "to", "2026-02-01"),
+                    List.of(Map.of("field", "revenue", "direction", "desc")),
+                    null, who);
+
+            assertThat(r.get("status")).isEqualTo("compiled");
+            String sql = (String) r.get("sql");
+            assertThat(sql).contains("ORDER BY").contains("DESC");
+            @SuppressWarnings("unchecked")
+            var plan = (java.util.Map<String, Object>) r.get("plan");
+            @SuppressWarnings("unchecked")
+            var ob = (java.util.List<java.util.Map<String, Object>>) plan.get("orderBy");
+            assertThat(ob).hasSize(1);
+            assertThat(ob.get(0).get("field")).isEqualTo("revenue");
+            assertThat(ob.get(0).get("direction")).isEqualTo("DESC");
+            @SuppressWarnings("unchecked")
+            var tr = (java.util.Map<String, Object>) plan.get("timeRange");
+            assertThat(tr.get("field")).isEqualTo("orders.order_date");
+            assertThat(tr.get("from")).isEqualTo("2026-01-01");
+            assertThat(tr.get("to")).isEqualTo("2026-02-01");
+        }
+
+        @Test
+        @DisplayName("排序字段不在本次查询的指标/分组里 → 拒绝 INVALID_ORDER_BY")
+        void orderByUnknownFieldRejected() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of("orders.region"),
+                    List.of(), null, null,
+                    List.of(Map.of("field", "orders.region_x", "direction", "asc")),
+                    null, who);
+            assertThat(r.get("status")).isEqualTo("rejected");
+            assertThat(r.get("reason")).isEqualTo("INVALID_ORDER_BY");
+        }
+
+        @Test
+        @DisplayName("timeRange 字段不是时间字段 → 拒绝 INVALID_TIME_RANGE")
+        void timeRangeOnNonTimeFieldRejected() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    Map.of("field", "orders.region", "from", "2026-01-01"), null, null, who);
+            assertThat(r.get("status")).isEqualTo("rejected");
+            assertThat(r.get("reason")).isEqualTo("INVALID_TIME_RANGE");
+        }
+
+        @Test
+        @DisplayName("timeRange 不认识的键 → bad_request，不静默忽略")
+        void timeRangeUnknownKeyIsError() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    Map.of("field", "orders.order_date", "until", "2026-01-01"), null, null, who);
+            assertThat(r.get("status")).isEqualTo("error");
+            assertThat(r.get("code")).isEqualTo("bad_request");
+            assertThat((String) r.get("message")).contains("until");
+        }
+
+        @Test
+        @DisplayName("timeRange 两界全缺或 from >= to → bad_request")
+        void timeRangeInvalidBounds() {
+            var neither = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    Map.of("field", "orders.order_date"), null, null, who);
+            assertThat(neither.get("status")).isEqualTo("error");
+
+            var reversed = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    Map.of("field", "orders.order_date", "from", "2026-02-01", "to", "2026-01-01"),
+                    null, null, who);
+            assertThat(reversed.get("status")).isEqualTo("error");
+        }
+
+        @Test
+        @DisplayName("orderBy 项缺 field / 方向不合法 / 未知键 → bad_request")
+        void orderByMalformedIsError() {
+            var noField = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    null, List.of(Map.of("direction", "desc")), null, who);
+            assertThat(noField.get("status")).isEqualTo("error");
+
+            var badDir = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    null, List.of(Map.of("field", "revenue", "direction", "sideways")), null, who);
+            assertThat(badDir.get("status")).isEqualTo("error");
+
+            var unknownKey = tools.queryMetrics(List.of("revenue"), List.of(), List.of(), null,
+                    null, List.of(Map.of("field", "revenue", "bogus", "x")), null, who);
+            assertThat(unknownKey.get("status")).isEqualTo("error");
+        }
+
+        @Test
+        @DisplayName("方向接受中文/英文别名；字符串简写在 MCP 里只认对象（HTTP 才支持简写）")
+        void directionAliases() {
+            var r = tools.queryMetrics(List.of("revenue"), List.of("orders.region"),
+                    List.of(), null, null,
+                    List.of(Map.of("field", "revenue", "direction", "降序")), null, who);
+            assertThat(r.get("status")).isEqualTo("compiled");
+            assertThat((String) r.get("sql")).contains("DESC");
         }
     }
 }

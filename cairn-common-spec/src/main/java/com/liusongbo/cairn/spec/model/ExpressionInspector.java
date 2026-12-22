@@ -380,6 +380,282 @@ public final class ExpressionInspector {
         return false;
     }
 
+    /**
+     * 一次 {@code AGG(...)} 调用的位置与实参。
+     *
+     * @param start     调用起点（{@code AGG} 的第一个字符下标）
+     * @param end       调用终点（配对右括号之后的下标）
+     * @param argument  括号内的文本（已 trim）
+     * @param hasFilter 调用后面是否紧跟 {@code FILTER (WHERE ...)}
+     */
+    public record AggCall(int start, int end, String argument, boolean hasFilter) {
+    }
+
+    private static final Pattern AGG_CALL = Pattern.compile(
+            "\\bAGG\\s*\\(", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 找出表达式里全部的 {@code AGG(...)} 调用。
+     *
+     * <p>只做括号配对，不做语义判断 —— 实参是否合法（必须是
+     * {@code dataset.metric}）由 {@link com.liusongbo.cairn.spec.model.SemanticModel}
+     * 校验与 {@link #expandAggMetrics} 展开时判断。
+     */
+    public static java.util.List<AggCall> aggCalls(String sql) {
+        java.util.List<AggCall> out = new java.util.ArrayList<>();
+        if (sql == null || sql.isBlank()) {
+            return out;
+        }
+        java.util.regex.Matcher m = AGG_CALL.matcher(sql);
+        int from = 0;
+        while (m.find(from)) {
+            int open = sql.indexOf('(', m.start());
+            if (open < 0) {
+                break;
+            }
+            int close = matchingParen(sql, open);
+            if (close < 0) {
+                throw new IllegalArgumentException("AGG( 的括号没有配对：" + sql);
+            }
+            String arg = sql.substring(open + 1, close).trim();
+            int after = close + 1;
+            while (after < sql.length() && Character.isWhitespace(sql.charAt(after))) {
+                after++;
+            }
+            boolean filter = sql.regionMatches(true, after, "FILTER", 0, 6)
+                    && (after + 6 >= sql.length()
+                    || !Character.isLetterOrDigit(sql.charAt(after + 6)));
+            out.add(new AggCall(m.start(), close + 1, arg, filter));
+            from = close + 1;
+        }
+        return out;
+    }
+
+    private static final Pattern QUALIFIED_ARG = Pattern.compile(
+            "^([A-Za-z_][A-Za-z0-9_]*)\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)$");
+
+    /** 把 {@code AGG(dataset.metric)} 的实参拆成 {dataset, metric}。格式不对返回 null。 */
+    public static String[] parseAggArgument(String argument) {
+        if (argument == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = QUALIFIED_ARG.matcher(argument.trim());
+        if (!m.matches()) {
+            return null;
+        }
+        return new String[]{m.group(1), m.group(2)};
+    }
+
+    /**
+     * 把模型级指标里的 {@code AGG(dataset.metric)} 展开成被引用指标的表达式。
+     *
+     * <p>Ossie 规定模型级指标只能通过 {@code AGG(dataset.metric)} 复用
+     * dataset 级指标（规则 6）。展开时把被引用指标表达式里**不带前缀的字段名**
+     * 补上 {@code dataset.} —— 模型级指标的其余部分本来就必须用
+     * {@code dataset.field} 写法，补齐后整条表达式走同一套限定与渲染路径。
+     *
+     * <p>合法性由 {@link SemanticModel} 在构造时校验；这里遇到非法形态会抛
+     * {@link IllegalArgumentException}（应是防御性的，正常模型到不了）。
+     */
+    public static String expandAggMetrics(java.util.Map<String, Dataset> datasets,
+                                          java.util.Map<String, Metric> metrics,
+                                          String sql) {
+        if (sql == null || sql.isBlank()) {
+            return sql;
+        }
+        java.util.List<AggCall> calls = aggCalls(sql);
+        if (calls.isEmpty()) {
+            return sql;
+        }
+        StringBuilder out = new StringBuilder(sql);
+        // 从后往前替换，前面的下标不失效
+        for (int i = calls.size() - 1; i >= 0; i--) {
+            AggCall call = calls.get(i);
+            String[] ref = parseAggArgument(call.argument());
+            if (ref == null || call.hasFilter()) {
+                throw new IllegalArgumentException("非法的 AGG 调用：" + sql);
+            }
+            String dsName = ref[0];
+            String metricName = ref[1];
+            var metric = metrics.get(metricName);
+            if (metric == null || !metric.isDatasetScoped()
+                    || !dsName.equals(metric.owner())) {
+                throw new IllegalArgumentException(
+                        "AGG(" + call.argument() + ") 不是该 dataset 下的 dataset-scoped 指标");
+            }
+            var ds = datasets.get(dsName);
+            String expanded = metric.expression();
+            // 把裸字段名补上 dataset 前缀（字段名与物理列名都认，按长度倒序避免互相截断）
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (Field f : ds.fields()) {
+                names.add(f.name());
+                if (!f.expression().equals(f.name())
+                        && f.expression().matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                    names.add(f.expression());
+                }
+            }
+            names.sort((a, b) -> Integer.compare(b.length(), a.length()));
+            for (String n : names) {
+                expanded = expanded.replaceAll(
+                        "(?<![\\w.])" + java.util.regex.Pattern.quote(n) + "(?![\\w])",
+                        java.util.regex.Matcher.quoteReplacement(dsName + "." + n));
+            }
+            out.replace(call.start(), call.end(), "(" + expanded + ")");
+        }
+        return out.toString();
+    }
+
+    /** 一个指标的全部聚合形态 —— 见 {@link #metricAggregations}。 */
+    public record MetricAggregations(
+            /** 指标自身（模型级指标里的 AGG 引用已展开）。 */
+            String expression,
+            /** 形成它可加性的全部聚合表达式（自身 + 被 AGG 引用的指标，递归）。 */
+            java.util.List<String> additiveParts,
+            /** 它直接或间接聚合的 dataset 名（按出现顺序去重）。 */
+            java.util.Set<String> datasets
+    ) {
+        public MetricAggregations {
+            additiveParts = additiveParts == null ? java.util.List.of() : java.util.List.copyOf(additiveParts);
+            datasets = datasets == null ? java.util.Set.of() : java.util.Collections.unmodifiableSet(
+                    new java.util.LinkedHashSet<>(datasets));
+        }
+    }
+
+    /**
+     * 递归展开一个指标（含 {@code AGG(dataset.metric)} 引用）并算出它的聚合属性。
+     *
+     * <p>可加性、是否读某张表、读过哪些表这类判定要看的是**实际参与计算的全部表达式**：
+     * 模型级指标 {@code AGG(orders.revenue) / COUNT(DISTINCT customers.id)} 里，
+     * 既要用 orders.revenue 是否可加决定整体是否可加，也要把 orders 与 customers
+     * 都算作它读的表。只看外层表达式会漏掉被引用指标里的 {@code COUNT(DISTINCT)}。
+     */
+    public static MetricAggregations metricAggregations(
+            java.util.Map<String, Dataset> datasets,
+            java.util.Map<String, Metric> metrics,
+            String metricName) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        java.util.Set<String> ds = new java.util.LinkedHashSet<>();
+        String top = collectMetricAggregations(datasets, metrics, metricName,
+                new java.util.LinkedHashSet<>(), parts, ds);
+        return new MetricAggregations(top, parts, ds);
+    }
+
+    /** 返回该指标展开后的表达式文本（顶层）。 */
+    private static String collectMetricAggregations(
+            java.util.Map<String, Dataset> datasets,
+            java.util.Map<String, Metric> metrics,
+            String metricName,
+            java.util.Set<String> visiting,
+            java.util.List<String> parts,
+            java.util.Set<String> datasetsOut) {
+        if (metricName == null || !visiting.add(metricName)) {
+            return null;
+        }
+        var m = metrics.get(metricName);
+        if (m == null) {
+            return null;
+        }
+        String raw = m.expression();
+        String expanded = m.owner() == null
+                ? expandAggMetrics(datasets, metrics, raw) : raw;
+        parts.add(expanded);
+        if (m.owner() != null) {
+            datasetsOut.add(m.owner());
+        } else {
+            datasetsOut.addAll(referencedDatasets(expanded, datasets.keySet()));
+            for (String ref : referencedAggMetrics(raw)) {
+                var refM = metrics.get(ref);
+                if (refM != null && refM.owner() != null) {
+                    collectMetricAggregations(datasets, metrics, ref, visiting, parts, datasetsOut);
+                }
+            }
+        }
+        return expanded;
+    }
+
+    /** 指标集合里有没有任一个不可加（声明或表达式推断，含 AGG 被引用指标）。 */
+    public static boolean isNonAdditive(java.util.Map<String, Dataset> datasets,
+                                        java.util.Map<String, Metric> metrics,
+                                        String metricName) {
+        for (String part : metricAggregations(datasets, metrics, metricName).additiveParts()) {
+            if (isNonAdditive(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 指标是否可加（声明 + 表达式推断，含 AGG 窗用指标）。
+     * 被引用指标声明为不可加，或表达式里有不可加函数，整体就不可加。
+     */
+    public static boolean isAdditive(java.util.Map<String, Dataset> datasets,
+                                     java.util.Map<String, Metric> metrics,
+                                     String metricName) {
+        java.util.List<String> names = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        collectMetricNames(metrics, metricName, names, seen);
+        for (String n : names) {
+            Metric m = metrics.get(n);
+            if (m == null) {
+                continue;
+            }
+            if (!m.additive()) {
+                return false;
+            }
+        }
+        if (isNonAdditive(datasets, metrics, metricName)) {
+            return false;
+        }
+        return true;
+    }
+
+    /** 收集指标本身与它通过 AGG 直接/间接引用的全部指标名。 */
+    private static void collectMetricNames(java.util.Map<String, Metric> metrics,
+                                           String metricName,
+                                           java.util.List<String> out,
+                                           java.util.Set<String> seen) {
+        if (metricName == null || !seen.add(metricName)) {
+            return;
+        }
+        Metric m = metrics.get(metricName);
+        if (m == null) {
+            return;
+        }
+        out.add(metricName);
+        if (m.owner() == null) {
+            for (String ref : referencedAggMetrics(m.expression())) {
+                Metric rm = metrics.get(ref);
+                if (rm != null && rm.isDatasetScoped()) {
+                    collectMetricNames(metrics, ref, out, seen);
+                }
+            }
+        }
+    }
+
+    /** 一个指标（含 AGG 引用）实际读到的全部 dataset 名。 */
+    public static java.util.Set<String> referencedDatasetsOfMetric(
+            java.util.Map<String, Dataset> datasets,
+            java.util.Map<String, Metric> metrics,
+            String metricName) {
+        return metricAggregations(datasets, metrics, metricName).datasets();
+    }
+
+    /**
+     * 表达式里所有 {@code AGG(dataset.metric)} 引用的指标名。
+     * 格式不对的实参被忽略（由 {@link SemanticModel} 报错）。
+     */
+    public static java.util.Set<String> referencedAggMetrics(String sql) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (AggCall c : aggCalls(sql)) {
+            String[] ref = parseAggArgument(c.argument());
+            if (ref != null) {
+                out.add(ref[1]);
+            }
+        }
+        return out;
+    }
+
     /** 从 {@code open} 处的 '(' 找到配对的 ')' 位置。找不到返回 -1。 */
     private static int matchingParen(String s, int open) {
         int depth = 0;

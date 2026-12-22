@@ -3,7 +3,9 @@ package com.liusongbo.cairn.spec.emit;
 import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ir.HierarchyBinding;
 import com.liusongbo.cairn.spec.ir.MetricQuery;
+import com.liusongbo.cairn.spec.ir.OrderBy;
 import com.liusongbo.cairn.spec.ir.TimeGrain;
+import com.liusongbo.cairn.spec.ir.TimeRange;
 import com.liusongbo.cairn.spec.model.ExpressionInspector;
 import com.liusongbo.cairn.spec.model.Field;
 import com.liusongbo.cairn.spec.model.SemanticModel;
@@ -126,6 +128,7 @@ public final class SqlRenderer {
         // WHERE
         List<String> predicates = new ArrayList<>();
         appendFilters(query, model, aliases, dialect, predicates, params);
+        appendTimeRange(query, model, aliases, dialect, predicates, params);
         if (!predicates.isEmpty()) {
             sql.append("\nWHERE ").append(String.join(" AND ", predicates));
         }
@@ -135,6 +138,8 @@ public final class SqlRenderer {
         if (!dimExpressions.isEmpty()) {
             sql.append("\nGROUP BY ").append(String.join(", ", dimExpressions.values()));
         }
+
+        appendOrderBy(sql, query, dialect);
 
         if (query.limit() != null) {
             sql.append("\n").append(dialect.limitClause(query.limit()));
@@ -211,6 +216,7 @@ public final class SqlRenderer {
 
             List<String> predicates = new ArrayList<>();
             appendFilters(query, model, aliases, dialect, predicates, params);
+            appendTimeRange(query, model, aliases, dialect, predicates, params);
             if (!predicates.isEmpty()) {
                 ctes.append(" WHERE ").append(String.join(" AND ", predicates));
             }
@@ -265,11 +271,74 @@ public final class SqlRenderer {
                     .append(" ON ").append(onClause);
         }
 
+        appendOrderBy(sql, query, dialect);
+
         if (query.limit() != null) {
             sql.append("\n").append(dialect.limitClause(query.limit()));
         }
 
         return new RenderedSql(sql.toString(), params);
+    }
+
+    // ────────────────────────────────────────────────────────────
+    // 排序与时间范围
+    // ────────────────────────────────────────────────────────────
+
+    /**
+     * ORDER BY 只按 SELECT 的输出别名排序。
+     *
+     * <p>规划器已经校验过排序字段是本次查询的指标名或 groupBy 的维度引用，
+     * 它们都已经是 SELECT 的别名；引用别名而不是重写表达式，让四种渲染路径
+     * （单表、分治聚合的外层）没有分歧，也不会在各库里被解释成别的意思。
+     */
+    private static void appendOrderBy(StringBuilder sql, MetricQuery query, SqlDialect dialect) {
+        if (query.orderBy().isEmpty()) {
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        for (OrderBy o : query.orderBy()) {
+            items.add(dialect.quote(o.field()) + (o.direction() == OrderBy.Direction.DESC ? " DESC" : " ASC"));
+        }
+        sql.append("\nORDER BY ").append(String.join(", ", items));
+    }
+
+    /**
+     * 时间范围谓词：半开区间 {@code [from, to)}。
+     *
+     * <p>参数化绑定。日期边界绑成 {@code java.sql.Date}，时间边界绑成
+     * {@code java.sql.Timestamp} —— 直接用字符串会让各数据库按各自规则比较
+     * （MySQL 隐式转换、PG 要求时间列与字符串可比较），日期与时间戳分开绑定
+     * 才在三种方言上语义一致。
+     */
+    private static void appendTimeRange(MetricQuery query, SemanticModel model, AliasMap aliases,
+                                        SqlDialect dialect, List<String> predicates,
+                                        List<Object> params) {
+        TimeRange tr = query.timeRange();
+        if (tr == null) {
+            return;
+        }
+        var lookup = model.lookupField(tr.field());
+        if (!(lookup instanceof SemanticModel.FieldLookup.Found found)) {
+            throw new IllegalStateException("时间范围字段未绑定：" + tr.field());
+        }
+        String col = fieldExpr(model, found.dataset(), found.field(), found.role(),
+                aliases, dialect);
+        if (tr.hasFrom()) {
+            predicates.add(col + " >= " + dialect.placeholder());
+            params.add(boundValue(tr.from()));
+        }
+        if (tr.hasTo()) {
+            predicates.add(col + " < " + dialect.placeholder());
+            params.add(boundValue(tr.to()));
+        }
+    }
+
+    private static Object boundValue(String raw) {
+        var dt = TimeRange.parseBound(raw);
+        if (TimeRange.isDateOnly(raw)) {
+            return java.sql.Date.valueOf(dt.toLocalDate());
+        }
+        return java.sql.Timestamp.valueOf(dt);
     }
 
     // ────────────────────────────────────────────────────────────

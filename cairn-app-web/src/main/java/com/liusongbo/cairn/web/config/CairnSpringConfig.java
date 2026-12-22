@@ -60,7 +60,8 @@ import java.util.Set;
 // 只扫 mapper 子包：扫到 service 接口会被 MyBatis 误注册成 Mapper
 @MapperScan({"com.liusongbo.cairn.web.mapper"})
 @Import({GlobalExceptionHandler.class, CairnSecurityConfig.class, CairnIamConfig.class,
-        CairnPermissionConfig.class})
+        CairnPermissionConfig.class,
+        com.liusongbo.cairn.mcp.CairnHttpMcpConfig.class})
 @ComponentScan(basePackages = {
         "com.liusongbo.cairn.web.controller",
         "com.liusongbo.cairn.web.service"
@@ -215,14 +216,15 @@ public class CairnSpringConfig {
     /**
      * 多实例运行态同步：请求进入前先比较库里状态并热替换（见 {@link ClusterSync}）。
      *
-     * <p>只拦查询与配置台 API；静态资源、健康检查与 MCP 等不走这里。
+     * <p>只拦查询、配置台 API 与 MCP HTTP/SSE；静态资源与健康检查等不走这里。
      */
     @Bean
     public org.springframework.boot.web.servlet.FilterRegistrationBean<ClusterSyncFilter>
             cairnClusterSyncFilter(com.liusongbo.cairn.web.service.ClusterSync clusterSync) {
         var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(
                 new ClusterSyncFilter(clusterSync));
-        reg.addUrlPatterns("/query", "/compile", "/models", "/api/v1/*");
+        reg.addUrlPatterns("/query", "/compile", "/models", "/api/v1/*",
+                "/mcp", "/mcp/message", "/sse");
         reg.setName("cairnClusterSyncFilter");
         // 在 Spring Security 过滤链（-100）之后执行，未认证请求不触发同步
         reg.setOrder(0);

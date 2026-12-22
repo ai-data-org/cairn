@@ -24,7 +24,7 @@ class DataSourceServiceTest {
                                             LocalMasterKeyCipher cipher) {
         return new DataSourceService(
                 TestDb.mapper(ds, com.liusongbo.cairn.web.mapper.CairnDataSourceMapper.class),
-                new CairnProperties(null, null, null, null, null, null, null), cipher, w.publishedModels());
+                new CairnProperties(null, null, null, null, null, null, null, null), cipher, w.publishedModels());
     }
 
     @BeforeEach

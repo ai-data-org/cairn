@@ -97,7 +97,7 @@ public final class Cairn {
         MetricQuery withClosure = expanded == query.filters()
                 ? query
                 : new MetricQuery(query.metrics(), query.groupBy(), expanded,
-                        query.grain(), query.limit());
+                        query.grain(), query.timeRange(), query.orderBy(), query.limit());
 
         // ②a 层级筛选的可编译性。**必须在规划之前**判：规划会用筛选字段所在的表
         // 算路径，而层级筛选真正读的是**另一张表**（层级关系的端点）。先判清楚
@@ -157,7 +157,7 @@ public final class Cairn {
         // 那些表上的 Denied 如果被忽略，join 结果会缺行（更危险的是
         // 与外连接结合时行数对不上）。所以一律检查。
         List<CompileResult.Diagnostic> rowDenials = new ArrayList<>();
-        for (String ds : touchedDatasets(model, p.plan(), guarded.filters())) {
+        for (String ds : touchedDatasets(model, p.plan(), guarded.filters(), guarded.timeRange())) {
             if (access.scopeOf(ds).deniesEverything()) {
                 rowDenials.add(new CompileResult.Diagnostic(
                         RejectionReason.ROW_SCOPE_DENIED,
@@ -184,7 +184,7 @@ public final class Cairn {
                             + "等于泄露总行数",
                     List.of(e.field()))), List.of());
         }
-        QueryPlan planSummary = toQueryPlan(p.plan());
+        QueryPlan planSummary = toQueryPlan(p.plan(), guarded);
         // 证据在这里算 —— 输入全是这次编译真的用过的东西（计划、权限上下文、
         // 诊断）。**不重新规划**：重算一遍可能与编译器得出不同结论，
         // 那时证据就在说谎，而且说得很有道理。
@@ -329,7 +329,7 @@ public final class Cairn {
      * 所有端点。中间表也要算 —— 它被 join 进来就会影响行集。
      */
     private static Set<String> touchedDatasets(SemanticModel model, Plan plan) {
-        return touchedDatasets(model, plan, List.of());
+        return touchedDatasets(model, plan, List.of(), null);
     }
 
     /**
@@ -341,7 +341,18 @@ public final class Cairn {
      */
     private static Set<String> touchedDatasets(SemanticModel model, Plan plan,
                                                List<Filter> filters) {
+        return touchedDatasets(model, plan, filters, null);
+    }
+
+    private static Set<String> touchedDatasets(SemanticModel model, Plan plan,
+                                               List<Filter> filters,
+                                               com.liusongbo.cairn.spec.ir.TimeRange timeRange) {
         Set<String> out = new LinkedHashSet<>();
+        if (timeRange != null
+                && model.lookupField(timeRange.field())
+                instanceof SemanticModel.FieldLookup.Found tf) {
+            out.add(tf.dataset());
+        }
         for (Plan.AggregationUnit u : plan.units()) {
             if (u.factDataset() != null) {
                 out.add(u.factDataset());
@@ -499,6 +510,16 @@ public final class Cairn {
             }
         }
 
+        // 时间范围字段：与筛选字段同等对待 —— 它的 dataset 要能用，且不能是脱敏列。
+        if (query.timeRange() != null
+                && model.lookupField(query.timeRange().field())
+                instanceof SemanticModel.FieldLookup.Found tf) {
+            Dataset d = model.dataset(tf.dataset()).orElse(null);
+            if (d != null && !policy.canUseDataset(who, model, d).allows()) {
+                denials.add(forbiddenOrUnknown(query.timeRange().field(), "字段"));
+            }
+        }
+
         // 筛选字段的脱敏检查。
         //
         // **必须在这里拦，不能留给渲染器**：渲染器只看到一条条的 Filter，
@@ -524,6 +545,21 @@ public final class Cairn {
                                 + "」对你已脱敏，不能作为筛选条件 —— "
                                 + "反复用不同的值筛选、看返回行数，就能反推出这一列的内容",
                         List.of(found.dataset() + "." + found.field().name())));
+            }
+        }
+
+        if (query.timeRange() != null
+                && model.lookupField(query.timeRange().field())
+                instanceof SemanticModel.FieldLookup.Found tf) {
+            Set<String> maskedInDataset = masked.getOrDefault(tf.dataset(), Set.of());
+            if (maskedInDataset.contains(tf.field().name())) {
+                denials.add(new CompileResult.Diagnostic(
+                        RejectionReason.MASKED_FILTER,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "字段「" + tf.dataset() + "." + tf.field().name()
+                                + "」对你已脱敏，不能作为时间范围条件 —— "
+                                + "反复用不同的时间范围筛选、看返回行数，就能反推出这一列的内容",
+                        List.of(tf.dataset() + "." + tf.field().name())));
             }
         }
 
@@ -615,7 +651,7 @@ public final class Cairn {
         }
 
         MetricQuery q = new MetricQuery(query.metrics(), query.groupBy(), merged,
-                query.grain(), query.limit());
+                query.grain(), query.timeRange(), query.orderBy(), query.limit());
         return new RowFilters(q, diagnostics);
     }
 
@@ -640,7 +676,7 @@ public final class Cairn {
                                                        Set<String> applied,
                                                        SemanticModel model) {
         Set<String> extra = new LinkedHashSet<>();
-        for (String ds : touchedDatasets(model, plan, guarded.filters())) {
+        for (String ds : touchedDatasets(model, plan, guarded.filters(), guarded.timeRange())) {
             if (!applied.contains(ds)
                     && access.scopeOf(ds) instanceof RowScope.Restricted) {
                 extra.add(ds);
@@ -672,7 +708,7 @@ public final class Cairn {
             }
         }
         MetricQuery q = new MetricQuery(guarded.metrics(), guarded.groupBy(), merged,
-                guarded.grain(), guarded.limit());
+                guarded.grain(), guarded.timeRange(), guarded.orderBy(), guarded.limit());
         return new RowFilters(q, diagnostics);
     }
 
@@ -716,7 +752,7 @@ public final class Cairn {
                 reads = dataset.equals(m.owner());
             } else {
                 reads = com.liusongbo.cairn.spec.model.ExpressionInspector
-                        .referencedDatasets(m.expression(), model.datasets().keySet())
+                        .referencedDatasetsOfMetric(model.datasets(), model.metrics(), name)
                         .contains(dataset);
             }
             if (reads) {
@@ -744,6 +780,11 @@ public final class Cairn {
             if (lookup instanceof SemanticModel.FieldLookup.Found found) {
                 out.add(found.dataset());
             }
+        }
+        if (query.timeRange() != null
+                && model.lookupField(query.timeRange().field())
+                instanceof SemanticModel.FieldLookup.Found tf) {
+            out.add(tf.dataset());
         }
         for (Filter f : query.filters()) {
             String owner = owningDataset(model, f);
@@ -775,7 +816,7 @@ public final class Cairn {
         return rel == null ? null : rel.to();
     }
 
-    private static com.liusongbo.cairn.spec.plan.QueryPlan toQueryPlan(Plan plan) {
+    private static com.liusongbo.cairn.spec.plan.QueryPlan toQueryPlan(Plan plan, MetricQuery query) {
         List<com.liusongbo.cairn.spec.plan.QueryPlan.DatasetAccess> accesses = new ArrayList<>();
         for (Plan.AggregationUnit u : plan.units()) {
             if (u.factDataset() != null) {
@@ -802,6 +843,7 @@ public final class Cairn {
                         j.from(), j.to(), j.relationship(), j.cardinality()))
                 .toList();
         return new com.liusongbo.cairn.spec.plan.QueryPlan(
-                accesses, joins, plan.aggregateLocality(), plan.grain());
+                accesses, joins, plan.aggregateLocality(), plan.grain(),
+                query.orderBy(), query.timeRange());
     }
 }

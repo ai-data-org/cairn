@@ -97,7 +97,7 @@ class IamDirectoryServiceTest {
             iam = new CairnProperties.Iam(false, iam.baseUrl(), "cairn", "", "", "cairn-app", "",
                     iam.redirectUri(), 30, "memory", dataSources);
         }
-        return new CairnProperties(null, null, null, null, null, iam, null);
+        return new CairnProperties(null, null, null, null, null, iam, null, null);
     }
 
     @Test

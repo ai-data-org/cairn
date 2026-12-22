@@ -454,7 +454,8 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 说清楚比藏着强：
 
 - **配置台认证取决于 `CAIRN_IAM_ENABLED`**：默认关闭时没有认证、定位是内网工具；
-  开启后走 IAM 登录与功能权限（ADR-0038）。MCP（stdio）不在 IAM 认证范围内。
+  开启后走 IAM 登录与功能权限（ADR-0038）。MCP 的 HTTP/SSE 端点（`/mcp`、`/sse`、`/mcp/message`）
+  与 `/query` 同样受认证与数据范围闸门约束；stdio MCP 不在 IAM 认证范围内。
 - **概念归属的表单只做「设置/清除一个字段的归属」**。改指标表达式、加字段还是手写 YAML。
 - **`derived_by` 字符串不解析**（ADR-0029）：层级从关系上的
   `nonportable_extensions: {hierarchy: Dept}` 声明，用 `IN_SUBTREE` /
@@ -469,7 +470,11 @@ HTTP 状态是 **422**，不是 5xx —— 拒绝是正常结果，不是服务�
 - **证据包解释的是「这条 SQL 为什么对」**，不解释「模型的定义对不对」。
   后者靠体检（健康度 / lint）。另外 `join_safe` 只覆盖事实表到维度那一段，
   不是全图分析。
-- **MCP server 只做了 stdio 传输**，没有 HTTP/SSE 传输。要接远程客户端需要自己在前面放一层。
+- **MCP 的 HTTP/SSE 端点挂在 Web 进程同端口**（默认开启，ADR-0040）：`/mcp`（Streamable HTTP）
+  与 `/sse` + `/mcp/message`（旧版）；服务名为 `default` 的已发布模型。没有独立的 MCP 网关进程，
+  也没有做 Streamable HTTP 的会话持久化（多实例间不共享会话；负载均衡需按会话粘滞或只用
+  无状态调用）。SSE 长连接在优雅停机时会等待关闭（Tomcat 默认 30 秒），停服请提前断连或配
+  `server.shutdown=immediate`。
 - **多数据源**：可以在「数据源」页登记多个（各自 JDBC URL、用户名、方言、连接池参数、
   加密保存的密码），按模型里 `source` 的**前缀**匹配。没有登记记录时回落到环境变量里的
   单通配数据源 `CAIRN_JDBC_URL`。

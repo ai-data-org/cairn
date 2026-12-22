@@ -148,8 +148,8 @@ agent 少走弯路，**且不改变拒绝逻辑** —— 只是让安全集合�
 
 | 维度 | Cairn MCP | Datus |
 |---|---|---|
-| 工具数 | 8 | **131** |
-| 传输 | stdio | REST / MCP / Web / **Slack、飞书** / VS Code |
+| 工具数 | 9 | **131** |
+| 传输 | stdio + HTTP/SSE（`/mcp`、`/sse`，ADR-0040） | REST / MCP / Web / **Slack、飞书** / VS Code |
 | 上下文闭环 | **无** | 有（反馈、参考 SQL、血缘、向量召回、业务域树） |
 | 打包机制 | 无 | **Subagent**（按业务域打包上下文+工具+规则）、**Skill**、**Plugin** |
 | 权限 | 编译期注入 | `policy_runtime.py` 30K、`permission/`、`sql_guard.py` |

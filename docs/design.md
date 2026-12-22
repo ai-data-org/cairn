@@ -213,8 +213,8 @@ record MetricQuery(
     List<String> groupBy,          // 维度名（dataset.field 或模型级字段）
     List<Filter> filters,          // 筛选
     TimeGrain grain,               // 时间粒度：DAY/MONTH/QUARTER/YEAR
-    TimeRange timeRange,
-    List<OrderBy> orderBy,
+    TimeRange timeRange,           // 半开区间 [from, to)，字段必须是时间维度
+    List<OrderBy> orderBy,         // 只允许按本次查询选中的指标/维度排序
     Integer limit
 ) {}
 ```
@@ -430,7 +430,7 @@ MCP 已是 agent 接语义层的事实标准：
 |---|---|---|
 | REST | JSON over HTTP（`/compile`、`/query`、`/health`、`/models` + 配置台 `/api/v1/**`） | 应用 / agent（非 MCP） |
 | 配置台 | Web（`/console/**`，与 REST 同端口） | 模型/本体/策略/数据源/治理管理员 |
-| MCP | stdio | AI agent |
+| MCP | stdio（`cairn mcp`）或 Web 进程内置 HTTP/SSE（`/mcp`、`/sse` + `/mcp/message`，ADR-0040） | AI agent |
 | CLI | `cairn load/lint/plan/serve/mcp` | 调试与 CI |
 
 JDBC 是一个长期的集成面，第一版先用 REST + MCP，JDBC 排在后面。
@@ -525,6 +525,7 @@ CI 里跑：
 | **M9** | 层级筛选：递归 CTE / 闭包表 | 已完成 |
 | **M10** | 查询证据包 | 已完成 |
 | **可选** | iam-platform 登录与权限集成 | 已完成（默认关闭） |
+| **后续** | 拒绝统计、数据源热更新、多实例一致性（ADR-0039）、MCP HTTP/SSE 传输（ADR-0040）、排序与时间范围、`AGG()` 校验 | 已完成 |
 
 当前状态与运行方式以 [README](../README.md) 为准。
 

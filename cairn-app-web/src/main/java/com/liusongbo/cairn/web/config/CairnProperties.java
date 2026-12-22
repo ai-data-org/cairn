@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param secret   密码加密主密钥
  * @param iam      iam-platform 用户/组织/角色/账号体系接入
  * @param cluster  多实例运行态同步（共享同一个 Cairn 库）
+ * @param mcp      MCP 的 HTTP/SSE 传输（运维与工程接入）
  */
 @ConfigurationProperties(prefix = "cairn")
 public record CairnProperties(
@@ -50,7 +51,8 @@ public record CairnProperties(
         @DefaultValue Ontology ontology,
         @DefaultValue Secret secret,
         @DefaultValue Iam iam,
-        @DefaultValue Cluster cluster) {
+        @DefaultValue Cluster cluster,
+        @DefaultValue Mcp mcp) {
 
     private static final Logger log = LoggerFactory.getLogger(CairnProperties.class);
 
@@ -65,6 +67,42 @@ public record CairnProperties(
         secret = secret == null ? Secret.empty() : secret;
         iam = iam == null ? Iam.disabled() : iam;
         cluster = cluster == null ? Cluster.defaults() : cluster;
+        mcp = mcp == null ? Mcp.defaults() : mcp;
+    }
+
+    /**
+     * MCP 的 HTTP/SSE 传输配置（与 {@code cairn serve} 同端口）。
+     *
+     * <p>Streamable HTTP 挂 {@code /mcp}（POST/GET/DELETE 单端点，2025-03-26 起）；
+     * 旧版 HTTP+SSE 挂 {@code /sse} + {@code /mcp/message}（2024-11-05 客户端）。
+     * 两者共享和 stdio 相同的 9 个工具、同一个 Cairn 库（模型/策略/数据源/审计），
+     * 区别是身份来自传输层：IAM 开启时只认已认证主体，关闭时读 {@code X-Cairn-*} 头。
+     *
+     * @param enabled       是否启用（默认 true；stdio 入口不受影响）
+     * @param sseEnabled    是否同时提供旧版 HTTP+SSE 传输
+     * @param keepAliveMs   会话保活 ping 间隔（毫秒）；默认 0 关闭（SDK 的保活
+     *                      对 Streamable HTTP 的会话流支持不完整，开了会在会话上没有
+     *                      监听流时反复失败刷日志）
+     */
+    public record Mcp(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("true") boolean sseEnabled,
+            @DefaultValue("0") long keepAliveMs) {
+
+        public Mcp {
+            if (keepAliveMs < 0) {
+                keepAliveMs = 0;
+            }
+        }
+
+        public static Mcp defaults() {
+            return new Mcp(true, true, 0);
+        }
+
+        /** 关闭 MCP HTTP/SSE 传输。 */
+        public static Mcp disabled() {
+            return new Mcp(false, false, 0);
+        }
     }
 
     /** 一组 JDBC 连接参数。 */

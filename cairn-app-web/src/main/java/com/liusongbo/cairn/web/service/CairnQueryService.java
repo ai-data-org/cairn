@@ -8,7 +8,9 @@ import com.liusongbo.cairn.spec.auth.Principal;
 import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ir.MetricQuery;
+import com.liusongbo.cairn.spec.ir.OrderBy;
 import com.liusongbo.cairn.spec.ir.TimeGrain;
+import com.liusongbo.cairn.spec.ir.TimeRange;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.plan.CompileResult;
 import tools.jackson.databind.JsonNode;
@@ -106,6 +108,24 @@ public class CairnQueryService {
 
     public AccessPolicy policy() {
         return policy;
+    }
+
+    /** 当前生效的本体（概念闭包）。配置台发布后会被热替换。 */
+    public com.liusongbo.cairn.ontology.Ontology ontology() {
+        return ontology;
+    }
+
+    /** 当前执行器（可能为空数据源，也可能被数据源注册表热替换）。供 MCP HTTP 等外壳复用。 */
+    public com.liusongbo.cairn.exec.QueryRunner runner() {
+        return runner;
+    }
+
+    /**
+     * 查询前闸门（IAM 数据范围）。供其它外壳（MCP HTTP）复用同一判定：
+     * 返回 null 表示放行，否则返回错误体（与 /compile、/query 的 403 体同形）。
+     */
+    public ObjectNode checkGate(SemanticModel model, MetricQuery query, Principal who) {
+        return gateReject(model, query, who);
     }
 
     /** 设置/清除查询前闸门（IAM 数据范围桥接）。{@code null} = 不检查。 */
@@ -412,6 +432,22 @@ public class CairnQueryService {
         ObjectNode plan = out.putObject("plan");
         plan.put("aggregateLocality", c.plan().aggregateLocality());
         plan.put("grain", c.plan().grain());
+        ArrayNode orderBy = plan.putArray("orderBy");
+        for (var o : c.orderBy()) {
+            ObjectNode ob = orderBy.addObject();
+            ob.put("field", o.field());
+            ob.put("direction", o.direction().name());
+        }
+        if (c.timeRange() != null) {
+            ObjectNode tr = plan.putObject("timeRange");
+            tr.put("field", c.timeRange().field());
+            if (c.timeRange().from() != null) {
+                tr.put("from", c.timeRange().from());
+            }
+            if (c.timeRange().to() != null) {
+                tr.put("to", c.timeRange().to());
+            }
+        }
         ArrayNode joins = plan.putArray("joins");
         for (var j : c.plan().joins()) {
             ObjectNode o = joins.addObject();
@@ -549,7 +585,8 @@ public class CairnQueryService {
      * 拼错的键、想当然的键，都必须变成 400。
      */
     private static final Set<String> QUERY_KEYS = Set.of(
-            "model", "metrics", "groupBy", "filters", "grain", "limit", "dialect");
+            "model", "metrics", "groupBy", "filters", "grain", "timeRange", "orderBy",
+            "limit", "dialect");
 
     private static void rejectUnknownKeys(JsonNode body, Set<String> allowed, String where) {
         List<String> unknown = new ArrayList<>();
@@ -584,8 +621,48 @@ public class CairnQueryService {
             }
         }
         TimeGrain grain = TimeGrain.parse(textOr(body, "grain", "day"));
+        TimeRange timeRange = body.hasNonNull("timeRange") ? parseTimeRange(body.get("timeRange")) : null;
+        List<OrderBy> orderBy = body.hasNonNull("orderBy") ? parseOrderBy(body.get("orderBy")) : List.of();
         Integer limit = body.hasNonNull("limit") ? body.get("limit").asInt() : null;
-        return new MetricQuery(metrics, groupBy, filters, grain, limit);
+        return new MetricQuery(metrics, groupBy, filters, grain, timeRange, orderBy, limit);
+    }
+
+    private static final Set<String> TIME_RANGE_KEYS = Set.of("field", "from", "to");
+
+    private static TimeRange parseTimeRange(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            throw new IllegalArgumentException("timeRange 必须是 JSON 对象 {field, from, to}");
+        }
+        rejectUnknownKeys(n, TIME_RANGE_KEYS, "timeRange");
+        String field = textOr(n, "field", null);
+        return new TimeRange(field, textOr(n, "from", null), textOr(n, "to", null));
+    }
+
+    private static final Set<String> ORDER_BY_KEYS = Set.of("field", "direction");
+
+    private static List<OrderBy> parseOrderBy(JsonNode n) {
+        if (n == null || !n.isArray()) {
+            throw new IllegalArgumentException("orderBy 必须是数组");
+        }
+        List<OrderBy> out = new ArrayList<>();
+        for (JsonNode item : n) {
+            if (item.isTextual()) {
+                // 简写： "revenue" 或 "revenue desc"
+                String[] parts = item.asText().trim().split("\\s+");
+                if (parts.length == 0 || parts[0].isEmpty() || parts.length > 2) {
+                    throw new IllegalArgumentException("不认识的 orderBy 写法：" + item.asText());
+                }
+                out.add(new OrderBy(parts[0],
+                        parts.length == 2 ? OrderBy.parseDirection(parts[1]) : OrderBy.Direction.ASC));
+            } else if (item.isObject()) {
+                rejectUnknownKeys(item, ORDER_BY_KEYS, "orderBy 项");
+                String field = textOr(item, "field", null);
+                out.add(new OrderBy(field, OrderBy.parseDirection(textOr(item, "direction", "asc"))));
+            } else {
+                throw new IllegalArgumentException("orderBy 的每一项必须是字符串或 {field, direction} 对象");
+            }
+        }
+        return out;
     }
 
     /**

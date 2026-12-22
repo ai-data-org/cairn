@@ -1,5 +1,8 @@
 package com.liusongbo.cairn.spec.plan;
 
+import com.liusongbo.cairn.spec.ir.OrderBy;
+import com.liusongbo.cairn.spec.ir.TimeRange;
+
 import java.util.List;
 
 /**
@@ -55,6 +58,16 @@ public sealed interface CompileResult permits CompileResult.Compiled, CompileRes
                         "SQL 有 " + placeholders + " 个占位符，但有 " + params.size() + " 个参数");
             }
             notes = notes == null ? List.of() : List.copyOf(notes);
+        }
+
+        /** 本次查询的排序（来自计划摘要）。 */
+        public List<OrderBy> orderBy() {
+            return plan == null ? List.of() : plan.orderBy();
+        }
+
+        /** 本次查询的时间范围（来自计划摘要）。 */
+        public TimeRange timeRange() {
+            return plan == null ? null : plan.timeRange();
         }
 
         /** 兼容构造器：没有参数的场景（测试与短期迁移）。 */

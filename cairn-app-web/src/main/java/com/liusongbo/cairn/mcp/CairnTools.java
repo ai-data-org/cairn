@@ -6,7 +6,9 @@ import com.liusongbo.cairn.spec.emit.SqlDialect;
 import com.liusongbo.cairn.spec.ir.ConceptClosure;
 import com.liusongbo.cairn.spec.ir.Filter;
 import com.liusongbo.cairn.spec.ir.MetricQuery;
+import com.liusongbo.cairn.spec.ir.OrderBy;
 import com.liusongbo.cairn.spec.ir.TimeGrain;
+import com.liusongbo.cairn.spec.ir.TimeRange;
 import com.liusongbo.cairn.spec.model.SemanticModel;
 import com.liusongbo.cairn.spec.plan.CompileResult;
 import com.liusongbo.cairn.spec.tool.Lineage;
@@ -50,6 +52,27 @@ public final class CairnTools {
      */
     private final com.liusongbo.cairn.exec.QueryRunner runner;
 
+    /**
+     * 查询前闸门（IAM 数据范围，阶段 4）。HTTP 入口注入；stdio 为 null。
+     * 返回非 null 表示拒绝本次查询（fail-closed，不进入编译）。
+     */
+    public interface QueryGate {
+        /** @return null=放行；非 null=错误结果（与工具正常返回同形），直接作为工具结果返回 */
+        Map<String, Object> check(SemanticModel model, MetricQuery query, Principal who);
+    }
+
+    /** 审计记录接口（HTTP 入口注入；stdio 为 null = 不记）。 */
+    public interface AuditHook {
+        void record(String outcome, String reason, MetricQuery query, String sql,
+                    List<Object> params, Integer rowCount, boolean truncated,
+                    long elapsedMs, String error, Principal who);
+    }
+
+    /** 拒绝统计来源：天数 → 视图。null 表示未接审计库。 */
+    private final java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
+            rejectionStats;
+    private final QueryGate queryGate;
+    private final AuditHook auditHook;
 
     public SemanticModel model() {
         return model;
@@ -156,6 +179,20 @@ public final class CairnTools {
     public Map<String, Object> queryMetrics(List<String> metrics, List<String> groupBy,
                                             List<Map<String, Object>> filters, String grain,
                                             Integer limit, Principal who) {
+        return queryMetrics(metrics, groupBy, filters, grain, null, null, limit, who);
+    }
+
+    /**
+     * 执行一次指标查询（带时间范围与排序）。
+     *
+     * @param timeRange  {{field, from, to}}，可为 null
+     * @param orderBy    [{field, direction}]，可为 null
+     */
+    public Map<String, Object> queryMetrics(List<String> metrics, List<String> groupBy,
+                                            List<Map<String, Object>> filters, String grain,
+                                            Map<String, Object> timeRange,
+                                            List<Map<String, Object>> orderBy,
+                                            Integer limit, Principal who) {
         MetricQuery query;
         try {
             query = new MetricQuery(
@@ -163,21 +200,42 @@ public final class CairnTools {
                     groupBy,
                     parseFilters(filters),
                     parseGrain(grain),
+                    parseTimeRange(timeRange),
+                    parseOrderBy(orderBy),
                     limit);
         } catch (IllegalArgumentException e) {
             return error("bad_request", e.getMessage());
+        }
+
+        long start = System.nanoTime();
+        if (queryGate != null) {
+            Map<String, Object> denied;
+            try {
+                denied = queryGate.check(model, query, who);
+            } catch (RuntimeException e) {
+                denied = error("scope_unavailable", "数据范围校验失败，查询被拒绝");
+            }
+            if (denied != null) {
+                audit("REJECTED", "SCOPE_DENIED", query, null, null, null, false,
+                        elapsedMs(start), null, who);
+                return denied;
+            }
         }
 
         CompileResult result;
         try {
             result = com.liusongbo.cairn.spec.Cairn.compile(model, query, dialect, policy, who, closure);
         } catch (RuntimeException e) {
+            audit("FAILED", null, query, null, null, null, false, elapsedMs(start),
+                    "编译内部错误", who);
             // 编译期不该抛异常。抛了就是引擎 bug —— 不把堆栈泄给 agent，
             // 但要能追查，所以带上消息。
             return error("internal", "编译内部错误：" + e.getClass().getSimpleName());
         }
 
         if (result instanceof CompileResult.Rejected r) {
+            audit("REJECTED", r.primaryReason().name(), query, null, null, null, false,
+                    elapsedMs(start), null, who);
             return rejectedBody(r);
         }
 
@@ -196,6 +254,8 @@ public final class CairnTools {
         if (runner == null) {
             // 没配数据源：明说只编译了。**不返回一个空的 rows 假装执行过** ——
             // 那会让 agent 以为「查询成功，但没数据」。
+            audit("COMPILED", null, query, compiled.sql(), compiled.params(),
+                    null, false, elapsedMs(start), null, who);
             out.put("executed", false);
             out.put("note", "未配置数据源，只生成 SQL 未执行。设置 CAIRN_JDBC_URL 后可执行。");
             return out;
@@ -204,6 +264,8 @@ public final class CairnTools {
         try {
             var outcome = runner.run(model, compiled.executionPlan(),
                     compiled.sql(), compiled.params());
+            audit("EXECUTED", null, query, compiled.sql(), compiled.params(),
+                    outcome.rowCount(), outcome.truncated(), elapsedMs(start), null, who);
             out.put("status", "executed");
             out.put("executed", true);
             out.put("columns", outcome.columns());
@@ -216,14 +278,38 @@ public final class CairnTools {
             out.put("elapsedMs", outcome.elapsedMs());
             return out;
         } catch (com.liusongbo.cairn.exec.DataSources.UnknownDatasourceException e) {
+            audit("FAILED", null, query, compiled.sql(), compiled.params(), null, false,
+                    elapsedMs(start), "数据源未配置", who);
             // 模型引用了未配置的数据源 —— 配置问题，不是 agent 的错
             return error("datasource_missing", e.getMessage());
         } catch (IllegalStateException e) {
+            audit("REJECTED", "UNSUPPORTED", query, compiled.sql(), compiled.params(),
+                    null, false, elapsedMs(start), e.getMessage(), who);
             // 跨库查询等不支持的情况
             return error("unsupported", e.getMessage());
         } catch (java.sql.SQLException e) {
+            audit("FAILED", null, query, compiled.sql(), compiled.params(), null, false,
+                    elapsedMs(start), "执行失败", who);
             // 不把驱动原始错误吐出去：可能含表名、列名、连接串片段
             return error("execution_failed", "查询执行失败（详见服务端日志）");
+        }
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    private void audit(String outcome, String reason, MetricQuery query, String sql,
+                       List<Object> params, Integer rowCount, boolean truncated,
+                       long elapsedMs, String error, Principal who) {
+        if (auditHook == null) {
+            return;
+        }
+        try {
+            auditHook.record(outcome, reason, query, sql, params, rowCount, truncated,
+                    elapsedMs, error, who);
+        } catch (RuntimeException ignored) {
+            // 审计失败不影响工具结果（与 HTTP 侧 ADR-0009 同一约定）
         }
     }
 
@@ -379,14 +465,7 @@ public final class CairnTools {
     // rejection_stats —— 拒绝统计：按原因聚合，指出该改什么
     // ────────────────────────────────────────────────────────
 
-    /**
-     * 最近 N 天的拒绝统计。由 {@code Main} 注入一个查询函数（查审计库 + 模型体检）。
-     * 为 null 时（测试/未接审计库）返回 available=false 的说明，不假装「没有拒绝」。
-     */
-    private final java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
-            rejectionStats;
-
-    /** 兼容构造：不带拒绝统计来源（返回 available=false）。 */
+    /** 兼容构造：不带拒绝统计来源与钩子（返回 available=false）。 */
     public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
                       ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner) {
         this(model, policy, dialect, closure, runner, null);
@@ -396,12 +475,22 @@ public final class CairnTools {
                       ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner,
                       java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
                               rejectionStats) {
+        this(model, policy, dialect, closure, runner, rejectionStats, null, null);
+    }
+
+    public CairnTools(SemanticModel model, AccessPolicy policy, SqlDialect dialect,
+                      ConceptClosure closure, com.liusongbo.cairn.exec.QueryRunner runner,
+                      java.util.function.IntFunction<com.liusongbo.cairn.web.audit.RejectionStatsView>
+                              rejectionStats,
+                      QueryGate queryGate, AuditHook auditHook) {
         this.model = model;
         this.policy = policy;
         this.dialect = dialect;
         this.closure = closure == null ? ConceptClosure.none() : closure;
         this.runner = runner;
         this.rejectionStats = rejectionStats;
+        this.queryGate = queryGate;
+        this.auditHook = auditHook;
     }
 
     /**
@@ -445,10 +534,19 @@ public final class CairnTools {
     public Map<String, Object> explainRejection(List<String> metrics, List<String> groupBy,
                                                 List<Map<String, Object>> filters, String grain,
                                                 Principal who) {
+        return explainRejection(metrics, groupBy, filters, grain, null, null, who);
+    }
+
+    /** 重放并解释（带时间范围与排序，参数与 query_metrics 相同）。 */
+    public Map<String, Object> explainRejection(List<String> metrics, List<String> groupBy,
+                                                List<Map<String, Object>> filters, String grain,
+                                                Map<String, Object> timeRange,
+                                                List<Map<String, Object>> orderBy,
+                                                Principal who) {
         MetricQuery query;
         try {
             query = new MetricQuery(metrics, groupBy, parseFilters(filters),
-                    parseGrain(grain), null);
+                    parseGrain(grain), parseTimeRange(timeRange), parseOrderBy(orderBy), null);
         } catch (IllegalArgumentException e) {
             return error("bad_request", e.getMessage());
         }
@@ -604,6 +702,25 @@ public final class CairnTools {
         Map<String, Object> plan = new LinkedHashMap<>();
         plan.put("aggregateLocality", c.plan().aggregateLocality());
         plan.put("grain", c.plan().grain());
+        List<Map<String, Object>> orderBy = new ArrayList<>();
+        for (var o : c.orderBy()) {
+            Map<String, Object> ob = new LinkedHashMap<>();
+            ob.put("field", o.field());
+            ob.put("direction", o.direction().name());
+            orderBy.add(ob);
+        }
+        plan.put("orderBy", orderBy);
+        if (c.timeRange() != null) {
+            Map<String, Object> tr = new LinkedHashMap<>();
+            tr.put("field", c.timeRange().field());
+            if (c.timeRange().from() != null) {
+                tr.put("from", c.timeRange().from());
+            }
+            if (c.timeRange().to() != null) {
+                tr.put("to", c.timeRange().to());
+            }
+            plan.put("timeRange", tr);
+        }
         List<Map<String, Object>> joins = new ArrayList<>();
         for (var j : c.plan().joins()) {
             Map<String, Object> o = new LinkedHashMap<>();
@@ -765,6 +882,57 @@ public final class CairnTools {
             return Filter.Value.bool(b);
         }
         return Filter.Value.text(String.valueOf(raw));
+    }
+
+    /**
+     * 解析时间范围：{field, from, to}。未知键报错（与 HTTP 端点的 400 同一原则）。
+     */
+    static TimeRange parseTimeRange(Map<String, Object> tr) {
+        if (tr == null) {
+            return null;
+        }
+        for (String key : tr.keySet()) {
+            if (!java.util.Set.of("field", "from", "to").contains(key)) {
+                throw new IllegalArgumentException(
+                        "timeRange 里有不认识的字段：" + key + "。允许 field / from / to");
+            }
+        }
+        Object field = tr.get("field");
+        Object from = tr.get("from");
+        Object to = tr.get("to");
+        return new TimeRange(
+                field == null ? null : String.valueOf(field),
+                from == null ? null : String.valueOf(from),
+                to == null ? null : String.valueOf(to));
+    }
+
+    /**
+     * 解析排序：[{field, direction}]。未知键报错。
+     */
+    static List<OrderBy> parseOrderBy(List<Map<String, Object>> orderBy) {
+        if (orderBy == null || orderBy.isEmpty()) {
+            return List.of();
+        }
+        List<OrderBy> out = new ArrayList<>();
+        for (Map<String, Object> item : orderBy) {
+            if (item == null) {
+                throw new IllegalArgumentException("orderBy 的每一项不能为 null");
+            }
+            for (String key : item.keySet()) {
+                if (!java.util.Set.of("field", "direction").contains(key)) {
+                    throw new IllegalArgumentException(
+                            "orderBy 里有不认识的字段：" + key + "。允许 field / direction");
+                }
+            }
+            Object field = item.get("field");
+            if (field == null || String.valueOf(field).isBlank()) {
+                throw new IllegalArgumentException("orderBy 的每一项需要 field");
+            }
+            Object dir = item.get("direction");
+            out.add(new OrderBy(String.valueOf(field),
+                    OrderBy.parseDirection(dir == null ? null : String.valueOf(dir))));
+        }
+        return out;
     }
 
     /**

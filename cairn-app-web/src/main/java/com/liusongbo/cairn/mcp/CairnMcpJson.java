@@ -18,7 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
  * {@link JacksonMcpJsonMapper}（它实现同一接口）。它走本类的 {@link JsonMapper}
  * 实例，与 Spring MVC 侧的 Jackson 3 配置对齐（项目没有自定义序列化器，默认即可）。
  */
-final class CairnMcpJson {
+public final class CairnMcpJson {
 
     /** 与 Spring MVC 等价的 Jackson 3 mapper：默认配置即可，无需特例。 */
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -27,7 +27,7 @@ final class CairnMcpJson {
     }
 
     /** 给 SDK 的 JSON 映射（Transport 与协议消息编解码都用它）。 */
-    static McpJsonMapper mapper() {
+    public static McpJsonMapper mapper() {
         return new JacksonMcpJsonMapper(MAPPER);
     }
 }

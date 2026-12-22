@@ -156,7 +156,7 @@ public final class EvidenceBuilder {
             if (!m.additive()) {
                 declared.add(name);
             } else if (com.liusongbo.cairn.spec.model.ExpressionInspector
-                    .isNonAdditive(m.expression())) {
+                    .isNonAdditive(model.datasets(), model.metrics(), name)) {
                 // 声明为可加，但表达式里有 COUNT(DISTINCT) / MEDIAN 之类
                 inferred.add(name);
             }

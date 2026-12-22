@@ -58,6 +58,7 @@ public final class SemanticModel {
             }
         }
         this.metrics = Map.copyOf(ms);
+        validateAggCalls(ds, ms);
 
         List<Relationship> rels = relationships == null ? List.of() : relationships;
         for (Relationship r : rels) {
@@ -80,6 +81,164 @@ public final class SemanticModel {
             counts.put(r.name(), r.fromFields().size());
         }
         this.joinColumnCounts = Map.copyOf(counts);
+    }
+
+    /**
+     * 校验指标表达式里的 {@code AGG(...)} 调用（Ossie 规范规则 6/7/9）。
+     *
+     * <h2>允许的形式</h2>
+     *
+     * <ul>
+     *   <li>model-scoped 指标里 {@code AGG(dataset.metric)}：{@code dataset} 存在、
+     *       {@code metric} 是它自己的 dataset-scoped 指标、不带 {@code FILTER}。
+     *       编译时展开成被引用指标的表达式（见
+     *       {@link ExpressionInspector#expandAggMetrics}）</li>
+     * </ul>
+     *
+     * <h2>一律拒绝的形式（加载失败，fail-closed）</h2>
+     *
+     * <ul>
+     *   <li>{@code AGG} 实参不是 {@code dataset.metric} 形态</li>
+     *   <li>{@code AGG} 带 {@code FILTER (WHERE ...)}</li>
+     *   <li>对 model-scoped 指标用 {@code AGG}</li>
+     *   <li>dataset-scoped 指标里用 {@code AGG}：规范允许 {@code AGG(source.measure)}
+     *       但那只在 {@code source} 是 measure relation 时成立。Cairn 的
+     *       {@code source} 是物理表名，不解析 measure relation —— 规范规则 9 明确
+     *       允许消费者拒绝它不支持的 source 形态，且<b>不得把 AGG 替换成普通聚合</b>。
+     *       静默当成普通 SUM 会得到一个看起来正常的数字，所以这里直接拒绝</li>
+     *   <li>model-scoped 指标里用不带 {@code AGG} 的 {@code dataset.metric} 直接引用
+     *       指标（指向的若是同 dataset 的指标名而非字段名）</li>
+     * </ul>
+     */
+    private static void validateAggCalls(Map<String, Dataset> datasets, Map<String, Metric> metrics) {
+        for (Metric m : metrics.values()) {
+            String expr = m.expression();
+            java.util.List<ExpressionInspector.AggCall> calls;
+            try {
+                calls = ExpressionInspector.aggCalls(expr);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "指标「" + m.name() + "」的 AGG 调用括号不配对：" + expr);
+            }
+            for (var call : calls) {
+                if (call.hasFilter()) {
+                    throw new IllegalArgumentException(
+                            "指标「" + m.name() + "」的 AGG 调用带了 FILTER 子句：" + expr
+                                    + "。Ossie 规定 AGG 不能带 FILTER (WHERE ...)");
+                }
+                String[] ref = ExpressionInspector.parseAggArgument(call.argument());
+                if (ref == null) {
+                    throw new IllegalArgumentException(
+                            "指标「" + m.name() + "」的 AGG 实参「" + call.argument()
+                                    + "」不合法：必须是 dataset.metric 形态（" + expr + "）");
+                }
+                String dsName = ref[0];
+                String metricName = ref[1];
+                if (!m.isDatasetScoped()) {
+                    // model-scoped：只能 AGG(dataset.metric)，且被引用的是该 dataset 的 dataset-scoped 指标
+                    Metric refM = metrics.get(metricName);
+                    if (!datasets.containsKey(dsName)) {
+                        throw new IllegalArgumentException(
+                                "指标「" + m.name() + "」的 AGG(" + call.argument()
+                                        + ") 引用了不存在的 dataset：" + dsName);
+                    }
+                    if (refM == null) {
+                        throw new IllegalArgumentException(
+                                "指标「" + m.name() + "」的 AGG(" + call.argument()
+                                        + ") 引用了不存在的指标：" + metricName);
+                    }
+                    if (!refM.isDatasetScoped() || !dsName.equals(refM.owner())) {
+                        throw new IllegalArgumentException(
+                                "指标「" + m.name() + "」的 AGG(" + call.argument()
+                                        + ") 必须引用 " + dsName + " 自己的 dataset-scoped 指标"
+                                        + (refM.isDatasetScoped()
+                                        ? "（「" + metricName + "」属于 " + refM.owner() + "）"
+                                        : "（「" + metricName + "」是 model-scoped 指标，不能用 AGG 引用）"));
+                    }
+                    if (refM.name().equals(m.name())) {
+                        throw new IllegalArgumentException(
+                                "指标「" + m.name() + "」的 AGG 调用引用了自己");
+                    }
+                } else {
+                    throw new IllegalArgumentException(
+                            "指标「" + m.name() + "」是 dataset-scoped 指标，不能用 AGG("
+                                    + call.argument() + ")。Ossie 只在 source 是 measure relation 时"
+                                    + "允许 dataset-scoped 的 AGG(source.measure)；Cairn 的 source "
+                                    + "是物理表，不解析 measure relation，因此不支持 —— "
+                                    + "不会把它当成普通聚合悄悄替换");
+                }
+            }
+            // model-scoped 指标：禁止裸引用 dataset-scoped 指标（dataset.metric 写法）。
+            // 规则 4：dataset 内字段名与指标名不重名，所以按名字能区分。
+            if (!m.isDatasetScoped()) {
+                for (String dsName : datasets.keySet()) {
+                    Dataset d = datasets.get(dsName);
+                    for (Metric other : metrics.values()) {
+                        if (!other.isDatasetScoped() || !dsName.equals(other.owner())
+                                || other.name().equals(m.name())) {
+                            continue;
+                        }
+                        if (d != null && d.field(other.name()) != null) {
+                            continue; // 与字段重名：按字段解释（Ossie 规则 4 说不会发生）
+                        }
+                        // 检查表达式里是否出现 dataset.metric（且不在 AGG(...) 内）
+                        String stripped = stripAggCallsForCheck(expr);
+                        java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+                                "(?<![\\w.])" + java.util.regex.Pattern.quote(dsName)
+                                        + "\\s*\\.\\s*" + java.util.regex.Pattern.quote(other.name())
+                                        + "(?![\\w])");
+                        if (p.matcher(stripped).find()) {
+                            throw new IllegalArgumentException(
+                                    "指标「" + m.name() + "」直接引用了 dataset-scoped 指标「"
+                                            + dsName + "." + other.name() + "」。Ossie 规定必须写成 "
+                                            + "AGG(" + dsName + "." + other.name() + ")");
+                        }
+                    }
+                }
+            }
+        }
+        // 循环引用检查：AGG 引用链不能成环（如 a -> AGG(ds.b), b -> AGG(ds.a)）
+        for (Metric m : metrics.values()) {
+            if (!m.isDatasetScoped()) {
+                checkAggCycle(metrics, m.name(), new java.util.LinkedHashSet<>());
+            }
+        }
+    }
+
+    private static void checkAggCycle(Map<String, Metric> metrics, String name,
+                                      java.util.Set<String> stack) {
+        if (!stack.add(name)) {
+            throw new IllegalArgumentException(
+                    "指标「" + name + "」的 AGG 引用形成循环：" + stack);
+        }
+        Metric m = metrics.get(name);
+        if (m != null && !m.isDatasetScoped()) {
+            for (String ref : ExpressionInspector.referencedAggMetrics(m.expression())) {
+                Metric rm = metrics.get(ref);
+                if (rm != null && rm.isDatasetScoped()) {
+                    checkAggCycle(metrics, ref, stack);
+                }
+            }
+        }
+        stack.remove(name);
+    }
+
+    /** 把 AGG(...) 的调用区间替换成占位（用于检查裸指标引用）。 */
+    private static String stripAggCallsForCheck(String expr) {
+        try {
+            var calls = ExpressionInspector.aggCalls(expr);
+            if (calls.isEmpty()) {
+                return expr;
+            }
+            StringBuilder sb = new StringBuilder(expr);
+            for (int i = calls.size() - 1; i >= 0; i--) {
+                var c = calls.get(i);
+                sb.replace(c.start(), c.end(), "0");
+            }
+            return sb.toString();
+        } catch (IllegalArgumentException e) {
+            return expr;
+        }
     }
 
     /**

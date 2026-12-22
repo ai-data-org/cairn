@@ -1,7 +1,8 @@
 # 路线：从「能对数字负责」到「agent 用得对」
 
 > 写于 2026-12-11，基于 [与 Datus-agent 的对比](datus-comparison.md)
-> 当前状态见 [README](../README.md)「状态」：M0–M10 与 L1–L3 完成，9 个 MCP 工具（含 L3.3 `rejection_stats`）。
+> 当前状态见 [README](../README.md)「状态」：M0–M10 与 L1–L3 完成，9 个 MCP 工具（含 L3.3 `rejection_stats`），
+> 另有 Web 进程内置的 MCP HTTP/SSE 传输（ADR-0040）。
 
 ## 先说清楚：往 agent 上做，不等于做成 agent 平台
 

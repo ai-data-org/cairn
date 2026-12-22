@@ -38,9 +38,9 @@ class DataSourceHotReloadTest {
         var cipher = LocalMasterKeyCipher.fromBase64(Base64.getEncoder().encodeToString(key));
         service = new DataSourceService(
                 TestDb.mapper(cairnDb, com.liusongbo.cairn.web.mapper.CairnDataSourceMapper.class),
-                new CairnProperties(null, null, null, null, null, null, null), cipher, null);
+                new CairnProperties(null, null, null, null, null, null, null, null), cipher, null);
         runtime = new DataSourceRuntime(service,
-                new CairnProperties(null, null, null, null, null, null, null),
+                new CairnProperties(null, null, null, null, null, null, null, null),
                 "mysql",
                 () -> new DataSources(java.util.List.of()));
         runtime.initialize();
@@ -106,7 +106,7 @@ class DataSourceHotReloadTest {
         DataSources envSources = new DataSources(java.util.List.of(new DataSourceConfig(
                 "*", SqlDialect.MYSQL, bizUrl(env), "cairn", "pw", 2)));
         var rt = new DataSourceRuntime(service,
-                new CairnProperties(null, null, null, null, null, null, null), "mysql",
+                new CairnProperties(null, null, null, null, null, null, null, null), "mysql",
                 () -> envSources);
         rt.initialize();
         assertThat(rt.current().names()).containsExactly("*");

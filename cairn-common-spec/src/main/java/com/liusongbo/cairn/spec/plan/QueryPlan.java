@@ -1,5 +1,8 @@
 package com.liusongbo.cairn.spec.plan;
 
+import com.liusongbo.cairn.spec.ir.OrderBy;
+import com.liusongbo.cairn.spec.ir.TimeRange;
+
 import java.util.List;
 
 /**
@@ -17,12 +20,21 @@ public record QueryPlan(
         List<DatasetAccess> datasets,
         List<JoinStep> joins,
         boolean aggregateLocality,
-        String grain
+        String grain,
+        List<OrderBy> orderBy,
+        TimeRange timeRange
 ) {
 
     public QueryPlan {
         datasets = datasets == null ? List.of() : List.copyOf(datasets);
         joins = joins == null ? List.of() : List.copyOf(joins);
+        orderBy = orderBy == null ? List.of() : List.copyOf(orderBy);
+    }
+
+    /** 兼容构造器：没有排序与时间范围。 */
+    public QueryPlan(List<DatasetAccess> datasets, List<JoinStep> joins,
+                     boolean aggregateLocality, String grain) {
+        this(datasets, joins, aggregateLocality, grain, List.of(), null);
     }
 
     /**

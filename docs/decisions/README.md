@@ -44,6 +44,7 @@
 | [ADR-0037](0037-policy-rules-table.md) | ADR 0037：权限策略规则拆表存储，YAML 作为导入/导出 | 接受 |
 | [ADR-0038](0038-iam-integration.md) | ADR-0038：接入 iam-platform 用户/组织/角色/账号体系 | 已采纳（阶段 1–5 全部完成） |
 | [ADR-0039](0039-multi-instance-consistency.md) | ADR-0039：多实例部署的运行态一致性 | 接受 |
+| [ADR-0040](0040-mcp-http-transport.md) | ADR 0040：MCP 的 HTTP / SSE 传输（运维与工程接入） | 接受 |
 
 ## 新增 ADR
 

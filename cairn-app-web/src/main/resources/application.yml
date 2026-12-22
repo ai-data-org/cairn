@@ -116,6 +116,18 @@ cairn:
     # 变量名是 CAIRN_IAM_DATASOURCES_ORDERS（不是 CAIRN_IAM_DATA_SOURCES_ORDERS），
     # 后者会被绑定成 cairn.iam.data.sources.orders 而静默不生效。
 
+  # ── MCP HTTP/SSE 传输（ADR-0040）──
+  # 与 stdio MCP（./bin/cairn mcp）同一套 9 个工具，跑在 Web 进程里，服务名为 default 的已发布模型，
+  # 复用配置台的数据源注册表、权限策略、IAM 身份与审计。
+  # 等价环境变量：CAIRN_MCP_ENABLED / CAIRN_MCP_SSE_ENABLED / CAIRN_MCP_KEEP_ALIVE_MS
+  mcp:
+    # false 关闭全部 HTTP MCP 端点（/mcp、/sse、/mcp/message）
+    enabled: true
+    # 是否挂旧版 HTTP+SSE 传输（2024-11-05 客户端）；新客户端用 Streamable HTTP（/mcp）即可
+    sse-enabled: true
+    # SSE 心跳间隔（毫秒）；0 关闭。部分反向代理会因长时间无数据断开连接
+    keep-alive-ms: 0
+
 # MyBatis-Plus：Mapper 注解在 com.liusongbo.cairn.web.mapper，SQL 由 BaseMapper/包装器生成
 mybatis-plus:
   configuration:

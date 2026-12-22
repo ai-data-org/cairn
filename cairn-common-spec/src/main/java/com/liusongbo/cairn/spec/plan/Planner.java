@@ -51,13 +51,20 @@ public final class Planner {
         }
 
         // ── ① 绑定：名字 → dataset + 字段 ──
-        QueryBinder.Binding binding = QueryBinder.bind(model, query.metrics(), query.groupBy(), query.filters());
+        QueryBinder.Binding binding = QueryBinder.bind(model, query.metrics(), query.groupBy(),
+                query.filters(), query.timeRange());
         if (!binding.ok()) {
             return PlanningResult.failed(
                     binding.problems().stream()
                             .filter(d -> d.severity() == CompileResult.Diagnostic.Severity.ERROR)
                             .toList(),
                     List.of());
+        }
+
+        // ── ①'' 查询级约束：排序字段与时间范围 ──
+        var queryProblems = queryConstraintProblems(model, query, binding);
+        if (!queryProblems.isEmpty()) {
+            return PlanningResult.failed(queryProblems, List.of());
         }
 
         // ── ①' 窗口函数的排序/分区列必须在 GROUP BY 里 ──
@@ -103,6 +110,87 @@ public final class Planner {
     // ────────────────────────────────────────────────────────────
     // 单事实路径
     // ────────────────────────────────────────────────────────────
+
+    /**
+     * 排序字段与时间范围的校验。
+     *
+     * <h2>排序</h2>
+     *
+     * <p>ORDER BY 只允许按**已经选出的结果列**排序：指标名（metrics 里的名字）
+     * 或 groupBy 里的维度引用（原样匹配）。这样渲染时可以直接引用 SELECT 的别名
+     * —— 各库对「按未选出的列排序」的接受程度不同，有的报错、有的接受表达式，
+     * 而表达式的解释方式也不一致。只允许已选出的列，语义明确且各库一致。
+     *
+     * <h2>时间范围</h2>
+     *
+     * <p>时间范围作用的字段必须存在于模型里，且必须是**时间维度**
+     * （{@code dimension.is_time: true} 或 datatype 是 DATE/TIMESTAMP）。
+     * 对非时间列做时间比较会在不同库上各自做隐式转换，结果不可预期。
+     */
+    private static List<CompileResult.Diagnostic> queryConstraintProblems(
+            SemanticModel model, MetricQuery query, QueryBinder.Binding binding) {
+        List<CompileResult.Diagnostic> problems = new ArrayList<>();
+
+        java.util.Set<String> metricNames = new LinkedHashSet<>();
+        for (var m : binding.metrics()) {
+            metricNames.add(m.name());
+        }
+        java.util.Set<String> dimRefs = new LinkedHashSet<>();
+        for (var d : binding.dimensions()) {
+            dimRefs.add(d.name());
+        }
+        for (var o : query.orderBy()) {
+            boolean isMetric = metricNames.contains(o.field());
+            boolean isDim = dimRefs.contains(o.field());
+            if (!isMetric && !isDim) {
+                // 可能是字段但没在 groupBy 里 —— 提示里说清怎么改
+                String hint = "";
+                if (model.lookupField(o.field()) instanceof SemanticModel.FieldLookup.Found) {
+                    hint = "。它是模型里的字段，但按它排序需要同时把它放进 groupBy";
+                } else if (model.metric(o.field()).isPresent()) {
+                    hint = "。它是模型里的指标，但需要同时把它放进 metrics";
+                }
+                problems.add(new CompileResult.Diagnostic(
+                        RejectionReason.INVALID_ORDER_BY,
+                        CompileResult.Diagnostic.Severity.ERROR,
+                        "排序字段「" + o.field() + "」不是本次查询选出的指标或分组维度" + hint,
+                        List.of(o.field())));
+            }
+        }
+
+        var tr = query.timeRange();
+        if (tr != null) {
+            switch (model.lookupField(tr.field())) {
+                case SemanticModel.FieldLookup.Found f -> {
+                    boolean isTime = f.field().isTime()
+                            || f.field().datatype().isTemporal();
+                    if (!isTime) {
+                        problems.add(new CompileResult.Diagnostic(
+                                RejectionReason.INVALID_TIME_RANGE,
+                                CompileResult.Diagnostic.Severity.ERROR,
+                                "时间范围字段「" + tr.field() + "」不是时间维度"
+                                        + "（需要 dimension.is_time: true，或 datatype 为 Date / DateTime）。"
+                                        + "对文本或数值列做时间比较，各数据库会各自做隐式转换，结果不可预期",
+                                List.of(tr.field())));
+                    }
+                }
+                case SemanticModel.FieldLookup.NotFound nf ->
+                        problems.add(new CompileResult.Diagnostic(
+                                RejectionReason.INVALID_TIME_RANGE,
+                                CompileResult.Diagnostic.Severity.ERROR,
+                                "时间范围字段「" + tr.field() + "」在模型里不存在",
+                                List.of(tr.field())));
+                case SemanticModel.FieldLookup.Ambiguous a ->
+                        problems.add(new CompileResult.Diagnostic(
+                                RejectionReason.INVALID_TIME_RANGE,
+                                CompileResult.Diagnostic.Severity.ERROR,
+                                "时间范围字段「" + tr.field() + "」在多个数据集里有定义，"
+                                        + "请用 dataset.field 全名",
+                                a.candidates()));
+            }
+        }
+        return problems;
+    }
 
     /**
      * 检查窗口函数的 PARTITION BY / ORDER BY 引用的列是否都在 GROUP BY 里。
@@ -306,9 +394,14 @@ public final class Planner {
         }
 
         // 前提 2：每个维度必须能到达每个事实表。否则某一组的 CTE 里没有可 group by 的维度。
+        // 筛选字段（含时间范围字段）所在的表也要能到达 —— WHERE 条件写在每个 CTE 里，
+        // 那张表不在这个 CTE 的 join 里就无法求值。
         Set<String> dimDatasets = new LinkedHashSet<>();
         for (QueryBinder.BoundDimension d : binding.dimensions()) {
             dimDatasets.add(d.dataset());
+        }
+        for (QueryBinder.BoundDimension f : binding.filters()) {
+            dimDatasets.add(f.dataset());
         }
         Map<String, List<Plan.JoinStep>> joinsByFact = new LinkedHashMap<>();
         for (String fact : groups.keySet()) {
